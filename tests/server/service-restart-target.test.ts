@@ -64,6 +64,7 @@ describe("service restart target checks", () => {
       username: "root",
       encryptedSudoPassword: getEncryptor().encrypt("password-of-a"),
       trustedHostKeyFingerprintSha256: fingerprint,
+      serviceRestartEnabled: 1,
       serviceRestartInfo: JSON.stringify(scan(units)),
       serviceRestartCount: units.length,
     }).returning({ id: systems.id }).get().id;
@@ -122,7 +123,8 @@ describe("service restart target checks", () => {
 
     await systemService.updateSystemInfo(systemId, sshManager, {} as never, connectedRecord);
 
-    expect(sent).toEqual(["password-of-a"]);
+    // The restart scan and system info each receive the password.
+    expect(sent).toEqual(["password-of-a", "password-of-a"]);
   });
 
   test("discards the scan when the trusted host key changes", () => {

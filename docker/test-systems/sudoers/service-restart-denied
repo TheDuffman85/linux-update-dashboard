@@ -1,0 +1,12 @@
+# "denied" on the service-restart fixture: APT only. The scan rule is missing,
+# so sudo refuses the service-restart scan.
+Defaults:denied !requiretty
+
+denied ALL=(root) NOPASSWD: /usr/bin/dpkg --audit
+denied ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 update -qq
+denied ALL=(root) NOPASSWD: /usr/bin/dpkg --configure -a
+denied ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 upgrade -y
+denied ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 full-upgrade -y
+denied ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 autoremove -y
+denied ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 install --only-upgrade -y *
+denied ALL=(root) NOPASSWD: /usr/sbin/reboot ""

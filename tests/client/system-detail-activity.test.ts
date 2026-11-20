@@ -17,7 +17,11 @@ import {
   matchesHistoryEntryToSession,
   PackageManagerIssueBanner,
   RootUserInfoBanner,
+  ServiceRestartWarningBanner,
+  ServiceRestartDetectionBanner,
   shouldShowRootUserInfoBanner,
+  shouldShowServiceRestartBanner,
+  getServiceRestartWarning,
   toggleSelectedPackageName,
   resolveCurrentActivitySession,
   shouldShowAutoremoveAction,
@@ -120,6 +124,85 @@ describe("OS lifecycle presentation", () => {
     expect(html).toContain("安全支持于 2026-07-11 结束（23 天）");
     expect(html).toContain("LTS 持续至 2028-06-30");
     expect(html).not.toContain("Debian 12 security support ends in 23 days");
+  });
+});
+
+describe("ServiceRestartWarningBanner", () => {
+  const render = (problem: "denied" | "partial" | "unsupported") => renderToStaticMarkup(createElement(ServiceRestartWarningBanner, {
+    problem,
+    systemName: "pve",
+    onOpenSudoers: () => {},
+    onDisable: () => {},
+    onDismiss: () => {},
+  }));
+
+  test("offers sudoers setup only for a refused scan", () => {
+    const denied = render("denied");
+    expect(denied).toContain("Service restart check skipped");
+    expect(denied).toContain("sudo refused the scan on pve");
+    expect(denied).toContain("Sudoers Setup");
+    expect(denied).toContain("Turn off detection");
+    expect(denied).toContain("Dismiss");
+    expect(denied).toContain("bg-amber-50");
+
+    const partial = render("partial");
+    expect(partial).toContain("Service restart check incomplete");
+    expect(partial).toContain("pve has no sudo");
+    expect(partial).not.toContain("Sudoers Setup");
+    expect(partial).toContain("Turn off detection");
+
+    const unsupported = render("unsupported");
+    expect(unsupported).toContain("Service restart check not available");
+    expect(unsupported).not.toContain("Sudoers Setup");
+    expect(unsupported).toContain("Dismiss");
+  });
+
+  test("warns about each problem until that problem is dismissed", () => {
+    const info = {
+      status: "denied" as const,
+      init: "systemd" as const,
+      services: [],
+      managerNeedsReexec: false,
+      sessionProcessCount: 0,
+      otherProcesses: [],
+    };
+    const system = { serviceRestartEnabled: 1, serviceRestartWarningDismissed: null, serviceRestartInfo: info };
+    expect(getServiceRestartWarning(system)).toBe("denied");
+    expect(getServiceRestartWarning({ ...system, serviceRestartWarningDismissed: "denied" })).toBeNull();
+    expect(getServiceRestartWarning({
+      ...system,
+      serviceRestartWarningDismissed: "denied",
+      serviceRestartInfo: { ...info, status: "partial" },
+    })).toBe("partial");
+    expect(getServiceRestartWarning({ ...system, serviceRestartInfo: { ...info, status: "unsupported" } })).toBe("unsupported");
+    expect(getServiceRestartWarning({ ...system, serviceRestartInfo: { ...info, status: "ok" } })).toBeNull();
+    expect(getServiceRestartWarning({ ...system, serviceRestartEnabled: 0 })).toBeNull();
+    expect(getServiceRestartWarning({ ...system, serviceRestartInfo: null })).toBeNull();
+  });
+});
+
+describe("ServiceRestartDetectionBanner", () => {
+  test("offers to enable detection, dismiss it once, or dismiss it for all systems", () => {
+    const html = renderToStaticMarkup(createElement(ServiceRestartDetectionBanner, {
+      onEnable: () => {},
+      onDismiss: () => {},
+      onDismissAll: () => {},
+    }));
+
+    expect(html).toContain("Find services that need a restart");
+    expect(html).toContain("Sudoers setup");
+    expect(html).toContain("Enable");
+    expect(html).toContain("Dismiss for all systems");
+  });
+
+  test("shows only on undecided systems while the notice is on", () => {
+    const undecided = { serviceRestartEnabled: 0, serviceRestartBannerDismissed: 0 };
+    expect(shouldShowServiceRestartBanner(undecided, {})).toBe(true);
+    expect(shouldShowServiceRestartBanner(undecided, { show_service_restart_banner: "true" })).toBe(true);
+    expect(shouldShowServiceRestartBanner(undecided, { show_service_restart_banner: "false" })).toBe(false);
+    expect(shouldShowServiceRestartBanner(undecided, undefined)).toBe(false);
+    expect(shouldShowServiceRestartBanner({ ...undecided, serviceRestartEnabled: 1 }, {})).toBe(false);
+    expect(shouldShowServiceRestartBanner({ ...undecided, serviceRestartBannerDismissed: 1 }, {})).toBe(false);
   });
 });
 

@@ -14,6 +14,7 @@ import {
 import * as systemService from "./system-service";
 import { listSudoEnvKeepEntries, type SudoEnvKeepEntry } from "./package-manager-secret-service";
 import { DEB_GET_SHOW_COMMAND } from "../ssh/parsers/deb-get";
+import { SERVICE_RESTART_SCAN_SCRIPT } from "../ssh/system-info";
 
 export type PotentialCommandCategory =
   | "detection"
@@ -67,6 +68,8 @@ interface CommandReferenceSystem {
   detectedPkgManagers: string | null;
   disabledPkgManagers: string | null;
   pkgManagerConfigs?: string | null;
+  /** 1 when the system scans for services that need a restart. */
+  serviceRestartEnabled?: number | null;
 }
 
 const SINGLE_PACKAGE_PLACEHOLDER = "codex-package-placeholder";
@@ -300,6 +303,19 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
         command: step.command,
       });
     }
+  }
+
+  // The scan and restarts are opt-in, so their commands are listed only once enabled.
+  const serviceRestartEnabled = system.serviceRestartEnabled === 1;
+  if (serviceRestartEnabled) {
+    exact.push({
+      id: "service-restart-scan",
+      category: "system_info",
+      label: "Find services that need a restart",
+      purpose: "Lists processes that still use replaced binaries or libraries, before system info is collected",
+      pkgManager: null,
+      command: SERVICE_RESTART_SCAN_SCRIPT,
+    });
   }
 
   const systemInfoSteps = systemId > 0
@@ -580,9 +596,11 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
     });
   }
 
-  const restartSteps = systemId > 0
-    ? resolveRuntimeSteps({ systemId, operation: "restart_services", service: SERVICE_PLACEHOLDER })
-    : getBuiltinSteps("restart_services", null, { service: SERVICE_PLACEHOLDER });
+  const restartSteps = !serviceRestartEnabled
+    ? []
+    : systemId > 0
+      ? resolveRuntimeSteps({ systemId, operation: "restart_services", service: SERVICE_PLACEHOLDER })
+      : getBuiltinSteps("restart_services", null, { service: SERVICE_PLACEHOLDER });
   for (const [index, step] of restartSteps.entries()) {
     exact.push({
       id: index === 0 ? "restart-services" : `restart-services:${index}`,

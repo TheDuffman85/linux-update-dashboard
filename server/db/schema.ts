@@ -197,6 +197,15 @@ export const systems = sqliteTable("systems", {
   serviceRestartCount: integer("service_restart_count").notNull().default(0),
   /** JSON array of skip patterns; null uses the default skip list. */
   serviceRestartSkipPatterns: text("service_restart_skip_patterns"),
+  /** 1 when each refresh scans for services that need a restart; opt-in per system. */
+  serviceRestartEnabled: integer("service_restart_enabled").notNull().default(0),
+  /** 1 when the notice that offers the scan was dismissed for this system. */
+  serviceRestartBannerDismissed: integer("service_restart_banner_dismissed").notNull().default(0),
+  /**
+   * The scan problem (partial, denied, or unsupported) whose warning was dismissed.
+   * Cleared once a scan reports anything else, so a new or returning problem warns again.
+   */
+  serviceRestartWarningDismissed: text("service_restart_warning_dismissed"),
   postUpgradePendingAt: text("post_upgrade_pending_at"),
   systemInfoUpdatedAt: text("system_info_updated_at"),
   isReachable: integer("is_reachable").notNull().default(0),

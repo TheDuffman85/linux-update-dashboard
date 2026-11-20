@@ -14,6 +14,13 @@ export type ServiceRestartScanStatus =
   /** The host lacks what the scan needs, such as /bin/grep, or it did not run. */
   | "unsupported";
 
+/** Scan results that leave the check incomplete; the system page warns about them. */
+export type ServiceRestartScanProblem = Exclude<ServiceRestartScanStatus, "ok">;
+
+export function isServiceRestartScanProblem(value: unknown): value is ServiceRestartScanProblem {
+  return value === "partial" || value === "denied" || value === "unsupported";
+}
+
 export type ServiceRestartInitSystem = "systemd" | "openrc" | "other";
 
 export interface ServiceRestartProcess {

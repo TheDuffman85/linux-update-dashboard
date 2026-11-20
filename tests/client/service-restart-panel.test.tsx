@@ -39,7 +39,19 @@ describe("ServiceRestartPanel", () => {
   });
 
   test("asks for a refresh when every service restarted but the check afterwards did not finish", () => {
-    expect(render({ ...empty, stale: true })).toContain("out of date");
+    const html = render({ ...empty, stale: true });
+    expect(html).toContain("Service restart check did not finish");
+    expect(html).toContain("Refresh the system");
+    expect(html).toContain("rounded-xl");
+  });
+
+  test("leaves an incomplete scan to the warning banner on the system page", () => {
+    expect(render({ ...empty, status: "denied" })).toBe("");
+    expect(render({ ...empty, status: "partial" })).toBe("");
+    expect(render({ ...empty, status: "unsupported" })).toBe("");
+    const withFindings = render({ ...empty, status: "partial", managerNeedsReexec: true });
+    expect(withFindings).toContain("daemon-reexec");
+    expect(withFindings).not.toContain("incomplete");
   });
 
   test("recommends daemon-reexec only for systemd", () => {

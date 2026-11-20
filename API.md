@@ -36,7 +36,7 @@ Every token can read. Write access depends on these permissions:
 | `systems:organize` | Dashboard groups, order, priorities, upgrade options, hiding updates, dismissing notices and issues, revoking a trusted host key.      |
 | `systems:remove`   | `DELETE /api/systems/:id`.                                                                                                             |
 | `systems:add`      | `POST /api/systems` and `POST /api/systems/test-connection` for new systems.                                                           |
-| `systems:edit`     | `PUT /api/systems/:id`, the service-restart skip list, `POST /api/systems/test-connection` including existing systems and their host keys, revoking a trusted host key. |
+| `systems:edit`     | `PUT /api/systems/:id`, turning service restart detection on or off, the service-restart skip list, `POST /api/systems/test-connection` including existing systems and their host keys, revoking a trusted host key. |
 
 A missing permission returns `403`. A token never exceeds its owner's role, so a token of a read-only user or SSO role can only read, whatever its permissions.
 
@@ -148,7 +148,10 @@ update is available, and release/repository URLs when available.
 | POST   | `/api/systems/test-connection`                     | Test SSH connectivity, host-key trust, and package-manager detection for a proposed config. API tokens need `systems:add` for a new system or `systems:edit` for an existing one. |
 | POST   | `/api/systems/:id/reboot`                          | Reboot a system.                                                                                                              |
 | POST   | `/api/systems/:id/dismiss-needs-reboot`            | Dismiss a stale reboot-needed indicator.                                                                                      |
-| POST   | `/api/systems/:id/restart-services`                | Restart services with `{ services: string[] }` (at most 50). Only services in the system's latest `serviceRestartInfo` scan are accepted; others return `400`. Returns `{ status, message, restarted, failed }`; `status` is `warning` when only some restarted. |
+| PUT    | `/api/systems/:id/service-restart`                 | Turn service restart detection on or off with `{ enabled: boolean }` (default off; also `serviceRestartEnabled` when creating or updating the system). Turning it off discards the last scan. API tokens need `systems:edit`. |
+| POST   | `/api/systems/:id/dismiss-service-restart-banner`  | Dismiss the notice that offers service restart detection on this system. The `show_service_restart_banner` setting hides it on every system. |
+| POST   | `/api/systems/:id/dismiss-service-restart-warning` | Dismiss the warning about an incomplete service-restart scan with `{ problem }`: `denied` (sudo refused it), `partial` (no root or sudo), or `unsupported` (the scan could not run). A scan that reports anything else shows warnings again. API tokens need `systems:organize`. |
+| POST   | `/api/systems/:id/restart-services`                | Restart services with `{ services: string[] }` (at most 50). Requires service restart detection on the system. Only services in the system's latest `serviceRestartInfo` scan are accepted; others return `400`. Returns `{ status, message, restarted, failed }`; `status` is `warning` when only some restarted. |
 | PUT    | `/api/systems/:id/service-restart-skip-patterns`   | Set the services that are listed but not preselected or counted, with `{ patterns: string[] }` (`*` and `?` wildcards, at most 100), or `{ patterns: null }` for the defaults. API tokens need `systems:edit`. |
 | POST   | `/api/systems/:id/dismiss-post-upgrade-pending`    | Dismiss the warning about a post-upgrade script that did not finish. API tokens need `systems:organize`.                      |
 | POST   | `/api/systems/:id/dismiss-root-user-banner`        | Dismiss the root-user info banner.                                                                                            |

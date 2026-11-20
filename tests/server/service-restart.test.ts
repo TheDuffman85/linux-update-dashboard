@@ -13,7 +13,9 @@ import { initSSHManager } from "../../server/ssh/connection";
 import {
   SERVICE_RESTART_CLASSIFIER_AWK,
   SERVICE_RESTART_SCAN_COMMAND,
+  SERVICE_RESTART_SCAN_SCRIPT,
   SYSTEM_INFO_CMD,
+  parseServiceRestartScan,
   parseServiceRestartSection,
   parseSystemInfo,
 } from "../../server/ssh/system-info";
@@ -48,18 +50,19 @@ function scan(units: string[]): ServiceRestartInfo {
 }
 
 describe("service restart detection", () => {
-  test("runs the scan first and keeps its elevated command extractable for sudoers", () => {
-    expect(SYSTEM_INFO_CMD.indexOf("===RESTART_SERVICES===")).toBeLessThan(SYSTEM_INFO_CMD.indexOf("===OS==="));
-    expect(SYSTEM_INFO_CMD).toContain(`sudo -S -p '' ${SERVICE_RESTART_SCAN_COMMAND} 2>/dev/null\n`);
-    expect(normalizeCommandForSudoers(SYSTEM_INFO_CMD)).toBe(SERVICE_RESTART_SCAN_COMMAND);
+  test("keeps the scan out of system info and its elevated command extractable for sudoers", () => {
+    expect(SYSTEM_INFO_CMD).not.toContain("===RESTART_SERVICES===");
+    expect(SYSTEM_INFO_CMD).not.toContain("sudo");
+    expect(SERVICE_RESTART_SCAN_SCRIPT).toContain(`sudo -S -p '' ${SERVICE_RESTART_SCAN_COMMAND} 2>/dev/null\n`);
+    expect(normalizeCommandForSudoers(SERVICE_RESTART_SCAN_SCRIPT)).toBe(SERVICE_RESTART_SCAN_COMMAND);
   });
 
   test("runs grep by absolute path and prints a sentinel that proves the scan ran", () => {
     expect(SERVICE_RESTART_SCAN_COMMAND).toContain("-exec /bin/grep ");
     expect(SERVICE_RESTART_SCAN_COMMAND).toMatch(/-o -path \/proc\/1\/root -print$/);
     // Denials are detected by the missing sentinel, not by matching sudo's wording.
-    expect(SYSTEM_INFO_CMD).not.toContain("'^sudo: '");
-    expect(SYSTEM_INFO_CMD).toContain("grep -qxF '/proc/1/root'");
+    expect(SERVICE_RESTART_SCAN_SCRIPT).not.toContain("'^sudo: '");
+    expect(SERVICE_RESTART_SCAN_SCRIPT).toContain("grep -qxF '/proc/1/root'");
   });
 
   test("parses services, the service manager, sessions, and other processes", () => {
@@ -93,6 +96,7 @@ describe("service restart detection", () => {
   test("produces a script that sh can parse", () => {
     // The classifier is single-quoted in the script; a quote in it breaks everything.
     expect(SERVICE_RESTART_CLASSIFIER_AWK).not.toContain("'");
+    execFileSync("sh", ["-n"], { input: SERVICE_RESTART_SCAN_SCRIPT });
     execFileSync("sh", ["-n"], { input: SYSTEM_INFO_CMD });
   });
 
@@ -150,6 +154,13 @@ describe("service restart detection", () => {
     expect(parseSystemInfo(OS_SECTION).serviceRestart).toBeNull();
     expect(parseSystemInfo(OS_SECTION + restartSection([])).serviceRestart?.status).toBe("ok");
   });
+
+  test("parses only the scan section of the scan output", () => {
+    expect(parseServiceRestartScan("")).toBeNull();
+    expect(parseServiceRestartScan(restartSection(["SERVICE\tnginx.service\t812\tnginx\t/usr/lib/x.so"]) + OS_SECTION))
+      .toMatchObject({ status: "ok", services: [{ unit: "nginx.service" }] });
+    expect(parseServiceRestartScan(restartSection([], "denied"))?.status).toBe("denied");
+  });
 });
 
 describe("restart services script", () => {
@@ -160,11 +171,23 @@ describe("restart services script", () => {
       .toThrow(/Invalid service name/);
   });
 
+  test("lists no scan or restart commands while detection is off", () => {
+    const reference = buildCommandReference({
+      pkgManager: "apt",
+      detectedPkgManagers: JSON.stringify(["apt"]),
+      disabledPkgManagers: null,
+    });
+    expect(reference.exact.some((entry) => entry.id === "service-restart-scan")).toBe(false);
+    expect(reference.sudoers.some((entry) => entry.category === "restart_services")).toBe(false);
+    expect(reference.sudoers.some((entry) => entry.command === SERVICE_RESTART_SCAN_COMMAND)).toBe(false);
+  });
+
   test("lists restart commands as commented sudoers rules with exact rules for flagged services", () => {
     const reference = buildCommandReference({
       pkgManager: "apt",
       detectedPkgManagers: JSON.stringify(["apt"]),
       disabledPkgManagers: null,
+      serviceRestartEnabled: 1,
     });
     const restartEntries = reference.sudoers.filter((entry) => entry.category === "restart_services");
     expect(restartEntries.map((entry) => entry.command)).toEqual([
@@ -259,6 +282,7 @@ describe("restartServices", () => {
       authType: "password",
       username: "root",
       encryptedPassword: getEncryptor().encrypt("secret"),
+      serviceRestartEnabled: 1,
       serviceRestartInfo: JSON.stringify(scan(units)),
       serviceRestartCount: units.length,
     }).returning({ id: systems.id }).get().id;
@@ -278,9 +302,11 @@ describe("restartServices", () => {
 
   test("restarts each service separately and refreshes the list", async () => {
     const systemId = createSystem(["nginx.service", "php-fpm.service"]);
-    const commands = mockSsh((command) => command.includes("===OS===")
-      ? { stdout: restartSection([]) + OS_SECTION, stderr: "", exitCode: 0 }
-      : { stdout: "", stderr: "", exitCode: 0 });
+    const commands = mockSsh((command) => command.includes("===RESTART_SERVICES===")
+      ? { stdout: restartSection([]), stderr: "", exitCode: 0 }
+      : command.includes("===OS===")
+        ? { stdout: OS_SECTION, stderr: "", exitCode: 0 }
+        : { stdout: "", stderr: "", exitCode: 0 });
 
     const result = await restartServices(systemId, ["nginx.service", "php-fpm.service"]);
 
@@ -360,7 +386,7 @@ describe("restartServices", () => {
 
   test("keeps the list marked out of date when the scan after a restart fails", async () => {
     const systemId = createSystem(["a.service", "b.service"]);
-    mockSsh((command) => command.includes("===OS===")
+    mockSsh((command) => command.includes("===OS===") || command.includes("===RESTART_SERVICES===")
       ? { stdout: "", stderr: "Command timed out after 120s", exitCode: -1 }
       : { stdout: "", stderr: "", exitCode: 0 });
 
@@ -377,9 +403,11 @@ describe("restartServices", () => {
 
   test("clears the out-of-date mark with the scan after a restart", async () => {
     const systemId = createSystem(["a.service"]);
-    mockSsh((command) => command.includes("===OS===")
-      ? { stdout: restartSection(["SERVICE\tb.service\t5\tb\t/usr/lib/x.so"]) + OS_SECTION, stderr: "", exitCode: 0 }
-      : { stdout: "", stderr: "", exitCode: 0 });
+    mockSsh((command) => command.includes("===RESTART_SERVICES===")
+      ? { stdout: restartSection(["SERVICE\tb.service\t5\tb\t/usr/lib/x.so"]), stderr: "", exitCode: 0 }
+      : command.includes("===OS===")
+        ? { stdout: OS_SECTION, stderr: "", exitCode: 0 }
+        : { stdout: "", stderr: "", exitCode: 0 });
 
     await restartServices(systemId, ["a.service"]);
 
@@ -492,6 +520,88 @@ describe("restartServices", () => {
     expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.services.map((service) => service.unit))
       .toEqual(["dbus.service", "nginx.service"]);
   });
+
+  test("runs no scan and ignores a scan section while detection is off", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    systemService.setServiceRestartEnabled(systemId, false);
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      // A copied system-info script may still print the section.
+      return { stdout: restartSection(["SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libssl.so.3"]) + OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+
+    expect(commands).toEqual([SYSTEM_INFO_CMD]);
+    const system = systemService.getSystem(systemId);
+    expect(system?.serviceRestartInfo).toBeNull();
+    expect(system?.serviceRestartCount).toBe(0);
+    await expect(restartServices(systemId, ["nginx.service"])).rejects.toThrow(/turned off/);
+  });
+
+  test("keeps the last scan marked out of date when the scan command fails", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command.includes("===RESTART_SERVICES===")) throw new Error("Command timed out");
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+
+    const system = systemService.getSystem(systemId);
+    expect(system?.osName).toBe("Debian GNU/Linux 12");
+    const info = systemService.parseServiceRestartInfo(system?.serviceRestartInfo);
+    expect(info?.stale).toBe(true);
+    expect(info?.services.map((service) => service.unit)).toEqual(["nginx.service"]);
+  });
+
+  test("keeps a dismissed scan warning hidden only while the scan reports the same problem", async () => {
+    const systemId = createSystem([]);
+    let status = "denied";
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => ({
+      stdout: command.includes("===RESTART_SERVICES===") ? restartSection([], status) : OS_SECTION,
+      stderr: "",
+      exitCode: 0,
+    });
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    systemService.dismissServiceRestartWarning(systemId, "denied");
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    expect(systemService.getSystem(systemId)?.serviceRestartWarningDismissed).toBe("denied");
+
+    // A different problem is new and warns.
+    status = "partial";
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    expect(systemService.getSystem(systemId)?.serviceRestartWarningDismissed).toBeNull();
+
+    systemService.dismissServiceRestartWarning(systemId, "partial");
+    status = "ok";
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    expect(systemService.getSystem(systemId)?.serviceRestartWarningDismissed).toBeNull();
+
+    // The same problem after a successful scan warns again.
+    status = "partial";
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    const system = systemService.getSystem(systemId);
+    expect(system?.serviceRestartWarningDismissed).toBeNull();
+    expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.status).toBe("partial");
+  });
+
+  test("turning detection off discards the scan and hides the notice", () => {
+    const systemId = createSystem(["nginx.service"]);
+    systemService.setServiceRestartEnabled(systemId, false);
+    const system = systemService.getSystem(systemId);
+    expect(system).toMatchObject({
+      serviceRestartEnabled: 0,
+      serviceRestartInfo: null,
+      serviceRestartCount: 0,
+      serviceRestartBannerDismissed: 1,
+    });
+  });
 });
 
 describe("service restart routes", () => {
@@ -521,6 +631,7 @@ describe("service restart routes", () => {
       port: 22,
       authType: "password",
       username: "root",
+      serviceRestartEnabled: 1,
       serviceRestartInfo: JSON.stringify(scan(["nginx.service"])),
       serviceRestartCount: 1,
     }).returning({ id: systems.id }).get().id;
@@ -562,5 +673,52 @@ describe("service restart routes", () => {
     const reset = await put(null);
     expect(await reset.json()).toEqual({ patterns: null });
     expect(systemService.getSystem(systemId)?.serviceRestartCount).toBe(1);
+  });
+
+  test("turns detection on and off", async () => {
+    const systemId = createSystem();
+    const put = (body: unknown) => app().request(`/api/systems/${systemId}/service-restart`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    expect((await put({ enabled: "yes" })).status).toBe(400);
+    expect((await put({ enabled: false })).status).toBe(200);
+    expect(systemService.getSystem(systemId)).toMatchObject({ serviceRestartEnabled: 0, serviceRestartInfo: null });
+    const body = await (await app().request(`/api/systems/${systemId}`)).json();
+    expect(body.system.serviceRestartEnabled).toBe(0);
+    expect(body.commandReference.exact.some((entry: { id: string }) => entry.id === "service-restart-scan")).toBe(false);
+
+    expect((await put({ enabled: true })).status).toBe(200);
+    expect(systemService.getSystem(systemId)?.serviceRestartEnabled).toBe(1);
+    const enabled = await (await app().request(`/api/systems/${systemId}`)).json();
+    expect(enabled.commandReference.exact.some((entry: { id: string }) => entry.id === "service-restart-scan")).toBe(true);
+  });
+
+  test("dismisses the warning about one scan problem", async () => {
+    const systemId = createSystem();
+    const dismiss = (problem: unknown) => app().request(`/api/systems/${systemId}/dismiss-service-restart-warning`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ problem }),
+    });
+
+    expect((await dismiss("ok")).status).toBe(400);
+    expect((await dismiss(undefined)).status).toBe(400);
+    expect((await dismiss("unsupported")).status).toBe(200);
+    expect(systemService.getSystem(systemId)?.serviceRestartWarningDismissed).toBe("unsupported");
+    const body = await (await app().request(`/api/systems/${systemId}`)).json();
+    expect(body.system.serviceRestartWarningDismissed).toBe("unsupported");
+  });
+
+  test("dismisses the notice for one system", async () => {
+    const systemId = createSystem();
+    getDb().update(systems).set({ hostname: "first.local" }).where(eq(systems.id, systemId)).run();
+    const otherId = createSystem();
+    const response = await app().request(`/api/systems/${systemId}/dismiss-service-restart-banner`, { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(systemService.getSystem(systemId)?.serviceRestartBannerDismissed).toBe(1);
+    expect(systemService.getSystem(otherId)?.serviceRestartBannerDismissed).toBe(0);
   });
 });

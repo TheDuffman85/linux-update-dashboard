@@ -66,6 +66,12 @@ const DEFAULT_SETTINGS = [
     description: "SSH command execution timeout (seconds)",
   },
   {
+    key: "show_service_restart_banner",
+    value: "true",
+    description:
+      "Offer service restart detection on systems that have not enabled it",
+  },
+  {
     key: "enable_root_user_check",
     value: "true",
     description:
@@ -1294,6 +1300,22 @@ export function initDatabase(
   }
   try {
     _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_skip_patterns TEXT`);
+  } catch {
+    // Column already exists
+  }
+  // The scan runs a sudo command on every refresh, so systems opt in one by one.
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_enabled INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_banner_dismissed INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_warning_dismissed TEXT`);
   } catch {
     // Column already exists
   }

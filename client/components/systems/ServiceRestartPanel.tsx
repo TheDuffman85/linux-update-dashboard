@@ -75,25 +75,22 @@ export function ServiceRestartPanel({
   const stale = info.stale === true;
   const hasFindings = services.length > 0 || info.managerNeedsReexec || info.otherProcesses.length > 0;
 
+  // An incomplete scan has its own dismissable warning on the system page.
   if (!hasFindings) {
     // Every listed service restarted, but the check afterwards did not finish:
     // the host may still need restarts, so ask for a refresh instead of hiding.
-    if (stale) {
-      return (
-        <p className="mb-6 text-xs font-medium text-amber-700 dark:text-amber-400">
-          {t("pages.systemDetail.serviceRestart.staleList")}
-        </p>
-      );
-    }
-    if (info.status === "ok") return null;
+    // Not dismissable: it explains why restarts are blocked until the refresh.
+    if (!stale) return null;
     return (
-      <p className="mb-6 text-xs text-slate-500 dark:text-slate-400">
-        {info.status === "denied"
-          ? t("pages.systemDetail.serviceRestart.scanDenied")
-          : info.status === "unsupported"
-            ? t("pages.systemDetail.serviceRestart.scanUnsupported")
-            : t("pages.systemDetail.serviceRestart.scanPartial")}
-      </p>
+      <div className="flex items-start gap-3 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-sm">
+        <svg className="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={WARNING_ICON_PATH} />
+        </svg>
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">{t("pages.systemDetail.serviceRestart.staleTitle")}</p>
+          <p className="mt-1 text-amber-700 dark:text-amber-400">{t("pages.systemDetail.serviceRestart.staleDescription")}</p>
+        </div>
+      </div>
     );
   }
 
@@ -226,7 +223,7 @@ export function ServiceRestartPanel({
         </ul>
       )}
 
-      {(info.managerNeedsReexec || info.otherProcesses.length > 0 || info.status === "partial" || stale
+      {(info.managerNeedsReexec || info.otherProcesses.length > 0 || stale
         || (!readOnly && services.length > MAX_SERVICES_PER_RESTART)) && (
         <div className="border-t border-current/15 px-4 py-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
           {stale && <p className="font-medium">{t("pages.systemDetail.serviceRestart.staleList")}</p>}
@@ -248,7 +245,6 @@ export function ServiceRestartPanel({
               })}
             </p>
           )}
-          {info.status === "partial" && <p>{t("pages.systemDetail.serviceRestart.scanPartial")}</p>}
         </div>
       )}
 

@@ -596,10 +596,12 @@ The tool that receives the secret decides what happens next. A tool that passes 
 
 ## Service Restarts
 
-After an upgrade, running services can keep using the old version of a binary or library until they restart. Each refresh checks for this on every distribution, independent of the package manager and without tools such as `needrestart`:
+After an upgrade, running services can keep using the old version of a binary or library until they restart. Systems with service restart detection turned on check for this on each refresh, on every distribution, independent of the package manager and without tools such as `needrestart`:
 
 1. It lists the files each process has mapped that were deleted or replaced, from `/proc/<pid>/maps`. Only files under `/usr`, `/lib*`, `/bin`, `/sbin`, and `/opt` count.
 2. It maps each process to its systemd unit or OpenRC service through `/proc/<pid>/cgroup`. Processes in containers, LXC guests, and user sessions are left out.
+
+Detection is off by default, because without root it needs a sudoers rule (see below). Without that rule, sudo refuses the scan on every refresh and logs each refusal, and many distributions mail root about it. Turn it on with **Enable** in the notice on the system page, or with **Detect services that need a restart** in the system's settings. The notice can be dismissed for one system, or for all systems with **Dismiss for all systems**; **Settings > General > Offer service restart detection** shows it again. Turning detection off discards the system's list.
 
 The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. Dashboard cards and the systems list show the count, and `is:restart` filters for these systems.
 
@@ -616,7 +618,7 @@ Listing other users' processes needs root. When the SSH user is not root, the sc
 updater ALL=(root) NOPASSWD: /usr/bin/find /proc -mindepth 2 -maxdepth 2 -name maps -exec /bin/grep -HsF deleted {} + -o -path /proc/1/root -print
 ```
 
-`grep` has an absolute path because `find` starts it as root. The command always prints `/proc/1/root`, which tells the dashboard that the scan actually ran. **Sudoers setup** includes this rule as an active rule. Without it, sudo refuses the scan and the system page reports that the check was skipped. Hosts without `/bin/grep` report the check as not available. Restart rules are commented out: the generated file lists one exact rule per service the last scan flagged, plus a wildcard rule. Every restart rule stays commented, including fixed commands from custom restart scripts. Uncomment the exact rules for the services you want to restart from the dashboard:
+`grep` has an absolute path because `find` starts it as root. The command always prints `/proc/1/root`, which tells the dashboard that the scan actually ran. Once detection is on, **Sudoers setup** includes this rule as an active rule. Without it, sudo refuses the scan and the system page reports that the check was skipped. Hosts without `/bin/grep` report the check as not available. Restart rules are commented out: the generated file lists one exact rule per service the last scan flagged, plus a wildcard rule. Every restart rule stays commented, including fixed commands from custom restart scripts. Uncomment the exact rules for the services you want to restart from the dashboard:
 
 ```sudoers
 # updater ALL=(root) NOPASSWD: /usr/bin/systemctl try-restart -- nginx.service
@@ -772,7 +774,7 @@ pnpm run screenshots   # regenerate the README screenshots; needs Chrome and fre
 
 ### Test Systems
 
-`./run.sh test` stops running services, builds and starts 18 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. Add test systems in the dashboard with `host.docker.internal` or `172.17.0.1` on Linux and the matching SSH port.
+`./run.sh test` stops running services, builds and starts 19 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. Add test systems in the dashboard with `host.docker.internal` or `172.17.0.1` on Linux and the matching SSH port.
 
 Shared credentials:
 
@@ -800,6 +802,7 @@ Shared credentials:
 | `ludash-test-ubuntu-root` | 2016 | APT root-login/full sudo fixture | Ubuntu 24.04 |
 | `ludash-test-custom-package-managers` | 2017 | All custom package-manager examples | Ubuntu 24.04 |
 | `ludash-test-deb-get` | 2018 | deb-get stand-in with local `.deb` apps, least-privilege sudoers | Debian 12 |
+| `ludash-test-service-restart` | 2019 | Service restart detection with systemd; extra logins per scan result | Ubuntu 24.04 |
 
 Fixtures pin older package versions from archived or local repositories while current repos stay active, so package-manager checks report deterministic pending updates. Special fixtures cover kept-back packages, partial multi-manager failures, DNF GPG prompts, DNF EULA prompts, interrupted dpkg repair, root-login behavior, and custom package manager examples in [`examples/`](examples/).
 
@@ -815,6 +818,23 @@ Import the JSON bundles from [`examples/`](examples/) on the dashboard's **Scrip
 ```bash
 docker exec -u testuser ludash-test-custom-package-managers \
   /opt/ludash-custom-package-managers/reset-fixtures.sh
+```
+
+The service-restart container runs systemd as PID 1. At boot it replaces the files used by `nginx`, `ludash-demo-a`, `ludash-demo-b`, and `lxc-ludash-demo` (which matches the default skip list) and by a process outside a service, so the first refresh with **Detect services that need a restart** turned on lists them. Each login, all with password `testpass`, gives a different scan result:
+
+| User | Scan result |
+| --- | --- |
+| `root` | Full scan without sudo |
+| `testuser` | Full scan through the sudoers scan rule. Restarts are allowed for `nginx`, `ludash-demo-a`, and `lxc-ludash-demo`; `ludash-demo-b` has no rule, so its restart fails with a warning. |
+| `denied` | sudo refuses the scan (no scan rule) |
+| `partial` | Cannot run sudo, so only its own processes are scanned |
+| `unsupported` | Cannot run `find`, so the scan is not available |
+
+Restarted services no longer use replaced files. Flag them again, optionally with `--libc` to also flag systemd (PID 1), sessions, and most other services:
+
+```bash
+docker exec ludash-test-service-restart ludash-simulate-upgrade
+LUDASH_RUN_DOCKER_INTEGRATION=1 pnpm vitest run tests/server/service-restart.integration.test.ts
 ```
 
 Most test users are restricted through least-privilege sudoers allowlists in [`docker/test-systems/sudoers/`](docker/test-systems/sudoers/). Selected-package operations use reviewed argument wildcards only where a fixture needs them.

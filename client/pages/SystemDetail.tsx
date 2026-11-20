@@ -11,6 +11,7 @@ import { TerminalText } from "../components/TerminalText";
 import { SystemForm } from "../components/systems/SystemForm";
 import { SudoersSetupPanel } from "../components/systems/SudoersSetupPanel";
 import { ServiceRestartPanel } from "../components/systems/ServiceRestartPanel";
+import { isServiceRestartScanProblem, type ServiceRestartScanProblem } from "../../shared/service-restart";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -22,6 +23,9 @@ import {
   useDismissPostUpgradePending,
   useRunPostUpgradeScript,
   useDismissRootUserBanner,
+  useDismissServiceRestartBanner,
+  useDismissServiceRestartWarning,
+  useSetServiceRestartEnabled,
   useDismissOsLifecycleWarning,
   useSolvePackageIssue,
   useDismissPackageIssue,
@@ -60,7 +64,7 @@ import { getHostKeyStatusText } from "../lib/host-key-status";
 import { formatDurationBetween } from "../lib/time";
 import { highlightShell } from "../lib/shell-highlight";
 import { formatScriptCommand } from "../lib/scripts";
-import { useSettings } from "../lib/settings";
+import { useSettings, useUpdateSettings } from "../lib/settings";
 import { useI18n, type TranslationValues } from "../lib/i18n";
 import { isPinnedUpdate } from "../../shared/pinned-updates";
 
@@ -1042,6 +1046,121 @@ export function RootUserInfoBanner({
   );
 }
 
+/** Offers the opt-in scan for services that still run replaced binaries or libraries. */
+export function ServiceRestartDetectionBanner({
+  busy,
+  onEnable,
+  onDismiss,
+  onDismissAll,
+}: {
+  busy?: boolean;
+  onEnable: () => void;
+  onDismiss: () => void;
+  onDismissAll: () => void;
+}) {
+  const { t } = useI18n();
+  const secondaryButtonClass =
+    "px-3 py-1 text-xs font-medium rounded-lg border border-blue-300 dark:border-blue-700 bg-white/70 dark:bg-slate-900/30 text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap";
+
+  return (
+    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 text-sm sm:flex-row sm:items-center">
+      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{t("pages.systemDetail.serviceRestartBanner.title")}</p>
+        <p className="mt-1 text-blue-700 dark:text-blue-300">
+          {t("pages.systemDetail.serviceRestartBanner.description")}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+        <button
+          type="button"
+          onClick={onEnable}
+          disabled={busy}
+          className="px-3 py-1 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+        >
+          {t("pages.systemDetail.serviceRestartBanner.enable")}
+        </button>
+        <button type="button" onClick={onDismiss} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.dismiss")}
+        </button>
+        <button type="button" onClick={onDismissAll} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.serviceRestartBanner.dismissAll")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const SERVICE_RESTART_WARNING_KEYS: Record<ServiceRestartScanProblem, { title: string; description: string }> = {
+  denied: {
+    title: "pages.systemDetail.serviceRestartWarning.deniedTitle",
+    description: "pages.systemDetail.serviceRestartWarning.deniedDescription",
+  },
+  partial: {
+    title: "pages.systemDetail.serviceRestartWarning.partialTitle",
+    description: "pages.systemDetail.serviceRestartWarning.partialDescription",
+  },
+  unsupported: {
+    title: "pages.systemDetail.serviceRestartWarning.unsupportedTitle",
+    description: "pages.systemDetail.serviceRestartWarning.unsupportedDescription",
+  },
+};
+
+/** Warns that the service-restart scan is incomplete, which repeats on every refresh. */
+export function ServiceRestartWarningBanner({
+  problem,
+  systemName,
+  busy,
+  onOpenSudoers,
+  onDisable,
+  onDismiss,
+}: {
+  problem: ServiceRestartScanProblem;
+  systemName: string;
+  busy?: boolean;
+  onOpenSudoers: () => void;
+  onDisable: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useI18n();
+  const secondaryButtonClass =
+    "px-3 py-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 bg-white/70 dark:bg-slate-900/30 text-amber-700 dark:text-amber-400 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap";
+
+  return (
+    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-sm sm:flex-row sm:items-center">
+      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+      </svg>
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{t(SERVICE_RESTART_WARNING_KEYS[problem].title)}</p>
+        <p className="mt-1 text-amber-700 dark:text-amber-400">
+          {t(SERVICE_RESTART_WARNING_KEYS[problem].description, { systemName })}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+        {/* Only a refusal is fixed by a sudoers rule; the others need root, sudo, or tools. */}
+        {problem === "denied" && (
+          <button
+            type="button"
+            onClick={onOpenSudoers}
+            className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap"
+          >
+            {t("pages.systemDetail.sudoersSetup")}
+          </button>
+        )}
+        <button type="button" onClick={onDisable} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.serviceRestartWarning.disable")}
+        </button>
+        <button type="button" onClick={onDismiss} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.dismiss")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function OsLifecycleWarningBanner({
   systemName,
   status,
@@ -1177,6 +1296,25 @@ export function HostKeyVerificationBanner({
       </button>
     </div>
   );
+}
+
+/** The scan problem to warn about, or null when there is none or it was dismissed. */
+export function getServiceRestartWarning(
+  system: Pick<System, "serviceRestartEnabled" | "serviceRestartWarningDismissed" | "serviceRestartInfo">,
+): ServiceRestartScanProblem | null {
+  const status = system.serviceRestartInfo?.status;
+  if (system.serviceRestartEnabled !== 1 || !isServiceRestartScanProblem(status)) return null;
+  return status === system.serviceRestartWarningDismissed ? null : status;
+}
+
+/** Offers the scan on systems that have not decided about it yet. */
+export function shouldShowServiceRestartBanner(
+  system: Pick<System, "serviceRestartEnabled" | "serviceRestartBannerDismissed">,
+  settings: Record<string, string> | undefined,
+): boolean {
+  // Wait for the settings, so the banner does not flash when it is hidden for all systems.
+  if (!settings || settings.show_service_restart_banner === "false") return false;
+  return system.serviceRestartEnabled !== 1 && system.serviceRestartBannerDismissed !== 1;
 }
 
 export function shouldShowRootUserInfoBanner(system: Pick<
@@ -2362,6 +2500,10 @@ export default function SystemDetail() {
   const runPostUpgradeScript = useRunPostUpgradeScript();
   const dismissPostUpgradePending = useDismissPostUpgradePending();
   const dismissRootUserBanner = useDismissRootUserBanner();
+  const dismissServiceRestartBanner = useDismissServiceRestartBanner();
+  const dismissServiceRestartWarning = useDismissServiceRestartWarning();
+  const setServiceRestartEnabled = useSetServiceRestartEnabled();
+  const updateSettings = useUpdateSettings();
   const dismissOsLifecycleWarning = useDismissOsLifecycleWarning();
   const solvePackageIssue = useSolvePackageIssue();
   const dismissPackageIssue = useDismissPackageIssue();
@@ -2539,6 +2681,11 @@ export default function SystemDetail() {
   const autoremoveConfirmMessage = getAutoremoveConfirmMessage(system.name, autoremoveSupport, t);
   const rootUserCheckEnabled = settings?.enable_root_user_check !== "false";
   const showRootUserBanner = rootUserCheckEnabled && shouldShowRootUserInfoBanner(system);
+  const showServiceRestartBanner = shouldShowServiceRestartBanner(system, settings);
+  const serviceRestartBannerBusy =
+    setServiceRestartEnabled.isPending || dismissServiceRestartBanner.isPending || updateSettings.isPending;
+  const serviceRestartWarning = getServiceRestartWarning(system);
+  const serviceRestartWarningBusy = setServiceRestartEnabled.isPending || dismissServiceRestartWarning.isPending;
   const showOsLifecycleBanner =
     (
       system.osLifecycleStatus === "eol" ||
@@ -2683,6 +2830,41 @@ export default function SystemDetail() {
   const handleDismissRootUserBanner = () => {
     dismissRootUserBanner.mutate(systemId, {
       onSuccess: () => addToast(t("pages.systemDetail.toast.rootUserNoticeDismissed"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleEnableServiceRestart = () => {
+    setServiceRestartEnabled.mutate({ id: systemId, enabled: true }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartEnabled"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDisableServiceRestart = () => {
+    setServiceRestartEnabled.mutate({ id: systemId, enabled: false }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartDisabled"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDismissServiceRestartWarning = (problem: ServiceRestartScanProblem) => {
+    dismissServiceRestartWarning.mutate({ id: systemId, problem }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartWarningDismissed"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDismissServiceRestartBanner = () => {
+    dismissServiceRestartBanner.mutate(systemId, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartNoticeDismissed"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDismissServiceRestartBannerForAll = () => {
+    updateSettings.mutate({ show_service_restart_banner: "false" }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartNoticeDismissedForAll"), "success"),
       onError: (err) => addToast(err.message, "danger"),
     });
   };
@@ -3129,6 +3311,26 @@ export default function SystemDetail() {
         </div>
       )}
 
+      {showServiceRestartBanner && !isReadOnly && (
+        <ServiceRestartDetectionBanner
+          busy={serviceRestartBannerBusy}
+          onEnable={handleEnableServiceRestart}
+          onDismiss={handleDismissServiceRestartBanner}
+          onDismissAll={handleDismissServiceRestartBannerForAll}
+        />
+      )}
+
+      {serviceRestartWarning && !isReadOnly && (
+        <ServiceRestartWarningBanner
+          problem={serviceRestartWarning}
+          systemName={system.name}
+          busy={serviceRestartWarningBusy}
+          onOpenSudoers={() => setShowSudoersModal(true)}
+          onDisable={handleDisableServiceRestart}
+          onDismiss={() => handleDismissServiceRestartWarning(serviceRestartWarning)}
+        />
+      )}
+
       <ServiceRestartPanel
         system={system}
         readOnly={isReadOnly}
@@ -3333,6 +3535,7 @@ export default function SystemDetail() {
             autoHideKeptBackUpdates: system.autoHideKeptBackUpdates,
             hidden: system.hidden === 1,
             repositorySourceEditingEnabled: system.repositorySourceEditingEnabled === 1,
+            serviceRestartEnabled: system.serviceRestartEnabled === 1,
             hostKeyStatus: system.hostKeyStatus,
             scriptOverrides: system.scriptOverrides,
           }}

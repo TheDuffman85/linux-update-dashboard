@@ -20,7 +20,11 @@ import {
   saveRepositorySource,
 } from "../services/repository-source-service";
 import { sanitizeOutput } from "../utils/sanitize";
-import { normalizeServiceSkipPatterns, parseServiceRestartInfo } from "../../shared/service-restart";
+import {
+  isServiceRestartScanProblem,
+  normalizeServiceSkipPatterns,
+  parseServiceRestartInfo,
+} from "../../shared/service-restart";
 import type { ApiTokenPermission } from "../../shared/api-token-permissions";
 import { resolveSystemCredential } from "../services/credential-service";
 import { getActivityHistoryLimit } from "../services/settings-service";
@@ -139,6 +143,12 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
     typeof body.repositorySourceEditingEnabled !== "boolean"
   ) {
     return "repositorySourceEditingEnabled must be a boolean";
+  }
+  if (
+    body.serviceRestartEnabled !== undefined &&
+    typeof body.serviceRestartEnabled !== "boolean"
+  ) {
+    return "serviceRestartEnabled must be a boolean";
   }
   if (
     body.autoHideKeptBackUpdates !== undefined &&
@@ -715,6 +725,7 @@ systems.get("/:id", (c) => {
       detectedPkgManagers: (system.detectedPkgManagers as string | null) ?? null,
       disabledPkgManagers: (system.disabledPkgManagers as string | null) ?? null,
       pkgManagerConfigs: (system.pkgManagerConfigs as string | null) ?? null,
+      serviceRestartEnabled: (system.serviceRestartEnabled as number | null) ?? 0,
     }),
     updates,
     installedPackages,
@@ -736,6 +747,7 @@ systems.get("/:id/sudoers-preview", async (c) => {
     detectedPkgManagers: system.detectedPkgManagers ?? null,
     disabledPkgManagers: system.disabledPkgManagers ?? null,
     pkgManagerConfigs: system.pkgManagerConfigs ?? null,
+    serviceRestartEnabled: system.serviceRestartEnabled,
   });
   const preview = await resolveSudoersPreview(
     system.username,
@@ -954,6 +966,8 @@ systems.post("/", async (c) => {
     const hidden = typeof body.hidden === "boolean" ? body.hidden : undefined;
     const repositorySourceEditingEnabled =
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
+    const serviceRestartEnabled =
+      typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
 
     systemId = systemService.createSystem({
       name,
@@ -971,6 +985,7 @@ systems.post("/", async (c) => {
       excludeFromUpgradeAll,
       hidden,
       repositorySourceEditingEnabled,
+      serviceRestartEnabled,
       sourceSystemId,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
@@ -1147,6 +1162,8 @@ systems.put("/:id", async (c) => {
     const hidden = typeof body.hidden === "boolean" ? body.hidden : undefined;
     const repositorySourceEditingEnabled =
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
+    const serviceRestartEnabled =
+      typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
 
     systemService.updateSystem(id, {
       name,
@@ -1164,6 +1181,7 @@ systems.put("/:id", async (c) => {
       excludeFromUpgradeAll,
       hidden,
       repositorySourceEditingEnabled,
+      serviceRestartEnabled,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
     if (body.scriptOverrides !== undefined) {
@@ -1219,6 +1237,42 @@ systems.post("/:id/restart-services", async (c) => {
     }
     throw error;
   }
+});
+
+// Turns the scan for services that need a restart on or off.
+systems.put("/:id/service-restart", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body || typeof body.enabled !== "boolean") {
+    return c.json({ error: "enabled must be a boolean" }, 400);
+  }
+  systemService.setServiceRestartEnabled(id, body.enabled);
+  logApiTokenSystemChange(c, body.enabled ? "service restart detection enabled" : "service restart detection disabled", id);
+  await notificationRuntime.syncSystemState(id);
+  return c.json({ enabled: body.enabled });
+});
+
+// Names the problem the user saw, so a different one that appeared meanwhile still warns.
+systems.post("/:id/dismiss-service-restart-warning", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!isServiceRestartScanProblem(body?.problem)) {
+    return c.json({ error: "problem must be partial, denied, or unsupported" }, 400);
+  }
+  systemService.dismissServiceRestartWarning(id, body.problem);
+  return c.json({ status: "ok" });
+});
+
+systems.post("/:id/dismiss-service-restart-banner", (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  systemService.dismissServiceRestartBanner(id);
+  return c.json({ status: "ok" });
 });
 
 // Services listed but not restarted by default; null restores the defaults.

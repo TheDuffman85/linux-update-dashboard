@@ -50,6 +50,7 @@ interface SystemFormData {
   autoHideKeptBackUpdates?: boolean;
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
+  serviceRestartEnabled?: boolean;
   scriptOverrides?: Record<string, string | null | undefined>;
   sourceSystemId?: number;
 }
@@ -180,6 +181,9 @@ export function SystemForm({
   const [hidden, setHidden] = useState(initial?.hidden === true);
   const [repositorySourceEditingEnabled, setRepositorySourceEditingEnabled] = useState(
     initial?.repositorySourceEditingEnabled === true
+  );
+  const [serviceRestartEnabled, setServiceRestartEnabled] = useState(
+    initial?.serviceRestartEnabled === true
   );
   const [scriptOverrides, setScriptOverrides] = useState<Record<string, string>>(
     initial?.scriptOverrides ?? {}
@@ -410,6 +414,7 @@ export function SystemForm({
       ) ?? {},
       hidden,
       repositorySourceEditingEnabled,
+      serviceRestartEnabled,
       scriptOverrides: activeScriptOverrides,
       sourceSystemId,
     });
@@ -999,6 +1004,23 @@ export function SystemForm({
               {repositorySourceEditingEnabled
                 ? t("components.repositorySources.editingWarning")
                 : t("components.repositorySources.allowEditingDescription")}
+            </span>
+          </span>
+        </label>
+
+        <label className="flex items-start gap-3 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            checked={serviceRestartEnabled}
+            onChange={(e) => setServiceRestartEnabled(e.target.checked)}
+            className="rounded mt-0.5"
+          />
+          <span className="min-w-0">
+            <span className="block text-slate-700 dark:text-slate-200">
+              {t("components.systemForm.serviceRestartDetection")}
+            </span>
+            <span className="block text-xs text-slate-400 mt-0.5">
+              {t("components.systemForm.serviceRestartDetectionDescription")}
             </span>
           </span>
         </label>

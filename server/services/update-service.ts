@@ -3699,6 +3699,9 @@ function validateRestartRequest(
   }
   const system = systemService.getSystem(systemId);
   if (!system) throw new RestartServicesRequestError("System not found");
+  if (system.serviceRestartEnabled !== 1) {
+    throw new RestartServicesRequestError("Service restart detection is turned off for this system");
+  }
   const info = systemService.parseServiceRestartInfo(system.serviceRestartInfo);
   if (info?.stale) {
     throw new RestartServicesRequestError(

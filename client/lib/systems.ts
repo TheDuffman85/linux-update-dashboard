@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
 import type { HostKeyStatus } from "./host-key-status";
-import type { ServiceRestartInfo } from "../../shared/service-restart";
+import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 
 export interface ActiveOperation {
   type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade";
@@ -84,6 +84,12 @@ export interface System {
   serviceRestartCount: number;
   /** The system's own skip list; null uses the defaults. */
   serviceRestartSkipPatterns: string[] | null;
+  /** 1 when each refresh scans for services that need a restart. */
+  serviceRestartEnabled: number;
+  /** 1 when the notice that offers the scan was dismissed for this system. */
+  serviceRestartBannerDismissed: number;
+  /** The scan problem whose warning was dismissed; null when none was. */
+  serviceRestartWarningDismissed: ServiceRestartScanProblem | null;
   postUpgradePendingAt: string | null;
   isReachable: number;
   lastSeenAt: string | null;
@@ -435,6 +441,7 @@ export function useCreateSystem() {
       excludeFromUpgradeAll?: boolean;
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
+      serviceRestartEnabled?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
       sourceSystemId?: number;
     }) => apiFetch<{ id: number }>("/systems", { method: "POST", body: JSON.stringify(data) }),
@@ -466,6 +473,7 @@ export function useUpdateSystem() {
       excludeFromUpgradeAll?: boolean;
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
+      serviceRestartEnabled?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
     }) => apiFetch(`/systems/${id}`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {
@@ -687,6 +695,48 @@ export function useRestartServices() {
       await qc.invalidateQueries({ queryKey: ["system", id] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
+export function useSetServiceRestartEnabled() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
+      apiFetch<{ enabled: boolean }>(`/systems/${id}/service-restart`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      }),
+    onSuccess: async (_data, { id }) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
+export function useDismissServiceRestartWarning() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, problem }: { id: number; problem: ServiceRestartScanProblem }) =>
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-service-restart-warning`, {
+        method: "POST",
+        body: JSON.stringify({ problem }),
+      }),
+    onSuccess: async (_data, { id }) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+    },
+  });
+}
+
+export function useDismissServiceRestartBanner() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) =>
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-service-restart-banner`, { method: "POST" }),
+    onSuccess: async (_data, id) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
     },
   });
 }

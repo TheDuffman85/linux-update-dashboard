@@ -67,10 +67,15 @@ export const SERVICE_RESTART_CLASSIFIER_AWK = `
     }
   }`;
 
-// Runs first so no other section can read the sudo password from stdin.
-// Only the find command is elevated; filtering and the PID-to-service mapping
-// (from the world-readable /proc/PID/cgroup) run as the SSH user.
-const SERVICE_RESTART_SECTION = `echo "===RESTART_SERVICES==="
+/**
+ * Scans for services that still run replaced files. It runs as its own command
+ * before system info, and only on systems that enabled the scan: on hosts
+ * without the sudoers rule, every refused sudo call is logged and may be mailed
+ * to root. Only the find command is elevated; filtering and the PID-to-service
+ * mapping (from the world-readable /proc/PID/cgroup) run as the SSH user.
+ */
+export const SERVICE_RESTART_SCAN_SCRIPT = `# Find services that still run replaced binaries or libraries.
+echo "===RESTART_SERVICES==="
 if [ -d /run/systemd/system ]; then
   echo "INIT=systemd"
 elif command -v rc-service >/dev/null 2>&1; then
@@ -106,10 +111,8 @@ printf '%s\\n' "$ludash_restart_scan" | awk -v self="$$" -v proc=/proc '${SERVIC
 
 // Each section is intentionally independent so a missing tool (e.g. hostname
 // on minimal containers) does not break the rest of the collection script.
-export const SYSTEM_INFO_CMD = `# Collect OS, hardware, uptime, boot, reboot-required, and service-restart details for the dashboard.
+export const SYSTEM_INFO_CMD = `# Collect OS, hardware, uptime, boot, and reboot-required details for the dashboard.
 # Section markers are parsed by the built-in system-info parser.
-${SERVICE_RESTART_SECTION}
-
 echo "===OS==="
 cat /etc/os-release 2>/dev/null
 
@@ -575,6 +578,16 @@ function sanitizeFilePath(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed.startsWith("/") || trimmed.length > MAX_FILE_PATH_LENGTH) return null;
   return /[\x00-\x1f\x7f]/.test(trimmed) ? null : trimmed;
+}
+
+/** Parses the output of SERVICE_RESTART_SCAN_SCRIPT; null when it printed no scan section. */
+export function parseServiceRestartScan(stdout: string): ServiceRestartInfo | null {
+  const marker = stdout.indexOf("===RESTART_SERVICES===");
+  if (marker < 0) return null;
+  const rest = stdout.slice(marker + "===RESTART_SERVICES===".length);
+  // The scan prints one section; anything after another marker is not part of it.
+  const end = rest.search(/^===[A-Z_]+===$/m);
+  return parseServiceRestartSection(end < 0 ? rest : rest.slice(0, end));
 }
 
 /** Parses the `===RESTART_SERVICES===` section into bounded, validated data. */

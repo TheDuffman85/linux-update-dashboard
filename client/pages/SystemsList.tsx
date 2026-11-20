@@ -458,6 +458,7 @@ export default function SystemsList() {
             autoHideKeptBackUpdates: duplicateSource.autoHideKeptBackUpdates,
             hidden: duplicateSource.hidden === 1,
             repositorySourceEditingEnabled: duplicateSource.repositorySourceEditingEnabled === 1,
+            serviceRestartEnabled: duplicateSource.serviceRestartEnabled === 1,
             hostKeyStatus: duplicateSource.hostKeyStatus,
             scriptOverrides: duplicateSource.scriptOverrides,
           } : undefined}
@@ -494,6 +495,7 @@ export default function SystemsList() {
               autoHideKeptBackUpdates: editSystem.autoHideKeptBackUpdates,
               hidden: editSystem.hidden === 1,
               repositorySourceEditingEnabled: editSystem.repositorySourceEditingEnabled === 1,
+              serviceRestartEnabled: editSystem.serviceRestartEnabled === 1,
               hostKeyStatus: editSystem.hostKeyStatus,
               scriptOverrides: editSystem.scriptOverrides,
             }}

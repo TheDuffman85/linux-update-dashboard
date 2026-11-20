@@ -1,0 +1,17 @@
+# testuser on the service-restart fixture: APT, the service-restart scan, and
+# exact restart rules for some flagged services. ludash-demo-b.service has no
+# rule on purpose, so restarting it fails and the dashboard reports a warning.
+Defaults:testuser !requiretty
+
+testuser ALL=(root) NOPASSWD: /usr/bin/dpkg --audit
+testuser ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 update -qq
+testuser ALL=(root) NOPASSWD: /usr/bin/dpkg --configure -a
+testuser ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 upgrade -y
+testuser ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 full-upgrade -y
+testuser ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 autoremove -y
+testuser ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 install --only-upgrade -y *
+testuser ALL=(root) NOPASSWD: /usr/sbin/reboot ""
+testuser ALL=(root) NOPASSWD: /usr/bin/find /proc -mindepth 2 -maxdepth 2 -name maps -exec /bin/grep -HsF deleted {} + -o -path /proc/1/root -print
+testuser ALL=(root) NOPASSWD: /usr/bin/systemctl try-restart -- nginx.service
+testuser ALL=(root) NOPASSWD: /usr/bin/systemctl try-restart -- ludash-demo-a.service
+testuser ALL=(root) NOPASSWD: /usr/bin/systemctl try-restart -- lxc-ludash-demo.service
