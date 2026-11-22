@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "Операция перезагрузки завершилась с предупреждениями.",
   "pages.systemDetail.notice.rebootWarningTitle": "Перезагрузка завершилась с предупреждениями",
   "pages.systemDetail.notice.restartServicesFailedMessage": "Не удалось перезапустить выбранные службы.",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo отказал в перезапуске. Разрешите его в файле sudoers: в созданном файле правила перезапуска есть, но закомментированы.",
   "pages.systemDetail.notice.restartServicesFailedTitle": "Ошибка перезапуска служб",
   "pages.systemDetail.notice.restartServicesWarningMessage": "Некоторые из выбранных служб не удалось перезапустить.",
   "pages.systemDetail.notice.restartServicesWarningTitle": "Некоторые службы не перезапущены",

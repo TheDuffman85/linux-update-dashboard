@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "重启操作已完成，但有警告。",
   "pages.systemDetail.notice.rebootWarningTitle": "重启已完成，但有警告",
   "pages.systemDetail.notice.restartServicesFailedMessage": "无法重启选中的服务。",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo 拒绝了重启。请在 sudoers 文件中允许它：生成的文件中已列出重启规则，但处于注释状态。",
   "pages.systemDetail.notice.restartServicesFailedTitle": "服务重启失败",
   "pages.systemDetail.notice.restartServicesWarningMessage": "部分选中的服务无法重启。",
   "pages.systemDetail.notice.restartServicesWarningTitle": "部分服务未重启",

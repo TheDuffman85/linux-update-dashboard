@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "Der Neustartvorgang wurde mit Warnungen abgeschlossen.",
   "pages.systemDetail.notice.rebootWarningTitle": "Neustart mit Warnungen abgeschlossen",
   "pages.systemDetail.notice.restartServicesFailedMessage": "Die ausgewählten Dienste konnten nicht neu gestartet werden.",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo hat den Neustart verweigert. Erlaube ihn in der sudoers-Datei: Die erzeugte Datei enthält die Neustart-Regeln auskommentiert.",
   "pages.systemDetail.notice.restartServicesFailedTitle": "Dienstneustart fehlgeschlagen",
   "pages.systemDetail.notice.restartServicesWarningMessage": "Einige der ausgewählten Dienste konnten nicht neu gestartet werden.",
   "pages.systemDetail.notice.restartServicesWarningTitle": "Einige Dienste wurden nicht neu gestartet",

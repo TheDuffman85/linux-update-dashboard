@@ -343,7 +343,28 @@ describe("restartServices", () => {
 
     expect(result).toMatchObject({ success: false, status: "warning", restarted: ["php-fpm.service"], failed: ["nginx.service"] });
     const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all().at(-1);
-    expect(history).toMatchObject({ status: "warning", error: "Could not restart: nginx.service" });
+    expect(history).toMatchObject({
+      status: "warning",
+      error: "Could not restart: nginx.service\nnginx.service: Job for nginx.service failed.",
+    });
+  });
+
+  test("explains a sudo refusal and points to the commented-out sudoers rules", async () => {
+    const systemId = createSystem(["cron.service", "ssh.service"]);
+    mockSsh((command) => {
+      if (command.includes("===OS===")) return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+      if (command.includes("try-restart")) {
+        return { stdout: "sudo: a password is required\n", stderr: "", exitCode: 1 };
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+
+    const result = await restartServices(systemId, ["cron.service", "ssh.service"]);
+
+    expect(result).toMatchObject({ status: "failed", failed: ["cron.service", "ssh.service"] });
+    expect(result.message).toContain("cron.service: sudo: a password is required");
+    expect(result.message).toContain("ssh.service: sudo: a password is required");
+    expect(result.message).toContain("The generated sudoers file lists the restart rules commented out");
   });
 
   test("stops after the SSH connection drops", async () => {

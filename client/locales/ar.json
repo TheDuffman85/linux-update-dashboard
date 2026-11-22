@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "اكتملت عملية إعادة التشغيل مع تحذيرات.",
   "pages.systemDetail.notice.rebootWarningTitle": "اكتملت إعادة التشغيل مع تحذيرات",
   "pages.systemDetail.notice.restartServicesFailedMessage": "تعذّرت إعادة تشغيل الخدمات المحددة.",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "رفض sudo إعادة التشغيل. اسمح بها في ملف sudoers: يتضمن الملف المُنشأ قواعد إعادة التشغيل معلّقة.",
   "pages.systemDetail.notice.restartServicesFailedTitle": "فشلت إعادة تشغيل الخدمات",
   "pages.systemDetail.notice.restartServicesWarningMessage": "تعذّرت إعادة تشغيل بعض الخدمات المحددة.",
   "pages.systemDetail.notice.restartServicesWarningTitle": "لم تُعَد تشغيل بعض الخدمات",

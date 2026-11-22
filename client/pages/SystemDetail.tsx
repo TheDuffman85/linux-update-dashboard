@@ -871,12 +871,23 @@ export function getOperationNoticeState(
   };
 }
 
+/** A service restart that sudo refused; uncommenting the sudoers rules fixes it. */
+export function isSudoRefusedRestartNotice(state: OperationNoticeState | null): boolean {
+  if (!state || isCheckOperationNoticeState(state) || state.action !== "restart_services" || !state.error) return false;
+  return /sudo refused the restart|^\S+: (?:sudo: |Sorry, user .* is not allowed to execute)/m.test(state.error);
+}
+
 export function OperationNoticeBanner({
   state,
+  onOpenSudoers,
 }: {
   state: OperationNoticeState | null;
+  /** Shown as a button when sudo refused a service restart. */
+  onOpenSudoers?: () => void;
 }) {
+  const { t } = useI18n();
   if (!state) return null;
+  const showSudoersButton = !!onOpenSudoers && isSudoRefusedRestartNotice(state);
 
   const isFailed = state.kind === "check_failed" || state.kind === "operation_failed";
   const tone = isFailed
@@ -886,6 +897,7 @@ export function OperationNoticeBanner({
         body: "text-red-600 dark:text-red-400",
         code: "bg-red-100 dark:bg-red-950/40 text-red-700 dark:text-red-300",
         icon: "text-red-500 dark:text-red-300",
+        button: "bg-red-600 hover:bg-red-700",
       }
     : {
         wrapper: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20",
@@ -893,6 +905,7 @@ export function OperationNoticeBanner({
         body: "text-amber-700 dark:text-amber-400",
         code: "bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300",
         icon: "text-amber-500 dark:text-amber-300",
+        button: "bg-amber-600 hover:bg-amber-700",
       };
 
   return (
@@ -904,6 +917,18 @@ export function OperationNoticeBanner({
         <div className="min-w-0 flex-1">
           <p className={`text-sm font-medium ${tone.title}`}>{state.title}</p>
           <p className={`mt-1 text-sm ${tone.body}`}>{state.message}</p>
+          {showSudoersButton && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className={`text-sm ${tone.body}`}>{t("pages.systemDetail.notice.restartServicesSudoersHint")}</span>
+              <button
+                type="button"
+                onClick={onOpenSudoers}
+                className={`px-3 py-1 text-xs font-medium rounded-lg ${tone.button} text-white transition-colors whitespace-nowrap`}
+              >
+                {t("pages.systemDetail.sudoersSetup")}
+              </button>
+            </div>
+          )}
           {state.error && (
             <div className="mt-3">
               <CopyableCodeBlock
@@ -3239,7 +3264,10 @@ export default function SystemDetail() {
         onDismiss={isReadOnly ? undefined : setPendingDismissIssue}
       />
 
-      <OperationNoticeBanner state={displayedOperationNoticeState} />
+      <OperationNoticeBanner
+        state={displayedOperationNoticeState}
+        onOpenSudoers={isReadOnly ? undefined : () => setShowSudoersModal(true)}
+      />
 
       {/* Post-upgrade script that did not finish */}
       {showPostUpgradePendingBanner && (

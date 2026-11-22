@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "La operación de reinicio terminó con advertencias.",
   "pages.systemDetail.notice.rebootWarningTitle": "Reinicio completado con advertencias",
   "pages.systemDetail.notice.restartServicesFailedMessage": "No se pudieron reiniciar los servicios seleccionados.",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo rechazó el reinicio. Permítelo en el archivo sudoers: el archivo generado incluye las reglas de reinicio, comentadas.",
   "pages.systemDetail.notice.restartServicesFailedTitle": "Error al reiniciar servicios",
   "pages.systemDetail.notice.restartServicesWarningMessage": "Algunos de los servicios seleccionados no se pudieron reiniciar.",
   "pages.systemDetail.notice.restartServicesWarningTitle": "Algunos servicios no se reiniciaron",

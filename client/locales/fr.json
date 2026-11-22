@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "L’opération de redémarrage s’est terminée avec des avertissements.",
   "pages.systemDetail.notice.rebootWarningTitle": "Redémarrage terminé avec avertissements",
   "pages.systemDetail.notice.restartServicesFailedMessage": "Les services sélectionnés n'ont pas pu être redémarrés.",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo a refusé le redémarrage. Autorisez-le dans le fichier sudoers : le fichier généré contient les règles de redémarrage, en commentaire.",
   "pages.systemDetail.notice.restartServicesFailedTitle": "Échec du redémarrage des services",
   "pages.systemDetail.notice.restartServicesWarningMessage": "Certains des services sélectionnés n'ont pas pu être redémarrés.",
   "pages.systemDetail.notice.restartServicesWarningTitle": "Certains services n'ont pas été redémarrés",

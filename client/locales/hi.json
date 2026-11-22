@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "रीबूट संचालन चेतावनियों के साथ पूरा हुआ.",
   "pages.systemDetail.notice.rebootWarningTitle": "रीबूट चेतावनियों के साथ पूरा हुआ",
   "pages.systemDetail.notice.restartServicesFailedMessage": "चुनी गई सेवाएं रीस्टार्ट नहीं हो सकीं।",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo ने रीस्टार्ट अस्वीकार कर दिया। इसे sudoers फ़ाइल में अनुमति दें: बनाई गई फ़ाइल में रीस्टार्ट नियम टिप्पणी के रूप में मौजूद हैं।",
   "pages.systemDetail.notice.restartServicesFailedTitle": "सेवा रीस्टार्ट विफल",
   "pages.systemDetail.notice.restartServicesWarningMessage": "चुनी गई कुछ सेवाएं रीस्टार्ट नहीं हो सकीं।",
   "pages.systemDetail.notice.restartServicesWarningTitle": "कुछ सेवाएं रीस्टार्ट नहीं हुईं",

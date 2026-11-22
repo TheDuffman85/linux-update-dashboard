@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "再起動操作は警告付きで完了しました。",
   "pages.systemDetail.notice.rebootWarningTitle": "再起動は警告付きで完了しました",
   "pages.systemDetail.notice.restartServicesFailedMessage": "選択したサービスを再起動できませんでした。",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo が再起動を拒否しました。sudoers ファイルで許可してください。生成されたファイルには再起動ルールがコメントアウトされた状態で含まれています。",
   "pages.systemDetail.notice.restartServicesFailedTitle": "サービスの再起動に失敗しました",
   "pages.systemDetail.notice.restartServicesWarningMessage": "選択したサービスの一部を再起動できませんでした。",
   "pages.systemDetail.notice.restartServicesWarningTitle": "一部のサービスが再起動されませんでした",

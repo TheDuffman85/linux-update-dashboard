@@ -306,6 +306,25 @@ describe("HostKeyVerificationBanner", () => {
 });
 
 describe("OperationNoticeBanner", () => {
+  test("links to the sudoers setup when sudo refused a service restart", () => {
+    const refused = {
+      kind: "operation_failed" as const,
+      action: "restart_services",
+      title: "Service restart failed",
+      message: "The selected services could not be restarted.",
+      error: "Could not restart: cron.service\ncron.service: sudo: a password is required\nsudo refused the restart.",
+    };
+    const html = renderToStaticMarkup(createElement(OperationNoticeBanner, { state: refused, onOpenSudoers: () => {} }));
+    expect(html).toContain("Allow it in the sudoers file");
+    expect(html).toContain("Sudoers Setup");
+
+    // Read-only users get no handler, and other failures need no sudoers change.
+    expect(renderToStaticMarkup(createElement(OperationNoticeBanner, { state: refused }))).not.toContain("Sudoers Setup");
+    const jobFailed = { ...refused, error: "Could not restart: nginx.service\nnginx.service: Job for nginx.service failed." };
+    expect(renderToStaticMarkup(createElement(OperationNoticeBanner, { state: jobFailed, onOpenSudoers: () => {} })))
+      .not.toContain("Sudoers Setup");
+  });
+
   test("renders generic update-check failures as a page-level banner", () => {
     const html = renderToStaticMarkup(createElement(OperationNoticeBanner, {
       state: {

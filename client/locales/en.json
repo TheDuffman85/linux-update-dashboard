@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "The reboot operation completed with warnings.",
   "pages.systemDetail.notice.rebootWarningTitle": "Reboot completed with warnings",
   "pages.systemDetail.notice.restartServicesFailedMessage": "The selected services could not be restarted.",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "sudo refused the restart. Allow it in the sudoers file: the generated file lists the restart rules, commented out.",
   "pages.systemDetail.notice.restartServicesFailedTitle": "Service restart failed",
   "pages.systemDetail.notice.restartServicesWarningMessage": "Some of the selected services could not be restarted.",
   "pages.systemDetail.notice.restartServicesWarningTitle": "Some services were not restarted",

@@ -1285,6 +1285,7 @@
   "pages.systemDetail.notice.rebootWarningMessage": "The Reiniciar Operação completed com warnings.",
   "pages.systemDetail.notice.rebootWarningTitle": "Reiniciar completed com warnings",
   "pages.systemDetail.notice.restartServicesFailedMessage": "Não foi possível reiniciar os serviços selecionados.",
+  "pages.systemDetail.notice.restartServicesSudoersHint": "O sudo recusou o reinício. Permita-o no arquivo sudoers: o arquivo gerado lista as regras de reinício, comentadas.",
   "pages.systemDetail.notice.restartServicesFailedTitle": "Falha ao reiniciar serviços",
   "pages.systemDetail.notice.restartServicesWarningMessage": "Alguns dos serviços selecionados não puderam ser reiniciados.",
   "pages.systemDetail.notice.restartServicesWarningTitle": "Alguns serviços não foram reiniciados",

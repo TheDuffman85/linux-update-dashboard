@@ -3685,6 +3685,41 @@ function isCommandTimeout(stderr: string): boolean {
   return /^Command timed out after \d+s$/.test(stderr.trim());
 }
 
+const RESTART_FAILURE_REASON_MAX_LENGTH = 200;
+
+/** First meaningful line of a failed restart, so the summary says why it failed. */
+function restartFailureReason(output: string, exitCode: number): string {
+  const line = sanitizeOutput(output)
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .find((entry) => entry.length > 0 && !/^Sorry, try again\.?$/.test(entry));
+  if (!line) return `exited with code ${exitCode}`;
+  return line.length > RESTART_FAILURE_REASON_MAX_LENGTH
+    ? `${line.slice(0, RESTART_FAILURE_REASON_MAX_LENGTH)}…`
+    : line;
+}
+
+/** sudo refused the command: no matching NOPASSWD rule and no usable password. */
+function isSudoRefusal(reason: string): boolean {
+  return /^sudo: /.test(reason) || /\bis not allowed to execute\b/.test(reason);
+}
+
+function describeRestartFailures(failed: string[], reasons: Map<string, string>): string {
+  const lines = [`Could not restart: ${failed.join(", ")}`];
+  for (const unit of failed) {
+    const reason = reasons.get(unit);
+    if (reason) lines.push(`${unit}: ${reason}`);
+  }
+  const reasonList = failed.map((unit) => reasons.get(unit)).filter((reason): reason is string => !!reason);
+  if (reasonList.length > 0 && reasonList.every(isSudoRefusal)) {
+    lines.push(
+      "sudo refused the restart. The generated sudoers file lists the restart rules commented out: "
+        + "uncomment the exact rule for each service, or the wildcard rule, to allow restarts.",
+    );
+  }
+  return lines.join("\n");
+}
+
 /** Checks a restart request against the latest scan; only flagged services can be restarted. */
 function validateRestartRequest(
   systemId: number,
@@ -3833,6 +3868,7 @@ async function runServiceRestarts(
     systemService.markServiceRestartScanStale(systemId, [], system);
     let connectionLost = false;
     let targetChanged = false;
+    const failureReasons = new Map<string, string>();
     for (const { unit, steps } of stepsByUnit) {
       // Stop if the entry was pointed at another machine during the batch.
       if (!connectionLost && !targetChanged && !targetUnchanged()) targetChanged = true;
@@ -3879,6 +3915,10 @@ async function runServiceRestarts(
         }));
         if (!ok) {
           unitFailed = true;
+          failureReasons.set(unit, restartFailureReason(
+            [result.stderr, streamedOutput, result.stdout].filter(Boolean).join("\n"),
+            result.exitCode,
+          ));
           // -1 is also returned for a timeout, which only fails this service;
           // any other -1 means the SSH connection itself failed.
           connectionLost = result.exitCode === -1 && !isCommandTimeout(result.stderr);
@@ -3907,7 +3947,7 @@ async function runServiceRestarts(
       ? `Lost the SSH connection while restarting services. Not restarted: ${failed.join(", ")}`
       : targetChanged
         ? `The system's connection settings changed during the restart. Not restarted: ${failed.join(", ")}`
-        : `Could not restart: ${failed.join(", ")}`;
+        : describeRestartFailures(failed, failureReasons);
     return finish(restarted.length > 0 ? "warning" : "failed", message);
   } catch (error) {
     if (isOperationCancelledError(error)) {
