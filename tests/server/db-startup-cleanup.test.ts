@@ -76,6 +76,14 @@ describe("database startup cleanup", () => {
         status: "started",
         command: "sudo apt-get autoremove -y",
       },
+      {
+        systemId: inserted.id,
+        action: "custom_action",
+        pkgManager: "system",
+        packages: JSON.stringify(["Recreate Nextcloud"]),
+        status: "started",
+        command: "docker compose up -d --force-recreate",
+      },
     ]).returning({ id: updateHistory.id }).all();
 
     closeDatabase();
@@ -88,8 +96,8 @@ describe("database startup cleanup", () => {
       .where(eq(updateHistory.systemId, inserted.id))
       .all();
 
-    expect(history).toHaveLength(2);
-    expect(rows).toHaveLength(2);
+    expect(history).toHaveLength(3);
+    expect(rows).toHaveLength(3);
     for (const row of rows) {
       expect(row.status).toBe("warning");
       expect(row.output).toBe("Server restarted while operation was in progress");

@@ -5,7 +5,9 @@ import type { HostKeyStatus } from "./host-key-status";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 
 export interface ActiveOperation {
-  type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade";
+  type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "custom_action";
+  /** The custom action that runs, for `custom_action`. */
+  scriptId?: string;
   startedAt: string;
   phase?: "queued" | "reconnecting" | "rechecking";
   packageName?: string;
@@ -112,6 +114,8 @@ export interface System {
   scriptOverrides: Record<string, string>;
   /** Whether a pre- or post-upgrade script applies, from an assignment or the default. */
   upgradeScripts?: { pre: boolean; post: boolean };
+  /** Custom actions the system offers in its menu. */
+  customActions?: CustomActionSummary[];
   /** Active managers with a package details script: the built-in ones and custom ones that have one. */
   packageInfoManagers?: string[];
   /** Changes whenever the server drops this system's cached package details. */
@@ -269,7 +273,7 @@ export interface HistoryEntry {
 
 export interface PotentialCommandEntry {
   id: string;
-  category: "detection" | "system_info" | "check" | "list_installed_packages" | "package_info" | "repair_issue" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_selected" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade";
+  category: "detection" | "system_info" | "check" | "list_installed_packages" | "package_info" | "repair_issue" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_selected" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade" | "custom_action";
   label: string;
   purpose: string;
   pkgManager: string | null;
@@ -854,6 +858,31 @@ export function useDismissNeedsReboot() {
       apiFetch<{ status: string }>(`/systems/${id}/dismiss-needs-reboot`, { method: "POST" }),
     onSuccess: async (_data, id) => {
       await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
+export interface CustomActionSummary {
+  /** The number of the custom script, as in `custom:<id>`. */
+  id: number;
+  name: string;
+  description: string | null;
+}
+
+export function useRunCustomAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ systemId, actionId }: { systemId: number; actionId: number }) => {
+      const { jobId } = await apiFetch<{ status: string; jobId: string }>(
+        `/systems/${systemId}/custom-actions/${actionId}/run`,
+        { method: "POST" },
+      );
+      return pollJob<{ status: string; output: string }>(jobId, 3000);
+    },
+    onSettled: async (_data, _error, { systemId }) => {
+      await qc.invalidateQueries({ queryKey: ["system", systemId] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },

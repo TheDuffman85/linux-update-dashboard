@@ -681,9 +681,12 @@ export function initDatabase(
   } catch {
     // Column already exists
   }
-  _db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS custom_scripts_default_scope_idx
+  // One default per operation scope. Custom actions are left out: for them the default
+  // means "offered on every system", and any number of actions can be.
+  _db.run(sql`DROP INDEX IF EXISTS custom_scripts_default_scope_idx`);
+  _db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS custom_scripts_default_scope_v2_idx
     ON custom_scripts (type, COALESCE(pkg_manager, 'system'), operation)
-    WHERE is_default = 1`);
+    WHERE is_default = 1 AND operation <> 'custom_action'`);
 
   // Migration: add command column to existing databases
   try {
@@ -1330,17 +1333,17 @@ export function initDatabase(
   // expected to continue remotely and should show a warning instead of failure.
   _db.run(sql`UPDATE update_history
     SET status = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade') THEN 'warning'
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action') THEN 'warning'
       ELSE 'failed'
     END,
     completed_at = datetime('now'),
     output = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade')
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action')
         THEN 'Server restarted while operation was in progress'
       ELSE output
     END,
     error = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade')
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action')
         THEN NULL
       ELSE 'Server restarted while operation was in progress'
     END

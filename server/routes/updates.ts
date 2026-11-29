@@ -3,6 +3,7 @@ import * as updateService from "../services/update-service";
 import * as cacheService from "../services/cache-service";
 import * as hiddenUpdateService from "../services/hidden-update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
+import * as scriptService from "../services/script-service";
 import { validatePackageName } from "../ssh/parsers/types";
 import { logger } from "../logger";
 
@@ -183,6 +184,29 @@ updates.post("/systems/:id/post-upgrade-script/run", async (c) => {
   }
   const jobId = startJob(async () => {
     const result = await updateService.runPendingPostUpgradeScript(id);
+    return {
+      status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
+      output: result.output,
+    };
+  });
+  return c.json({ status: "started", jobId });
+});
+
+// Run a custom action that the system offers (async)
+updates.post("/systems/:id/custom-actions/:actionId/run", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const actionId = parseId(c.req.param("actionId"));
+  if (!actionId) return c.json({ error: "Invalid custom action ID" }, 400);
+  const scriptId = `custom:${actionId}`;
+  if (!scriptService.getSystemCustomAction(id, scriptId)) {
+    return c.json({ error: "This custom action is not available on this system" }, 404);
+  }
+  if (updateService.getActiveOperation(id) || upgradeBatchService.getQueuedOrRunningOperation(id)) {
+    return c.json({ error: "An operation is already queued or running on this system" }, 409);
+  }
+  const jobId = startJob(async () => {
+    const result = await updateService.runCustomAction(id, scriptId);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
       output: result.output,

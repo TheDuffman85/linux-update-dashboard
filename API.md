@@ -32,7 +32,7 @@ Every token can read. Write access depends on these permissions:
 | Permission         | Allows                                                                                                                                 |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `updates:check`    | Check systems, refresh the cache, cancel running operations.                                                                           |
-| `updates:apply`    | Upgrades, autoremove, package-issue repair actions, service restarts, reboot, running a post-upgrade script that did not finish.       |
+| `updates:apply`    | Upgrades, autoremove, package-issue repair actions, service restarts, reboot, running a post-upgrade script that did not finish, running custom actions. |
 | `systems:organize` | Dashboard groups, order, priorities, upgrade options, hiding updates, dismissing notices and issues, revoking a trusted host key.      |
 | `systems:remove`   | `DELETE /api/systems/:id`.                                                                                                             |
 | `systems:add`      | `POST /api/systems` and `POST /api/systems/test-connection` for new systems.                                                           |
@@ -210,6 +210,7 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/systems/:id/autoremove`                    | Remove unused packages or runtimes on a supported system.           |
 | POST   | `/api/systems/:id/upgrade-packages`              | Upgrade one or more selected visible packages on a system. Returns 400 for packages pinned or held on an APK, Pacman, Flatpak, Snap, or deb-get host. |
 | POST   | `/api/systems/:id/post-upgrade-script/run`       | Run a post-upgrade script that did not finish. Returns `409` while an operation is queued or running. |
+| POST   | `/api/systems/:id/custom-actions/:actionId/run`  | Run a custom action the system offers. `:actionId` is the number of the custom script (`custom:<actionId>`); the system detail response lists the offered actions in `system.customActions`. Returns `404` when the system does not offer the action and `409` while an operation is queued or running. |
 | POST   | `/api/systems/:id/upgrade/:packageName`          | Compatibility alias for upgrading one selected package.             |
 | POST   | `/api/cache/refresh`                             | Invalidate cache and re-check all systems.                          |
 
@@ -250,12 +251,15 @@ the dashboard or release link appended to the message.
 | PUT    | `/api/schedules/:id`     | Update a schedule. |
 | DELETE | `/api/schedules/:id`     | Delete a schedule. |
 
-Schedule `type` can be `refresh`, `update`, `autoremove`, `reboot`, or
-`notification_digest`. All schedule types use `config.cron`. System-targeted
+Schedule `type` can be `refresh`, `update`, `autoremove`, `reboot`,
+`custom_action`, or `notification_digest`. All schedule types use `config.cron`. System-targeted
 schedules accept `systemIds: null` for all systems or an array of system IDs.
 `reboot` schedules accept an optional `config.onlyIfRequired` boolean; when
 `true`, scoped systems are refreshed first and only those that still report a
 pending reboot are rebooted.
+`custom_action` schedules require `config.scriptId`, the ID of a custom script
+with the `custom_action` operation, such as `"custom:7"`. They run the action on
+the scoped systems that offer it and skip the others.
 
 ## Scripts
 
@@ -273,7 +277,14 @@ pending reboot are rebooted.
 | POST   | `/api/scripts/validate-parser`               | Test custom parser settings against sample command output.                                      |
 | POST   | `/api/scripts/format`                        | Format a shell command for display/editing.                                                     |
 
-Scripts accept an optional `outputRules` array. Each rule has `outcome` (`success`, `warning`, or `failed`) and at least one of `exitCodes` (numbers from 0 to 255), `match`, or `notMatch` (regular expressions). `message` is optional. `step` limits a rule to one step, by label or zero-based position, and is only accepted for `check_updates`, `list_installed_packages`, `repair_issue`, `pre_upgrade`, and `post_upgrade`. `detect`, `package_info`, `system_info`, `reboot`, and `restart_services` scripts do not accept rules. A script holds at most 20 rules, and responses always include `outputRules`. See [Output rules](README.md#output-rules).
+Scripts accept an optional `outputRules` array. Each rule has `outcome` (`success`, `warning`, or `failed`) and at least one of `exitCodes` (numbers from 0 to 255), `match`, or `notMatch` (regular expressions). `message` is optional. `step` limits a rule to one step, by label or zero-based position, and is only accepted for `check_updates`, `list_installed_packages`, `repair_issue`, `pre_upgrade`, `post_upgrade`, and `custom_action`. `detect`, `package_info`, `system_info`, `reboot`, and `restart_services` scripts do not accept rules. A script holds at most 20 rules, and responses always include `outputRules`. See [Output rules](README.md#output-rules).
+
+Scripts with the `custom_action` operation are offered in the system menu. A
+system offers one when its `scriptOverrides` map `system/custom_action/<id>` to
+`custom:<id>`, or when the script has `isDefault: true`, which offers it on every
+system. Mapping the key to `"none"` turns an `isDefault` action off for that
+system. Unlike other operations, any number of custom actions can have
+`isDefault: true`. See [Custom actions](README.md#custom-actions).
 
 ## Credentials
 

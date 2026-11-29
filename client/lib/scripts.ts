@@ -20,9 +20,10 @@ export type ScriptOperation =
   | "reboot"
   | "restart_services"
   | "pre_upgrade"
-  | "post_upgrade";
+  | "post_upgrade"
+  | "custom_action";
 
-/** Override value that opts a system out of a default upgrade script. */
+/** Override value that opts a system out of a default upgrade script or custom action. */
 export const NO_UPGRADE_SCRIPT = "none";
 
 export interface ScriptStep {
@@ -126,7 +127,7 @@ export interface CustomPackageManagerBundle {
     name: string;
     description: string | null;
     type: "package_manager";
-    operation: Exclude<ScriptOperation, "system_info" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade">;
+    operation: Exclude<ScriptOperation, "system_info" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade" | "custom_action">;
     pkgManager: string;
     isDefault: boolean;
     steps: ScriptStep[];
@@ -146,6 +147,47 @@ export interface CustomPackageManagerImportResult {
 
 export function buildOperationKey(operation: ScriptOperation, pkgManager?: string | null): string {
   return pkgManager ? `${pkgManager}/${operation}` : `system/${operation}`;
+}
+
+/** Each custom action is assigned under its own key, since a system can have many. */
+export function buildCustomActionKey(scriptId: string): string | null {
+  const match = /^custom:([1-9][0-9]*)$/.exec(scriptId);
+  return match ? `system/custom_action/${match[1]}` : null;
+}
+
+/**
+ * Whether a system offers a custom action: assigned to it, or on every system
+ * without the system opting out.
+ */
+export function isCustomActionEnabled(
+  script: Pick<ScriptDefinition, "id" | "isDefault">,
+  overrides: Record<string, string | null | undefined>,
+): boolean {
+  const key = buildCustomActionKey(script.id);
+  const override = key ? overrides[key] : undefined;
+  if (override === script.id) return true;
+  return !!script.isDefault && override !== NO_UPGRADE_SCRIPT;
+}
+
+/**
+ * Turns a custom action on or off for one system. An action on every system is on
+ * unless the system opts out with "none"; any other action is on only when assigned.
+ */
+export function withCustomActionEnabled(
+  overrides: Record<string, string>,
+  script: Pick<ScriptDefinition, "id" | "isDefault">,
+  enabled: boolean,
+): Record<string, string> {
+  const key = buildCustomActionKey(script.id);
+  if (!key) return overrides;
+  const next = { ...overrides };
+  delete next[key];
+  if (script.isDefault) {
+    if (!enabled) next[key] = NO_UPGRADE_SCRIPT;
+  } else if (enabled) {
+    next[key] = script.id;
+  }
+  return next;
 }
 
 export function useScripts() {

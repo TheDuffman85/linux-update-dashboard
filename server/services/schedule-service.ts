@@ -4,12 +4,14 @@ import { getDb } from "../db";
 import { notifications, schedules, systems } from "../db/schema";
 import * as cacheService from "./cache-service";
 import * as systemService from "./system-service";
+import { getScriptById } from "./script-service";
 
 export type ScheduleType =
   | "refresh"
   | "update"
   | "autoremove"
   | "reboot"
+  | "custom_action"
   | "notification_digest";
 export type ScheduleRunStatus = "success" | "warning" | "failed";
 
@@ -31,6 +33,12 @@ export interface RebootScheduleConfig {
   onlyIfRequired: boolean;
 }
 
+export interface CustomActionScheduleConfig {
+  cron: string;
+  /** The custom action script, as `custom:<id>`. */
+  scriptId: string;
+}
+
 export interface NotificationScheduleConfig {
   cron: string;
   notificationIds: number[];
@@ -41,6 +49,7 @@ export type ScheduleConfig =
   | UpdateScheduleConfig
   | AutoremoveScheduleConfig
   | RebootScheduleConfig
+  | CustomActionScheduleConfig
   | NotificationScheduleConfig;
 
 export interface SerializedSchedule {
@@ -63,6 +72,7 @@ const VALID_TYPES: ScheduleType[] = [
   "update",
   "autoremove",
   "reboot",
+  "custom_action",
   "notification_digest",
 ];
 const MAX_NAME_LENGTH = 100;
@@ -201,6 +211,13 @@ function normalizeScheduleConfig(
     };
   }
 
+  if (type === "custom_action") {
+    return {
+      cron: cron || DEFAULT_UPDATE_CONFIG.cron,
+      scriptId: typeof source.scriptId === "string" ? source.scriptId.trim() : "",
+    };
+  }
+
   return {
     cron:
       cron ||
@@ -320,6 +337,16 @@ export function validateScheduleConfig(type: ScheduleType, config: unknown): str
     const onlyIfRequired = (config as Record<string, unknown>).onlyIfRequired;
     if (onlyIfRequired !== undefined && typeof onlyIfRequired !== "boolean") {
       return "onlyIfRequired must be a boolean";
+    }
+  }
+
+  if (type === "custom_action") {
+    const scriptId = (config as Record<string, unknown>).scriptId;
+    if (typeof scriptId !== "string" || !/^custom:[1-9][0-9]*$/.test(scriptId)) {
+      return "custom action schedules require config.scriptId of a custom action script";
+    }
+    if (getScriptById(scriptId)?.operation !== "custom_action") {
+      return "config.scriptId must reference a custom action script";
     }
   }
 

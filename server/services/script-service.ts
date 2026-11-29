@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { getDb } from "../db";
-import { customPackageManagers, customScripts, systemScriptOverrides, systems } from "../db/schema";
+import { customPackageManagers, customScripts, schedules, systemScriptOverrides, systems } from "../db/schema";
 import {
   getBuiltinConfigEntries,
   getLegacyCustomConfigKey,
@@ -69,7 +69,8 @@ export type ScriptOperation =
   | "reboot"
   | "restart_services"
   | "pre_upgrade"
-  | "post_upgrade";
+  | "post_upgrade"
+  | "custom_action";
 
 export interface ScriptStep {
   label: string;
@@ -258,6 +259,7 @@ const OPERATION_PROFILE_ORDER: ScriptOperation[] = [
   "restart_services",
   "pre_upgrade",
   "post_upgrade",
+  "custom_action",
 ];
 
 /** Hooks have no built-in script, so they only run when assigned or set as the default. */
@@ -267,16 +269,48 @@ const SYSTEM_SCRIPT_OPERATIONS = new Set<ScriptOperation>([
   "system_info",
   "reboot",
   "restart_services",
+  "custom_action",
   ...UPGRADE_HOOK_OPERATIONS,
 ]);
 
-type SystemScriptOperation = "system_info" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade";
+type SystemScriptOperation =
+  | "system_info"
+  | "reboot"
+  | "restart_services"
+  | "pre_upgrade"
+  | "post_upgrade"
+  | "custom_action";
 
 export function isSystemScriptOperation(operation: ScriptOperation): operation is SystemScriptOperation {
   return SYSTEM_SCRIPT_OPERATIONS.has(operation);
 }
-/** Stored as a hook's override to opt a system out of the default. */
+/** Stored as a hook's or custom action's override to opt a system out of the default. */
 export const NO_UPGRADE_SCRIPT = "none";
+
+/**
+ * A system can have many custom actions, so each one is assigned under its own key,
+ * `system/custom_action/<custom script number>`, instead of the operation's key.
+ */
+const CUSTOM_ACTION_KEY_PREFIX = "system/custom_action/";
+const CUSTOM_ACTION_KEY_PATTERN = /^system\/custom_action\/([1-9][0-9]{0,15})$/;
+
+export function buildCustomActionKey(scriptId: string): string | null {
+  const parsed = parseScriptId(scriptId);
+  return parsed?.kind === "custom" ? `${CUSTOM_ACTION_KEY_PREFIX}${parsed.id}` : null;
+}
+
+function parseCustomActionKey(operationKey: string): string | null {
+  const match = CUSTOM_ACTION_KEY_PATTERN.exec(operationKey);
+  return match ? `custom:${match[1]}` : null;
+}
+
+/** The key a script is assigned under on a system. */
+function scriptAssignmentKey(script: Pick<ScriptDefinition, "id" | "operation" | "pkgManager">): string {
+  if (script.operation === "custom_action") {
+    return buildCustomActionKey(script.id) ?? buildOperationKey(script.operation, script.pkgManager);
+  }
+  return buildOperationKey(script.operation, script.pkgManager);
+}
 
 export const SCRIPT_OPERATION_PROFILES: Record<ScriptOperation, ScriptOperationProfile> = {
   detect: {
@@ -444,6 +478,18 @@ export const SCRIPT_OPERATION_PROFILES: Record<ScriptOperation, ScriptOperationP
     outputConsumer: "Output is streamed live and stored in activity history; it is not parsed.",
     parserBehavior: "No parser configuration is used.",
     exitCodeBehavior: "A non-zero exit code marks the upgrade as failed and offers to run the script again from the system page.",
+    relevantPlaceholders: ["{{sudo:COMMAND}}"],
+    defaultStepBadge: "streamed only",
+  },
+  custom_action: {
+    operation: "custom_action",
+    label: "Custom action",
+    allowedTypes: ["system"],
+    purpose: "Adds an action to the system page menu that runs these steps on demand, for example to recreate a Docker Compose stack. Schedules can run it too.",
+    stepBehavior: "Steps run in order as separate commands and stop at the first failed step. With a sudo password, use one sudo placeholder per step. LUDASH_TRIGGER holds manual or schedule.",
+    outputConsumer: "Output is streamed live and stored in activity history; it is not parsed.",
+    parserBehavior: "No parser configuration is used.",
+    exitCodeBehavior: "A non-zero exit code marks the action as failed.",
     relevantPlaceholders: ["{{sudo:COMMAND}}"],
     defaultStepBadge: "streamed only",
   },
@@ -1660,7 +1706,7 @@ function validateScriptInput(input: Partial<ScriptDefinition>): string | null {
     return "system scripts cannot have pkgManager";
   }
   if (input.type === "system" && !SYSTEM_SCRIPT_OPERATIONS.has(input.operation)) {
-    return "system scripts must use system_info, reboot, restart_services, pre_upgrade, or post_upgrade";
+    return "system scripts must use system_info, reboot, restart_services, pre_upgrade, post_upgrade, or custom_action";
   }
   if (input.isDefault !== undefined && typeof input.isDefault !== "boolean") {
     return "isDefault must be a boolean";
@@ -1732,6 +1778,8 @@ function defaultScopeCondition(input: Pick<ScriptDefinition, "type" | "operation
 }
 
 function clearOtherDefaults(input: Pick<ScriptDefinition, "type" | "operation" | "pkgManager">, exceptId?: number): void {
+  // For a custom action the default means "on every system", and any number can be.
+  if (input.operation === "custom_action") return;
   const conditions = [
     defaultScopeCondition(input),
     eq(customScripts.isDefault, true),
@@ -1795,8 +1843,14 @@ export function updateScript(scriptId: string, input: Partial<ScriptDefinition>)
   if (scopeChanged && listScriptUsages(scriptId).length > 0) {
     throw new Error("Script operation or package manager cannot be changed while assigned to systems");
   }
+  if (scopeChanged && listSchedulesUsingScript(scriptId).length > 0) {
+    throw new Error("Script operation cannot be changed while a schedule runs it");
+  }
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   if (next.isDefault) clearOtherDefaults(next, parsed.id);
+  if (existing.operation === "custom_action" && next.operation !== "custom_action") {
+    removeCustomActionOptOuts(scriptId);
+  }
   const parserConfig = normalizeParserConfigForOperation(next.parserConfig, next.operation);
   const row = getDb()
     .update(customScripts)
@@ -2015,7 +2069,7 @@ function listSystemsUsingDefault(script: ScriptDefinition, operationKey: string)
 export function listScriptUsages(scriptId: string): ScriptUsage[] {
   const script = getScriptById(scriptId);
   if (!script) return [];
-  const operationKey = buildOperationKey(script.operation, script.pkgManager);
+  const operationKey = scriptAssignmentKey(script);
   const usageMap = new Map<string, ScriptUsage>();
   const addUsage = (usage: ScriptUsage) => {
     usageMap.set(`${usage.systemId}:${usage.operationKey}`, usage);
@@ -2063,10 +2117,15 @@ export function deleteScript(scriptId: string): void {
   if (!parsed || parsed.kind !== "custom") throw new Error("Built-in scripts are read-only");
   const usages = listScriptUsages(scriptId);
   if (usages.length > 0) throw new Error("Script is assigned to one or more systems");
+  const scheduleNames = listSchedulesUsingScript(scriptId).map((schedule) => schedule.name);
+  if (scheduleNames.length > 0) {
+    throw new Error(`Script is run by ${scheduleNames.length === 1 ? "schedule" : "schedules"} ${scheduleNames.join(", ")}`);
+  }
   getDb()
     .delete(systemScriptOverrides)
     .where(eq(systemScriptOverrides.scriptId, scriptId))
     .run();
+  removeCustomActionOptOuts(scriptId);
   getDb().delete(customScripts).where(eq(customScripts.id, parsed.id)).run();
 }
 
@@ -2411,6 +2470,18 @@ export function getSystemOverrides(systemId: number): Record<string, string> {
 }
 
 function validateSystemOverride(operationKey: string, scriptId: string | null | undefined): void {
+  const actionScriptId = parseCustomActionKey(operationKey);
+  if (actionScriptId) {
+    if (!scriptId || scriptId === NO_UPGRADE_SCRIPT) return;
+    const script = scriptId === actionScriptId ? getScriptById(scriptId) : null;
+    if (script?.operation !== "custom_action") {
+      throw new Error(`Script ${scriptId} is not compatible with ${operationKey}`);
+    }
+    return;
+  }
+  if (operationKey === "system/custom_action") {
+    throw new Error(`Assign custom actions under ${CUSTOM_ACTION_KEY_PREFIX}<id>`);
+  }
   if (!/^[a-z0-9_-]+\/[a-z_]+$|^system\/[a-z_]+$/.test(operationKey)) {
     throw new Error(`Invalid operation key: ${operationKey}`);
   }
@@ -2464,11 +2535,71 @@ export function replaceSystemOverrides(systemId: number, overrides: Record<strin
   return getSystemOverrides(systemId);
 }
 
+/** Systems that opted out of an action on every system keep a row under its key. */
+function removeCustomActionOptOuts(scriptId: string): void {
+  const actionKey = buildCustomActionKey(scriptId);
+  if (!actionKey) return;
+  getDb()
+    .delete(systemScriptOverrides)
+    .where(eq(systemScriptOverrides.operationKey, actionKey))
+    .run();
+}
+
+/** Schedules that run a custom action script. */
+export function listSchedulesUsingScript(scriptId: string): Array<{ id: number; name: string }> {
+  return getDb()
+    .select({ id: schedules.id, name: schedules.name, config: schedules.config })
+    .from(schedules)
+    .where(eq(schedules.type, "custom_action"))
+    .orderBy(asc(schedules.name), asc(schedules.id))
+    .all()
+    .filter((schedule) => parseJson<{ scriptId?: unknown }>(schedule.config, {}).scriptId === scriptId)
+    .map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * Custom actions a system offers, by name: the ones assigned to it and the ones on
+ * every system that it did not opt out of.
+ */
+export function listSystemCustomActions(systemId: number): ScriptDefinition[] {
+  const overrides = getSystemOverrides(systemId);
+  return getDb()
+    .select()
+    .from(customScripts)
+    .where(eq(customScripts.operation, "custom_action"))
+    .orderBy(asc(customScripts.name), asc(customScripts.id))
+    .all()
+    .map(serializeCustomScript)
+    .filter((script) => {
+      const key = buildCustomActionKey(script.id);
+      const override = key ? overrides[key] : undefined;
+      if (override === script.id) return true;
+      return script.isDefault && override !== NO_UPGRADE_SCRIPT;
+    });
+}
+
+/** The custom action, when the system offers it. */
+export function getSystemCustomAction(systemId: number, scriptId: string): ScriptDefinition | null {
+  return listSystemCustomActions(systemId).find((script) => script.id === scriptId) ?? null;
+}
+
+/** A custom action's steps, rendered for running on the system. */
+export function resolveCustomActionSteps(script: ScriptDefinition): RuntimeScriptStep[] {
+  if (script.operation !== "custom_action") return [];
+  return script.steps.map((step) => ({
+    label: step.label,
+    command: renderCommandTemplate(step.command, {}),
+    ...(script.outputRules.length ? { outputRules: script.outputRules.map((rule) => ({ ...rule })) } : {}),
+  }));
+}
+
 export function resolveScript(
   systemId: number,
   operation: ScriptOperation,
   pkgManager?: string | null,
 ): ScriptDefinition | null {
+  // A system can have many custom actions, so they are looked up by script instead.
+  if (operation === "custom_action") return null;
   const operationKey = buildOperationKey(operation, pkgManager);
   const override = getDb()
     .select()

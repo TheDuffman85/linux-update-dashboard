@@ -7,6 +7,8 @@ import {
   getBuiltinScripts,
   listPackageManagerDefinitions,
   renderCommandTemplate,
+  listSystemCustomActions,
+  resolveCustomActionSteps,
   resolveRuntimeSteps,
   type ScriptOperation,
   type ScriptStep,
@@ -30,7 +32,8 @@ export type PotentialCommandCategory =
   | "reboot"
   | "restart_services"
   | "pre_upgrade"
-  | "post_upgrade";
+  | "post_upgrade"
+  | "custom_action";
 
 export interface PotentialCommandEntry {
   id: string;
@@ -652,6 +655,19 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
           category: operation,
           label: step.label,
           purpose,
+          pkgManager: null,
+          command: step.command,
+        });
+      }
+    }
+
+    for (const action of listSystemCustomActions(systemId)) {
+      for (const [index, step] of resolveCustomActionSteps(action).entries()) {
+        exact.push({
+          id: `${action.id}:${index}`,
+          category: "custom_action",
+          label: `${action.name}: ${step.label}`,
+          purpose: "Runs a custom action from the system page or a schedule",
           pkgManager: null,
           command: step.command,
         });

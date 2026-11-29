@@ -725,6 +725,11 @@ systems.get("/:id", (c) => {
         pre: !!scriptService.resolveScript(id, "pre_upgrade"),
         post: !!scriptService.resolveScript(id, "post_upgrade"),
       },
+      customActions: scriptService.listSystemCustomActions(id).map((script) => ({
+        id: Number(script.id.slice("custom:".length)),
+        name: script.name,
+        description: script.description,
+      })),
       packageInfoManagers: listPackageInfoManagers(id, system as Parameters<typeof listPackageInfoManagers>[1]),
       packageInfoVersion: getPackageInfoVersion(id),
     },

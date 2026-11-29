@@ -35,11 +35,11 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Automatic discovery:** package managers, OS metadata, installed package inventory, system info, reboot state, [services that need a restart](#service-restarts), and distribution lifecycle status.
 - **Package details:** one-line package descriptions in the update and installed-package lists, and a details view per package (description, homepage, license, size) read live from the host without sudo. See [Package details](#package-details).
 - **Repository sources:** view each system's APT, DNF/YUM, Pacman, APK, and Flatpak repository files with credentials masked, and optionally edit them through `sudoedit` with a diff review and activity history.
-- **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, and remote reboot.
+- **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, remote reboot, and [custom actions](#custom-actions) of your own in the system menu.
 - **Dashboard organization:** create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
 - **Per-system controls:** hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
-- **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, and run pre- and post-upgrade scripts around upgrades on all systems or selected ones.
-- **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
+- **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, run pre- and post-upgrade scripts around upgrades, and add custom actions to the system menu, on all systems or selected ones.
+- **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), custom action, and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
 - **Notifications:** Email/SMTP, Gotify, MQTT, ntfy.sh, Telegram, and Webhook channels with event filters, system scope, immediate or scheduled delivery, test sends, and encrypted secrets.
 - **Home Assistant MQTT:** app and per-system update entities with discovery, retained state/attributes, rich metadata, images, and optional install commands.
 - **Authentication:** password login with optional TOTP, passkeys/WebAuthn, OpenID Connect SSO, local users with admin or read-only roles, and API tokens with per-token permissions for external integrations.
@@ -448,6 +448,7 @@ Schedules are managed from the **Schedules** page. Existing installs migrate to 
 - **Refresh schedules** re-check scoped systems when cached results are stale.
 - **Update schedules** refresh scoped systems first, then run the normal per-system Upgrade action where visible updates remain.
 - **Reboot schedules** reboot every scoped system. With **Only reboot if required** enabled, they refresh scoped systems first and only reboot those that report a pending reboot; systems with a dismissed reboot warning are skipped.
+- **Custom action schedules** run one [custom action](#custom-actions) on the scoped systems that offer it, one system at a time. Scoped systems without the action are skipped.
 - **Notification schedules** deliver pending event batches for assigned notification channels.
 
 Schedules use five-field cron expressions in the process timezone. Set Docker `TZ`, such as `TZ=Europe/Berlin`, for local-time scheduling. The default minimum interval is 5 minutes and can be changed with `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES`.
@@ -500,7 +501,7 @@ Webhook delivery defaults to a 10-second timeout, 2 retries, and a 30-second ret
 
 ## Script Customization and Sudoers
 
-The **Scripts** page exposes the SSH command templates for package-manager detection, update checks, installed-package inventory, package details, issue repair, autoremove, upgrades, selected-package upgrades, system info, reboots, service restarts, and pre- and post-upgrade scripts.
+The **Scripts** page exposes the SSH command templates for package-manager detection, update checks, installed-package inventory, package details, issue repair, autoremove, upgrades, selected-package upgrades, system info, reboots, service restarts, pre- and post-upgrade scripts, and custom actions.
 
 Importable custom package-manager bundles live in [`examples/`](examples/), including a [Docker Compose example](examples/docker-compose-package-manager.json). The Docker Compose example treats services as packages: checks pull images into the local Docker cache and compare them with running containers, while upgrade operations recreate all or selected services. Configure its project path after importing it; the SSH user must be allowed to run Docker. Import the bundle under additional package-manager keys to manage multiple Compose projects on the same system.
 
@@ -510,6 +511,7 @@ Importable custom package-manager bundles live in [`examples/`](examples/), incl
 - Custom package managers can define display labels, parser regexes, optional config entries, and import/export bundles.
 - Config entries can be marked **secret** for tokens and passwords. See [Secret config entries](#secret-config-entries).
 - Pre- and post-upgrade scripts can run commands around an upgrade. See [Pre- and post-upgrade scripts](#pre--and-post-upgrade-scripts).
+- Custom actions add your own commands to the system menu. See [Custom actions](#custom-actions).
 - Output rules decide from the exit code and output whether a step succeeded, needs attention, or failed. See [Output rules](#output-rules).
 - Used scripts and package managers are protected from accidental deletion.
 
@@ -557,6 +559,22 @@ Each script runs once per upgrade, however many package managers the system has.
 - **Warnings:** a step that an [output rule](#output-rules) marks as a warning does not stop the script. The upgrade still runs, and its result becomes a warning.
 - **Environment:** `LUDASH_OPERATION` holds `upgrade_all`, `full_upgrade_all`, `upgrade_package`, or `manual`. Post-upgrade scripts also get `LUDASH_UPGRADE_RESULT` with `success`, `warning`, `failed`, `cancelled`, or `unknown`. `warning` means the upgrade finished but needs attention, for example because an output rule matched, a pre-upgrade script reported a warning, or SSH dropped and the dashboard reconnected. Scripts that check for `success` should also accept `warning`. `sudo` usually does not pass these variables on, so read them in the script itself.
 - **Write them to be safe to repeat:** running a pending script from the system page repeats it, and a step that was just starting when the dashboard restarted can run again.
+
+### Custom actions
+
+Custom actions add your own commands to the menu next to **Reboot** on the system page, for example to recreate a Docker Compose stack with `docker compose up -d --force-recreate`. Create a custom script with the **Custom action** operation on the **Scripts** page. Its name becomes the menu entry, and its description is shown when you confirm the run. A system can offer any number of actions:
+
+- **On every system:** star the action on the **Scripts** page. It is then offered on all systems, including ones you add later, and several actions can be starred at once.
+- **On one system:** under **Scripts > Custom actions** in the system form, tick the action. Unticking an action that is on every system turns it off for that system only.
+
+Running an action asks for confirmation, then streams the output to the system page and stores it in the activity history. It can be cancelled like other operations. It cannot start while another operation runs on the system. A [custom action schedule](#scheduling-and-upgrade-all-priorities) can run it on a cron schedule; a scheduled run waits for the other operation to finish instead.
+
+- **Steps:** each step runs as its own command with its own shell state, and a failed step stops the action. Use one `{{sudo:COMMAND}}` per step when the system has a dashboard sudo password. Actions a system offers are included in its **Sudoers setup** output.
+- **Results:** a non-zero exit code fails the action. [Output rules](#output-rules) can turn a result into a warning or a failure instead.
+- **Environment:** `LUDASH_TRIGGER` holds `manual` or `schedule`.
+- **Restarts:** the running step keeps going on the host if SSH drops or the dashboard restarts. After a dashboard restart, the activity entry becomes a warning and the remaining steps do not run.
+- **Permissions:** read-only users cannot run actions. API tokens need the `updates:apply` permission, and they cannot change which systems offer an action.
+- **Deleting:** an action that systems offer or a schedule runs cannot be deleted. Unstar it, untick it on its systems, and remove the schedule first.
 
 ### Output rules
 
@@ -692,6 +710,7 @@ Upgrade operations and autoremove run through detached remote scripts with `nohu
 | Upgrade selected packages | Yes |
 | Autoremove unused packages/runtimes | Yes |
 | Pre- and post-upgrade scripts | Yes |
+| Custom actions | Yes |
 | Check for updates | No, read-only and retryable |
 | Reboot | No, fire-and-forget |
 

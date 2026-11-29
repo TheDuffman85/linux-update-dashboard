@@ -40,6 +40,7 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("POST", "/api/systems/:id/reboot", "updates:apply"),
   allow("POST", "/api/systems/:id/restart-services", "updates:apply"),
   allow("POST", "/api/systems/:id/post-upgrade-script/run", "updates:apply"),
+  allow("POST", "/api/systems/:id/custom-actions/:actionId/run", "updates:apply"),
 
   allow("POST", "/api/systems/dashboard-groups", "systems:organize"),
   allow("PUT", "/api/systems/dashboard-groups/reorder", "systems:organize"),

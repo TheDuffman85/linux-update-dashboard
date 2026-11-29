@@ -101,7 +101,7 @@ describe("i18n language resolution", () => {
     const fields = ["purpose", "stepBehavior", "outputConsumer", "parserBehavior", "exitCodeBehavior"];
     for (const file of readdirSync(join(process.cwd(), "client/locales"))) {
       const locale = JSON.parse(readFileSync(join(process.cwd(), "client/locales", file), "utf8")) as Record<string, string>;
-      for (const operation of ["pre_upgrade", "post_upgrade"]) {
+      for (const operation of ["pre_upgrade", "post_upgrade", "custom_action"]) {
         for (const field of fields) {
           const key = `pages.scripts.runtime.${operation}.${field}`;
           expect(locale[key], `${file}: ${key}`).toBeTruthy();

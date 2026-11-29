@@ -54,6 +54,8 @@ import { processRebootRequiredResult, syncSystemNotificationHash } from "./notif
 import {
   buildMaintenanceCommand,
   getCustomCheckErrorMessage,
+  getSystemCustomAction,
+  resolveCustomActionSteps,
   isCustomPackageManager,
   listPackageManagerDefinitions,
   parseUpdatesWithScript,
@@ -1066,7 +1068,8 @@ function insertStartedEntry(
   action: string,
   pkgManager: string,
   command: string,
-  startedAt = getCurrentTimestamp()
+  startedAt = getCurrentTimestamp(),
+  packages?: string,
 ): number {
   const db = getDb();
   const result = db
@@ -1075,6 +1078,7 @@ function insertStartedEntry(
       systemId,
       action,
       pkgManager,
+      packages: packages ?? null,
       status: "started",
       command: sanitizeCommand(command),
       startedAt,
@@ -1911,24 +1915,38 @@ function waitForRetry(ms: number, signal: AbortSignal | null): Promise<void> {
   });
 }
 
-/**
- * Runs a hook on its own connection, so the caller must not be holding one. Each
- * step is its own remote command because the sudo password is delivered once per
- * command, and a script that stops a service often needs several privileged steps.
- */
-async function runUpgradeHookSteps(
+interface SystemScriptRunOptions {
+  connectAttempts?: number;
+  resume?: { stepIndex: number; persistentInfo: PersistentCommandInfo | null; warnings?: string[] };
+  onProgress?: (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[]) => void;
+}
+
+function runUpgradeHookSteps(
   systemId: number,
   kind: UpgradeHookKind,
   steps: RuntimeScriptStep[],
   env: Record<string, string>,
-  options: {
-    connectAttempts?: number;
-    resume?: { stepIndex: number; persistentInfo: PersistentCommandInfo | null; warnings?: string[] };
-    onProgress?: (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[]) => void;
-  } = {},
+  options: SystemScriptRunOptions = {},
+): Promise<UpgradeHookRunResult> {
+  return runSystemScriptSteps(systemId, { label: UPGRADE_HOOK_LABELS[kind], action: kind }, steps, env, options);
+}
+
+/**
+ * Runs a system script on its own connection, so the caller must not be holding one.
+ * Each step is its own remote command because the sudo password is delivered once per
+ * command, and a script that stops a service often needs several privileged steps.
+ * `packages` is stored with the activity entry, for example to name a custom action.
+ */
+async function runSystemScriptSteps(
+  systemId: number,
+  run: { label: string; action: string; packages?: string[] },
+  steps: RuntimeScriptStep[],
+  env: Record<string, string>,
+  options: SystemScriptRunOptions = {},
 ): Promise<UpgradeHookRunResult> {
   const { connectAttempts = 1, resume, onProgress } = options;
-  const label = UPGRADE_HOOK_LABELS[kind];
+  const { label } = run;
+  const historyPackages = run.packages?.length ? JSON.stringify(run.packages) : undefined;
   const startIndex = resume?.stepIndex ?? 0;
   // Steps that finished before a dashboard restart keep their warnings.
   const warnings: string[] = [...(resume?.warnings ?? [])];
@@ -1945,10 +1963,11 @@ async function runUpgradeHookSteps(
   }));
   const histId = insertStartedEntry(
     systemId,
-    kind,
+    run.action,
     "system",
     commands.slice(startIndex).map((step) => step.command).join("\n\n"),
     getCurrentTimestamp(),
+    historyPackages,
   );
 
   const activitySteps: ActivityStep[] = [];
@@ -1980,6 +1999,7 @@ async function runUpgradeHookSteps(
     const error = status === "success" ? null : message;
     recordCurrentStep(status, error);
     finishEntry(histId, status, {
+      packages: historyPackages,
       steps: activitySteps,
       output: clipOutput(activitySteps.map((step) => step.output ?? "").join(""), STEP_OUTPUT_LIMIT),
       error: error ?? undefined,
@@ -2318,6 +2338,65 @@ export async function runPendingPostUpgradeScript(systemId: number): Promise<Ope
         output: result.message,
         cancelled: result.status === "cancelled",
         hookFailed: !success,
+        ...(warning ? { warning: true } : {}),
+      };
+    } finally {
+      clearActiveOperation(systemId);
+      await requestNotificationRuntimeSystemSync(systemId);
+    }
+  });
+}
+
+export type CustomActionTrigger = "manual" | "schedule";
+
+/** Runs a custom action that the system offers, with its output streamed to the system page. */
+export async function runCustomAction(
+  systemId: number,
+  scriptId: string,
+  trigger: CustomActionTrigger = "manual",
+): Promise<OperationResult> {
+  return withLock(systemId, async () => {
+    const system = systemService.getSystem(systemId);
+    if (!system) return { success: false, output: "System not found" };
+    // Checked under the lock, since the action may have been removed while waiting.
+    const script = getSystemCustomAction(systemId, scriptId);
+    if (!script) return { success: false, output: "This custom action is not available on this system" };
+    setActiveOperation(systemId, {
+      type: "custom_action",
+      startedAt: getCurrentTimestamp(),
+      scriptId: script.id,
+      packageNames: [script.name],
+    });
+    await requestNotificationRuntimeSystemSync(systemId);
+    outputStream.resetStream(systemId);
+    try {
+      let steps: RuntimeScriptStep[];
+      try {
+        steps = resolveCustomActionSteps(script);
+      } catch (error) {
+        const output = `${script.name} failed: ${error instanceof Error ? error.message : String(error)}`;
+        outputStream.publish(systemId, { type: "error", message: output });
+        outputStream.publish(systemId, { type: "done", success: false, completedAt: getCurrentTimestamp() });
+        return { success: false, output };
+      }
+      const result = await runSystemScriptSteps(
+        systemId,
+        { label: script.name, action: "custom_action", packages: [script.name] },
+        steps,
+        { LUDASH_TRIGGER: trigger },
+      );
+      const success = result.status === "success" || result.status === "warning";
+      const warning = result.status === "warning";
+      outputStream.publish(systemId, {
+        type: "done",
+        success,
+        ...(warning ? { warning: true } : {}),
+        completedAt: getCurrentTimestamp(),
+      });
+      return {
+        success,
+        output: result.message,
+        cancelled: result.status === "cancelled",
         ...(warning ? { warning: true } : {}),
       };
     } finally {

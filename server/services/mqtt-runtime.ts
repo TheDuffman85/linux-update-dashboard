@@ -140,7 +140,8 @@ function isMutatingOperation(type: string | undefined): boolean {
     type === "autoremove" ||
     type === "package_manager_repair" ||
     type === "restart_services" ||
-    type === "post_upgrade"
+    type === "post_upgrade" ||
+    type === "custom_action"
   );
 }
 

@@ -108,7 +108,7 @@ export function deriveSystemUpdateState(
   const activeType = system.activeOperation?.type;
   if (options?.checking || activeType === "check" || isPostUpgradeRecheck(system.activeOperation) || isPostAutoremoveRecheck(system.activeOperation)) return "checking";
   if (options?.upgrading || activeType?.includes("upgrade")) return "upgrading";
-  if (activeType === "autoremove") return "maintaining";
+  if (activeType === "autoremove" || activeType === "custom_action") return "maintaining";
   if (system.isReachable === -1) return "unreachable";
   if (system.lastCheck?.status === "failed") return "check_failed";
   if (system.lastCheck?.status === "warning") return "check_warning";

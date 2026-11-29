@@ -6,10 +6,12 @@ import { systems } from "../db/schema";
 import * as hiddenUpdateService from "./hidden-update-service";
 import * as notificationService from "./notification-service";
 import * as scheduleService from "./schedule-service";
+import * as scriptService from "./script-service";
 import * as updateService from "./update-service";
 import { logger } from "../logger";
 import type {
   AutoremoveScheduleConfig,
+  CustomActionScheduleConfig,
   NotificationScheduleConfig,
   RebootScheduleConfig,
   RefreshScheduleConfig,
@@ -28,7 +30,10 @@ function isRefreshConfig(config: SerializedSchedule["config"]): config is Refres
 }
 
 function isUpdateConfig(config: SerializedSchedule["config"]): config is UpdateScheduleConfig {
-  return "cron" in config && !("cacheDurationHours" in config) && !("notificationIds" in config);
+  return "cron" in config &&
+    !("cacheDurationHours" in config) &&
+    !("notificationIds" in config) &&
+    !("scriptId" in config);
 }
 
 function isAutoremoveConfig(
@@ -39,6 +44,12 @@ function isAutoremoveConfig(
 
 function isRebootConfig(config: SerializedSchedule["config"]): config is RebootScheduleConfig {
   return isUpdateConfig(config) && "onlyIfRequired" in config;
+}
+
+function isCustomActionConfig(
+  config: SerializedSchedule["config"],
+): config is CustomActionScheduleConfig {
+  return "cron" in config && "scriptId" in config;
 }
 
 function isNotificationScheduleConfig(
@@ -373,6 +384,77 @@ async function runRebootSchedule(
   }
 }
 
+async function runCustomActionSchedule(
+  schedule: SerializedSchedule,
+  generation: number,
+): Promise<void> {
+  if (generation !== schedulerGeneration || !isCustomActionConfig(schedule.config)) return;
+  scheduleService.markScheduleStarted(schedule.id);
+
+  try {
+    const { scriptId } = schedule.config;
+    const script = scriptService.getScriptById(scriptId);
+    if (script?.operation !== "custom_action") {
+      scheduleService.markScheduleFinished(schedule.id, "failed", "The custom action no longer exists");
+      return;
+    }
+    const scopedIds = getScheduleSystemIds(schedule);
+    // The schedule only runs an action where it is available, as on the system page.
+    const actionIds = scopedIds.filter((id) => !!scriptService.getSystemCustomAction(id, scriptId));
+    logger.info("Custom action schedule running", {
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      scriptId,
+      count: actionIds.length,
+    });
+
+    let completed = 0;
+    let warnings = 0;
+    let failed = 0;
+    for (const id of actionIds) {
+      try {
+        const result = await updateService.runCustomAction(id, scriptId, "schedule");
+        if (result.success) {
+          completed += 1;
+          if (result.warning) warnings += 1;
+        } else {
+          failed += 1;
+        }
+      } catch (error) {
+        failed += 1;
+        logger.error("Scheduled custom action failed", {
+          scheduleId: schedule.id,
+          systemId: id,
+          error: String(error),
+        });
+      }
+    }
+
+    const skipped = scopedIds.length - actionIds.length;
+    const status =
+      failed === 0 && warnings === 0
+        ? "success"
+        : completed > 0
+          ? "warning"
+          : "failed";
+    scheduleService.markScheduleFinished(
+      schedule.id,
+      status,
+      `Ran ${script.name} on ${completed} system${completed === 1 ? "" : "s"}${
+        failed ? `, ${failed} failed` : ""
+      }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}${
+        skipped ? `, skipped ${skipped} without the action` : ""
+      }`,
+    );
+  } catch (error) {
+    logger.error("Custom action schedule error", {
+      scheduleId: schedule.id,
+      error: String(error),
+    });
+    scheduleService.markScheduleFinished(schedule.id, "failed", String(error));
+  }
+}
+
 async function runNotificationSchedule(
   schedule: SerializedSchedule,
   generation: number,
@@ -422,6 +504,7 @@ function startRuntime(options: { startupRefresh: boolean }): void {
   const updateSchedules = scheduleService.listEnabledSchedulesByType("update");
   const autoremoveSchedules = scheduleService.listEnabledSchedulesByType("autoremove");
   const rebootSchedules = scheduleService.listEnabledSchedulesByType("reboot");
+  const customActionSchedules = scheduleService.listEnabledSchedulesByType("custom_action");
   const notificationSchedules = scheduleService.listEnabledSchedulesByType("notification_digest");
   const timeZone = getConfiguredTimeZone() ?? undefined;
 
@@ -430,6 +513,7 @@ function startRuntime(options: { startupRefresh: boolean }): void {
     updateSchedules: updateSchedules.length,
     autoremoveSchedules: autoremoveSchedules.length,
     rebootSchedules: rebootSchedules.length,
+    customActionSchedules: customActionSchedules.length,
     notificationSchedules: notificationSchedules.length,
   });
 
@@ -501,6 +585,23 @@ function startRuntime(options: { startupRefresh: boolean }): void {
     }
   }
 
+  for (const schedule of customActionSchedules) {
+    if (!isCustomActionConfig(schedule.config)) continue;
+    try {
+      scheduleCrons.push(
+        new Cron(schedule.config.cron, { timezone: timeZone }, () => {
+          void runCustomActionSchedule(schedule, generation);
+        }),
+      );
+    } catch (error) {
+      logger.error("Failed to start custom action schedule", {
+        scheduleId: schedule.id,
+        error: String(error),
+      });
+      scheduleService.markScheduleFinished(schedule.id, "failed", String(error));
+    }
+  }
+
   for (const schedule of notificationSchedules) {
     if (!isNotificationScheduleConfig(schedule.config)) continue;
     try {
@@ -553,4 +654,6 @@ export const schedulerTesting = {
     runAutoremoveSchedule(schedule, schedulerGeneration),
   runRebootSchedule: (schedule: SerializedSchedule) =>
     runRebootSchedule(schedule, schedulerGeneration),
+  runCustomActionSchedule: (schedule: SerializedSchedule) =>
+    runCustomActionSchedule(schedule, schedulerGeneration),
 };

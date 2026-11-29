@@ -39,6 +39,7 @@ const OUTPUT_RULE_SCOPES: Record<string, OutputRuleScope> = {
   repair_issue: "step",
   pre_upgrade: "step",
   post_upgrade: "step",
+  custom_action: "step",
   autoremove: "command",
   upgrade_all: "command",
   full_upgrade_all: "command",

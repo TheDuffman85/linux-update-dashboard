@@ -143,6 +143,12 @@ describe("deriveSystemUpdateState", () => {
       activeOperation: { ...operation, phase: "rechecking" },
     }))).toBe("checking");
   });
+
+  test("returns maintaining while a custom action runs", () => {
+    expect(deriveSystemUpdateState(makeSystem({
+      activeOperation: { type: "custom_action", startedAt: "2026-01-01 10:02:00", scriptId: "custom:3" },
+    }))).toBe("maintaining");
+  });
 });
 
 describe("getSystemStatusDotClass", () => {

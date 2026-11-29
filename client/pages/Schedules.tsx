@@ -8,6 +8,7 @@ import { Layout } from "../components/Layout";
 import { Modal } from "../components/Modal";
 import {
   isAutoremoveConfig,
+  isCustomActionScheduleConfig,
   isRefreshConfig,
   isNotificationScheduleConfig,
   isRebootConfig,
@@ -22,6 +23,7 @@ import {
   type ScheduleType,
 } from "../lib/schedules";
 import { useNotifications } from "../lib/notifications";
+import { useScripts } from "../lib/scripts";
 import { useVisibleSystems } from "../lib/systems";
 import { getMinScheduleIntervalMinutes } from "../lib/schedule-interval";
 import { getCronPreview } from "../lib/cron-preview";
@@ -44,6 +46,7 @@ const TYPE_LABELS: Record<ScheduleType, string> = {
   update: "Update",
   autoremove: "Autoremove",
   reboot: "Reboot",
+  custom_action: "Custom action",
   notification_digest: "Notification",
 };
 const TYPE_LABEL_KEYS: Record<ScheduleType, string> = {
@@ -51,6 +54,7 @@ const TYPE_LABEL_KEYS: Record<ScheduleType, string> = {
   update: "pages.schedules.type.update",
   autoremove: "pages.schedules.type.autoremove",
   reboot: "pages.schedules.type.reboot",
+  custom_action: "pages.schedules.type.customAction",
   notification_digest: "pages.schedules.type.notification",
 };
 
@@ -129,10 +133,15 @@ function generateScheduleName(
   timeZone: string | null,
   use24HourTimeFormat: boolean,
   onlyIfRequired = false,
+  actionName?: string,
 ): string | null {
   const preview = getCronPreview(cron, new Date(), 3, language, timeZone, use24HourTimeFormat);
   if ("error" in preview) return null;
-  const label = type === "reboot" && onlyIfRequired ? "Reboot if required" : TYPE_LABELS[type];
+  const label = type === "reboot" && onlyIfRequired
+    ? "Reboot if required"
+    : type === "custom_action" && actionName
+      ? actionName
+      : TYPE_LABELS[type];
   return truncateScheduleName(`${label} - ${preview.description}`);
 }
 
@@ -157,7 +166,15 @@ function describeSchedule(
   t: Translate,
   language: ReturnType<typeof useI18n>["language"],
   use24HourTimeFormat: boolean,
+  actionNames?: ReadonlyMap<string, string>,
 ): string {
+  if (schedule.type === "custom_action" && isCustomActionScheduleConfig(schedule.config)) {
+    return t("pages.schedules.descriptionWithAction", {
+      action: actionNames?.get(schedule.config.scriptId) ?? t("pages.schedules.unknownCustomAction"),
+      schedule: describeCronExpression(schedule.config.cron, t, language, use24HourTimeFormat),
+    });
+  }
+
   if (schedule.type === "refresh" && isRefreshConfig(schedule.config)) {
     const config = schedule.config;
     const cache =
@@ -306,6 +323,10 @@ function ScheduleForm({
   const resolvedTimeFormat = timeFormat === "browser" ? browserTimeFormat : timeFormat;
   const { data: systemsList } = useVisibleSystems();
   const { data: notificationsList } = useNotifications();
+  const { data: scriptsData } = useScripts();
+  const customActions = (scriptsData?.scripts ?? [])
+    .filter((script) => script.operation === "custom_action")
+    .sort((left, right) => left.name.localeCompare(right.name));
   const initialType = initial?.type ?? "refresh";
   const initialRefreshConfig =
     initial?.config && isRefreshConfig(initial.config)
@@ -323,6 +344,10 @@ function ScheduleForm({
     initial?.type === "reboot" && isRebootConfig(initial.config)
       ? initial.config
       : { cron: "0 3 * * 0", onlyIfRequired: false };
+  const initialCustomActionConfig =
+    initial?.type === "custom_action" && isCustomActionScheduleConfig(initial.config)
+      ? initial.config
+      : { cron: "0 3 * * 0", scriptId: "" };
   const initialNotificationScheduleConfig =
     initial?.config && isNotificationScheduleConfig(initial.config)
       ? initial.config
@@ -336,7 +361,9 @@ function ScheduleForm({
           ? initialAutoremoveConfig.cron
           : initialType === "reboot"
             ? initialRebootConfig.cron
-            : initialUpdateConfig.cron;
+            : initialType === "custom_action"
+              ? initialCustomActionConfig.cron
+              : initialUpdateConfig.cron;
   const initialCronPreset = CRON_PRESETS.find((preset) => preset.value === initialCron)
     ? initialCron
     : "custom";
@@ -351,6 +378,7 @@ function ScheduleForm({
   );
   const [cacheDurationHours, setCacheDurationHours] = useState(String(initialRefreshConfig.cacheDurationHours));
   const [rebootOnlyIfRequired, setRebootOnlyIfRequired] = useState(initialRebootConfig.onlyIfRequired);
+  const [customActionScriptId, setCustomActionScriptId] = useState(initialCustomActionConfig.scriptId);
   const [cronPreset, setCronPreset] = useState(initialCronPreset);
   const [customCron, setCustomCron] = useState(initialCronPreset === "custom" ? initialCron : "");
   const [error, setError] = useState("");
@@ -403,6 +431,7 @@ function ScheduleForm({
       timeZone,
       resolvedTimeFormat === "24h",
       rebootOnlyIfRequired,
+      customActions.find((script) => script.id === customActionScriptId)?.name,
     );
     if (!generatedName) {
       setError(t("pages.schedules.enterValidCronBeforeGeneratingName"));
@@ -434,7 +463,14 @@ function ScheduleForm({
             }
           : type === "reboot"
             ? { cron, onlyIfRequired: rebootOnlyIfRequired }
-            : { cron };
+            : type === "custom_action"
+              ? { cron, scriptId: customActionScriptId }
+              : { cron };
+
+    if (type === "custom_action" && !customActionScriptId) {
+      setError(t("pages.schedules.customActionRequired"));
+      return;
+    }
 
     if (!config.cron) {
       setError(t("pages.schedules.cronExpressionIsRequired"));
@@ -508,6 +544,7 @@ function ScheduleForm({
             <option value="update">{t("pages.schedules.type.update")}</option>
             <option value="autoremove">{t("pages.schedules.type.autoremove")}</option>
             <option value="reboot">{t("pages.schedules.type.reboot")}</option>
+            <option value="custom_action">{t("pages.schedules.type.customAction")}</option>
             <option value="notification_digest">{t("pages.schedules.type.notification")}</option>
           </select>
         </div>
@@ -646,6 +683,29 @@ function ScheduleForm({
               />
             </div>
           )}
+          {type === "custom_action" && (
+            <div>
+              <label className={labelClass} htmlFor="schedule-custom-action">
+                {t("pages.schedules.customAction")}
+              </label>
+              <select
+                id="schedule-custom-action"
+                value={customActionScriptId}
+                onChange={(e) => setCustomActionScriptId(e.target.value)}
+                className={inputClass}
+              >
+                <option value="">{t("pages.schedules.chooseCustomAction")}</option>
+                {customActions.map((script) => (
+                  <option key={script.id} value={script.id}>{script.name}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {customActions.length === 0
+                  ? t("pages.schedules.noCustomActions")
+                  : t("pages.schedules.customActionHint")}
+              </p>
+            </div>
+          )}
           {type === "reboot" && (
             <div>
               <label className="flex items-center gap-2">
@@ -689,6 +749,15 @@ export default function Schedules() {
   const { data: schedules, isLoading } = useSchedules();
   const { data: systemsList } = useVisibleSystems();
   const { data: notificationsList } = useNotifications();
+  const { data: scriptsData } = useScripts();
+  const actionNames = useMemo(
+    () => new Map(
+      (scriptsData?.scripts ?? [])
+        .filter((script) => script.operation === "custom_action")
+        .map((script) => [script.id, script.name]),
+    ),
+    [scriptsData],
+  );
   const createSchedule = useCreateSchedule();
   const updateSchedule = useUpdateSchedule();
   const deleteSchedule = useDeleteSchedule();
@@ -825,7 +894,7 @@ export default function Schedules() {
       ? schedule.config.notificationIds.map((id) => notificationsList?.find((channel) => channel.id === id)?.name)
       : (schedule.systemIds ?? []).map((id) => systemsList?.find((system) => system.id === id)?.name)),
     getScheduleCron(schedule),
-    describeSchedule(schedule, t, language, resolvedTimeFormat === "24h"),
+    describeSchedule(schedule, t, language, resolvedTimeFormat === "24h", actionNames),
     schedule.lastRunStatus ? t(`pages.schedules.status.${schedule.lastRunStatus}`) : t("pages.schedules.none"),
     schedule.lastRunMessage,
     t(schedule.enabled ? "pages.schedules.enabled" : "common.disabled"),
@@ -959,6 +1028,7 @@ export default function Schedules() {
                           t,
                           language,
                           resolvedTimeFormat === "24h",
+                          actionNames,
                         )}
                       </div>
                       {(() => {
