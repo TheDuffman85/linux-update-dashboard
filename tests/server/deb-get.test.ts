@@ -95,15 +95,18 @@ describe("deb-get built-in package manager", () => {
     expect(commands).not.toMatch(/deb-get update/);
   });
 
-  test("ships detection, check, inventory, upgrade-all, and selected-upgrade scripts", () => {
+  test("ships detection, check, inventory, package details, upgrade-all, and selected-upgrade scripts", () => {
     expect(getPackageManagerDetectionCommands().some((entry) => entry.name === "deb-get")).toBe(true);
     const operations = getBuiltinScripts()
       .filter((script) => script.pkgManager === "deb-get")
       .map((script) => script.operation)
       .sort();
-    expect(operations).toEqual(["check_updates", "detect", "list_installed_packages", "upgrade_all", "upgrade_selected"]);
+    expect(operations).toEqual(["check_updates", "detect", "list_installed_packages", "package_info", "upgrade_all", "upgrade_selected"]);
     expect(parseBuiltinInstalledPackages("deb-get", "obsidian\t1.12.7\tamd64\n")).toEqual([
-      { pkgManager: "deb-get", packageName: "obsidian", currentVersion: "1.12.7", architecture: "amd64", repository: "deb-get" },
+      { pkgManager: "deb-get", packageName: "obsidian", currentVersion: "1.12.7", architecture: "amd64", repository: "deb-get", summary: null },
+    ]);
+    expect(parseBuiltinInstalledPackages("deb-get", "obsidian\t1.12.7\tamd64\tMarkdown knowledge base\n")).toEqual([
+      expect.objectContaining({ packageName: "obsidian", summary: "Markdown knowledge base" }),
     ]);
   });
 

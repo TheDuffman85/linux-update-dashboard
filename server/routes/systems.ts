@@ -15,6 +15,13 @@ import * as outputStream from "../services/output-stream";
 import { logger } from "../logger";
 import { resolveSudoersPreview } from "../services/sudoers-preview";
 import {
+  clearPackageInfoCache,
+  fetchPackageInfo,
+  getPackageInfoVersion,
+  listPackageInfoManagers,
+  PackageInfoError,
+} from "../services/package-info-service";
+import {
   RepositorySourceError,
   fetchRepositorySources,
   saveRepositorySource,
@@ -718,6 +725,8 @@ systems.get("/:id", (c) => {
         pre: !!scriptService.resolveScript(id, "pre_upgrade"),
         post: !!scriptService.resolveScript(id, "post_upgrade"),
       },
+      packageInfoManagers: listPackageInfoManagers(id, system as Parameters<typeof listPackageInfoManagers>[1]),
+      packageInfoVersion: getPackageInfoVersion(id),
     },
     commandReference: buildCommandReference({
       id,
@@ -775,6 +784,36 @@ systems.get("/:id/repository-sources", async (c) => {
   } catch (error) {
     const message = sanitizeOutput(error instanceof Error ? error.message : String(error));
     logger.warn("Failed to read repository sources", { systemId: id, error: message });
+    return c.json({ error: message }, 502);
+  }
+});
+
+// Live, read-only details for one package (never runs sudo).
+systems.get("/:id/package-info", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const pkgManager = c.req.query("pkgManager");
+  const packageName = c.req.query("package");
+  if (!pkgManager || !packageName) {
+    return c.json({ error: "pkgManager and package are required" }, 400);
+  }
+  const system = systemService.getSystem(id);
+  if (!system) return c.json({ error: "System not found" }, 404);
+
+  try {
+    const info = await fetchPackageInfo(
+      system as Record<string, unknown> & typeof system,
+      getSSHManager(),
+      { systemId: id },
+      { pkgManager, packageName, refresh: c.req.query("refresh") === "1" },
+    );
+    return c.json(info);
+  } catch (error) {
+    if (error instanceof PackageInfoError) {
+      return c.json({ error: error.message }, error.status);
+    }
+    const message = sanitizeOutput(error instanceof Error ? error.message : String(error));
+    logger.warn("Failed to read package details", { systemId: id, pkgManager, error: message });
     return c.json({ error: message }, 502);
   }
 });
@@ -1184,6 +1223,9 @@ systems.put("/:id", async (c) => {
       serviceRestartEnabled,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
+    // The host, credential, or jump host may have changed, for this system or for
+    // systems that connect through it, so no cached package details can be trusted.
+    clearPackageInfoCache();
     if (body.scriptOverrides !== undefined) {
       scriptService.replaceSystemOverrides(
         id,
@@ -1377,6 +1419,7 @@ systems.delete("/:id", async (c) => {
   outputStream.removeStream(id);
   try {
     systemService.deleteSystem(id);
+    clearPackageInfoCache();
   } catch (error) {
     const response = getSystemWriteErrorResponse(error);
     if (response) return response;

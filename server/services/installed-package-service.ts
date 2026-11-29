@@ -45,6 +45,7 @@ export function replaceInstalledPackagesForManager(
           currentVersion: pkg.currentVersion,
           architecture: pkg.architecture,
           repository: pkg.repository,
+          summary: pkg.summary ?? null,
           cachedAt: now,
         })
         .onConflictDoUpdate({
@@ -57,6 +58,7 @@ export function replaceInstalledPackagesForManager(
           set: {
             currentVersion: pkg.currentVersion,
             repository: pkg.repository,
+            summary: pkg.summary ?? null,
             cachedAt: now,
           },
         })

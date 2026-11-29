@@ -10,6 +10,7 @@ export type ScriptOperation =
   | "detect"
   | "check_updates"
   | "list_installed_packages"
+  | "package_info"
   | "repair_issue"
   | "autoremove"
   | "upgrade_all"

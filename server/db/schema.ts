@@ -266,6 +266,8 @@ export const installedPackageCache = sqliteTable(
     currentVersion: text("current_version").notNull(),
     architecture: text("architecture"),
     repository: text("repository"),
+    /** One-line package description from the inventory listing, when the manager provides one. */
+    summary: text("summary"),
     cachedAt: text("cached_at")
       .notNull()
       .default(sql`(datetime('now'))`),

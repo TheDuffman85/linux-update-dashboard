@@ -1017,8 +1017,25 @@ describe("script service", () => {
         currentVersion: "3.3",
         architecture: "x86_64",
         repository: null,
+        summary: null,
         pkgManager: "brewlinux",
       },
+    ]);
+  });
+
+  test("reads an optional summary group from custom installed-package snapshots", () => {
+    const parserConfig = {
+      installedPackageRegex: "^(?<packageName>\\S+)\\s+(?<currentVersion>\\S+)(?:\\s+(?<summary>.+))?$",
+    };
+
+    expect(parseCustomInstalledPackages("brewlinux", parserConfig, [{
+      command: "brew list --versions",
+      stdout: "openssl 3.3 TLS and \u001b[1mcrypto\u001b[0m   toolkit\nwget 1.24\n",
+      stderr: "",
+      exitCode: 0,
+    }])).toEqual([
+      expect.objectContaining({ packageName: "openssl", summary: "TLS and crypto toolkit" }),
+      expect.objectContaining({ packageName: "wget", summary: null }),
     ]);
   });
 

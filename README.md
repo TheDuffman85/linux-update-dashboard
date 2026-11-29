@@ -33,6 +33,7 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Multi-distribution updates:** APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, and custom package managers.
 - **SSH credential vault:** reusable password, key, and OpenSSH certificate credentials encrypted at rest with AES-256-GCM.
 - **Automatic discovery:** package managers, OS metadata, installed package inventory, system info, reboot state, [services that need a restart](#service-restarts), and distribution lifecycle status.
+- **Package details:** one-line package descriptions in the update and installed-package lists, and a details view per package (description, homepage, license, size) read live from the host without sudo. See [Package details](#package-details).
 - **Repository sources:** view each system's APT, DNF/YUM, Pacman, APK, and Flatpak repository files with credentials masked, and optionally edit them through `sudoedit` with a diff review and activity history.
 - **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, and remote reboot.
 - **Dashboard organization:** create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
@@ -387,6 +388,25 @@ Flatpak, Snap, and deb-get checks also warn if mask or hold lookups fail. Availa
 
 While a simulation or lookup is failing, packages that the last successful check found pinned stay marked as kept back, even after a cache refresh. They stay hidden if auto-hide is on, and they cannot be upgraded individually. Pins added or removed in the meantime are picked up once detection succeeds again.
 
+### Package details
+
+The update and installed-package lists show a one-line description under each package name, and the search fields match it. The descriptions come from the installed-package inventory that every check collects, so they need no extra SSH command. Click a package name to open its details: summary, full description, homepage, license, maintainer, version, and size, plus the raw command output.
+
+| Manager | Inventory description | Details lookup |
+| --- | --- | --- |
+| APT | `${binary:Summary}` from `dpkg-query` | `apt-cache show --no-all-versions`, falling back to `dpkg-query -s` |
+| deb-get | `${binary:Summary}` from `dpkg-query` | `dpkg-query -s` |
+| DNF / YUM | `%{SUMMARY}` from `rpm -qa` | `rpm -qi` for installed packages, otherwise `dnf -C info` / `yum -C info` |
+| Pacman | `Description` from `pacman -Qi` | `pacman -Qi`, falling back to `pacman -Si` |
+| APK | — | `apk info -d -w -s` |
+| Flatpak | `description` column of `flatpak list` | `flatpak info` |
+| Snap | — | `snap info` |
+| Custom | optional `summary` regex group | the manager's **Package details** script, if it has one |
+
+The details lookup runs only when you open it, as the SSH user, and never through sudo, so it needs no sudoers rule and never asks for a password. It only reads local package databases and cached repository metadata; it never refreshes indexes. Results are cached for 15 minutes, in the dashboard and in the browser, and cleared after any operation on the system (such as a check or an upgrade) or when a system's connection settings or a credential change; **Refresh** in the details view reads the host again. deb-get uses `dpkg-query` because `deb-get show` needs root.
+
+The lookups are the read-only built-in **Package details** scripts on the Scripts page. Copy one to change the command for a built-in manager, or add a **Package details** script to a custom package manager to give it a details view. `{{package}}` and `{{quotedPackage}}` hold the package that was clicked. For built-in managers, the dashboard still reads the fields from the output of an edited script, so it must print the same format. A custom manager's output is shown as text. A custom script also receives the manager's [secret config entries](#secret-config-entries); built-in lookups do not. A Package details script that uses `{{sudo:COMMAND}}`, `sudo`, `doas`, `pkexec`, or `run0` is rejected when it is saved.
+
 ### deb-get
 
 deb-get installs apps that publish `.deb` files on GitHub, GitLab, or a website but have no APT repository, such as Obsidian or draw.io. The dashboard manages the apps that deb-get installed itself (methods `direct`, `github`, `gitlab`, and `website` in `/etc/deb-get/installed`). Apps that deb-get set up from an APT repository or PPA stay with APT.
@@ -480,24 +500,26 @@ Webhook delivery defaults to a 10-second timeout, 2 retries, and a 30-second ret
 
 ## Script Customization and Sudoers
 
-The **Scripts** page exposes the SSH command templates for package-manager detection, update checks, installed-package inventory, issue repair, autoremove, upgrades, selected-package upgrades, system info, reboots, service restarts, and pre- and post-upgrade scripts.
+The **Scripts** page exposes the SSH command templates for package-manager detection, update checks, installed-package inventory, package details, issue repair, autoremove, upgrades, selected-package upgrades, system info, reboots, service restarts, and pre- and post-upgrade scripts.
 
 Importable custom package-manager bundles live in [`examples/`](examples/), including a [Docker Compose example](examples/docker-compose-package-manager.json). The Docker Compose example treats services as packages: checks pull images into the local Docker cache and compare them with running containers, while upgrade operations recreate all or selected services. Configure its project path after importing it; the SSH user must be allowed to run Docker. Import the bundle under additional package-manager keys to manage multiple Compose projects on the same system.
 
 - Built-in scripts for APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, system-info, reboot, and restart services are read-only and can be copied. Update checks and installed-package lists for built-in package managers keep the built-in parser, even after you edit the commands of a copy, so the edited commands must print the same format.
 - Custom scripts can define shell steps, operation type, parser settings, installed-package inventory parsing, and system-info section mapping.
-- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, `system/reboot`, or `system/restart_services`.
+- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/package_info`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, `system/reboot`, or `system/restart_services`.
 - Custom package managers can define display labels, parser regexes, optional config entries, and import/export bundles.
 - Config entries can be marked **secret** for tokens and passwords. See [Secret config entries](#secret-config-entries).
 - Pre- and post-upgrade scripts can run commands around an upgrade. See [Pre- and post-upgrade scripts](#pre--and-post-upgrade-scripts).
 - Output rules decide from the exit code and output whether a step succeeded, needs attention, or failed. See [Output rules](#output-rules).
 - Used scripts and package managers are protected from accidental deletion.
 
-Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{service}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`.
+Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{service}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`. Installed-package regexes can also capture a one-line `summary`.
 
 For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. The Systems page has a **Sudoers setup** action that generates a least-privilege `/etc/sudoers.d` allowlist for the selected system. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
 
 **Read-only lookups** are the one exception to exact, active rules. Some lookups must run as root and take a different argument list every time, such as `deb-get show <app>`. The generated file lists these in their own active section as `<command> *`. Only commands on a fixed allowlist in the dashboard qualify, and only in check or inventory steps. A custom script that passes a variable to any other sudo command still gets a warning instead of a rule.
+
+[Package details](#package-details) lookups never use sudo, so they add nothing to the generated file. This also holds for custom Package details scripts: a script that calls sudo, doas, pkexec, or run0, even quoted or by path, is rejected when it is saved, and the lookup never receives the sudo password. The check guards against mistakes; it cannot stop a command name that is built at run time, so review custom scripts like any other script. They are listed in the system's command reference for review.
 
 Example validation after installing a generated file:
 

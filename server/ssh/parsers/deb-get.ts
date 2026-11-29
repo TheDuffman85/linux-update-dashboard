@@ -74,7 +74,7 @@ export function debGetInstalledPackagesCommand(): string {
   return [
     `[ -r "${DEB_GET_INSTALLED_FILE}" ] || exit 0`,
     `${debGetOwnedAppsCommand()} | while read -r app; do`,
-    "  dpkg-query -W -f='${Package}\\t${Version}\\t${Architecture}\\n' \"$app\" 2>/dev/null",
+    "  dpkg-query -W -f='${Package}\\t${Version}\\t${Architecture}\\t${binary:Summary}\\n' \"$app\" 2>/dev/null",
     "done",
     "true",
   ].join("\n");

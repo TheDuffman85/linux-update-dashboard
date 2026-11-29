@@ -112,6 +112,10 @@ export interface System {
   scriptOverrides: Record<string, string>;
   /** Whether a pre- or post-upgrade script applies, from an assignment or the default. */
   upgradeScripts?: { pre: boolean; post: boolean };
+  /** Active managers with a package details script: the built-in ones and custom ones that have one. */
+  packageInfoManagers?: string[];
+  /** Changes whenever the server drops this system's cached package details. */
+  packageInfoVersion?: string;
 }
 
 export interface DashboardGroup {
@@ -151,7 +155,48 @@ export interface InstalledPackage {
   currentVersion: string;
   architecture: string | null;
   repository: string | null;
+  /** One-line description from the last inventory listing, when the manager provides one. */
+  summary: string | null;
   cachedAt: string;
+}
+
+export interface PackageInfoDetails {
+  name: string | null;
+  version: string | null;
+  architecture: string | null;
+  summary: string | null;
+  description: string | null;
+  /** Always an http(s) URL when set. */
+  homepage: string | null;
+  license: string | null;
+  maintainer: string | null;
+  installedSize: string | null;
+  downloadSize: string | null;
+  repository: string | null;
+}
+
+export interface PackageInfo {
+  pkgManager: string;
+  packageName: string;
+  details: PackageInfoDetails;
+  raw: string;
+  fetchedAt: string;
+}
+
+/** Lookup key for the inventory summary of a package. */
+export function packageSummaryKey(pkgManager: string, packageName: string): string {
+  return `${pkgManager}\0${packageName}`;
+}
+
+export function buildPackageSummaryMap(installedPackages: InstalledPackage[]): Map<string, string> {
+  const summaries = new Map<string, string>();
+  for (const pkg of installedPackages) {
+    if (!pkg.summary) continue;
+    const key = packageSummaryKey(pkg.pkgManager, pkg.packageName);
+    // Multi-arch rows share a name; the first summary is as good as any.
+    if (!summaries.has(key)) summaries.set(key, pkg.summary);
+  }
+  return summaries;
 }
 
 export interface HiddenUpdate {
@@ -224,7 +269,7 @@ export interface HistoryEntry {
 
 export interface PotentialCommandEntry {
   id: string;
-  category: "detection" | "system_info" | "check" | "list_installed_packages" | "repair_issue" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_selected" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade";
+  category: "detection" | "system_info" | "check" | "list_installed_packages" | "package_info" | "repair_issue" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_selected" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade";
   label: string;
   purpose: string;
   pkgManager: string | null;
@@ -397,6 +442,47 @@ export function useRepositorySources(id: number, options?: { enabled?: boolean }
   });
 }
 
+export interface PackageInfoTarget {
+  pkgManager: string;
+  packageName: string;
+}
+
+export function packageInfoQueryKey(
+  systemId: number,
+  target: PackageInfoTarget | null,
+  detailsVersion: string | null = null,
+) {
+  // Outside the ["system", id] prefix so system refreshes do not start SSH lookups.
+  // The server's details version (System.packageInfoVersion) is part of the key
+  // instead: it changes whenever the server drops this system's cached details.
+  return ["package-info", systemId, target?.pkgManager ?? null, target?.packageName ?? null, detailsVersion] as const;
+}
+
+export function fetchPackageInfo(
+  systemId: number,
+  target: PackageInfoTarget,
+  options: { refresh?: boolean } = {},
+): Promise<PackageInfo> {
+  const params = new URLSearchParams({ pkgManager: target.pkgManager, package: target.packageName });
+  if (options.refresh) params.set("refresh", "1");
+  return apiFetch<PackageInfo>(`/systems/${systemId}/package-info?${params.toString()}`);
+}
+
+export function usePackageInfo(
+  systemId: number,
+  target: PackageInfoTarget | null,
+  detailsVersion: string | null = null,
+) {
+  return useQuery({
+    queryKey: packageInfoQueryKey(systemId, target, detailsVersion),
+    enabled: target !== null,
+    queryFn: () => fetchPackageInfo(systemId, target!),
+    // Each fetch can open an SSH session; the server also caches lookups.
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+}
+
 export function useSaveRepositorySource(systemId: number) {
   const qc = useQueryClient();
   return useMutation({
@@ -482,6 +568,9 @@ export function useUpdateSystem() {
       await qc.invalidateQueries({ queryKey: ["system", vars.id] });
       // Which repository source files are editable is decided by the server.
       await qc.invalidateQueries({ queryKey: ["repository-sources", vars.id] });
+      // The host, credential, or jump host may have changed, and other systems can
+      // connect through this one, so drop every system's cached package details.
+      qc.removeQueries({ queryKey: ["package-info"] });
     },
   });
 }
@@ -657,6 +746,7 @@ export function useDeleteSystem() {
     mutationFn: (id: number) =>
       apiFetch(`/systems/${id}`, { method: "DELETE" }),
     onSuccess: async () => {
+      qc.removeQueries({ queryKey: ["package-info"] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },

@@ -6,6 +6,29 @@ export interface InstalledPackage {
   currentVersion: string;
   architecture: string | null;
   repository: string | null;
+  /** One-line description, when the inventory listing provides one. */
+  summary?: string | null;
+}
+
+/** Longest summary kept in the inventory snapshot; the package-info view shows the full text. */
+export const MAX_PACKAGE_SUMMARY_LENGTH = 300;
+
+// C0/C1 control characters and ANSI escape sequences never belong in a one-line summary.
+const ANSI_ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** Make a package summary safe to store and show on one line: no control characters, collapsed whitespace, clipped. */
+export function normalizePackageSummary(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const text = value
+    .replace(ANSI_ESCAPE, "")
+    .replace(CONTROL_CHARS, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return null;
+  return text.length > MAX_PACKAGE_SUMMARY_LENGTH
+    ? `${text.slice(0, MAX_PACKAGE_SUMMARY_LENGTH - 1).trimEnd()}…`
+    : text;
 }
 
 type BuiltinInstalledPackageDefinition = {
@@ -22,11 +45,14 @@ function parseTabularPackages(
   stdout: string,
   options: {
     repositoryIndex?: number;
+    /** Column where the summary starts; later columns are joined back, so a stray tab cannot cut it short. */
+    summaryIndex?: number;
   } = {},
 ): InstalledPackage[] {
   const packages: InstalledPackage[] = [];
   for (const raw of stdout.split("\n")) {
-    const parts = splitTabLine(raw.trim());
+    // Only strip the line ending: a trailing empty column must keep its position.
+    const parts = splitTabLine(raw.replace(/\r$/, ""));
     const packageName = parts[0];
     const currentVersion = parts[1];
     if (!packageName || !currentVersion) continue;
@@ -38,6 +64,9 @@ function parseTabularPackages(
       repository: options.repositoryIndex === undefined
         ? null
         : parts[options.repositoryIndex] || null,
+      summary: options.summaryIndex === undefined
+        ? null
+        : normalizePackageSummary(parts.slice(options.summaryIndex).join(" ")),
     });
   }
   return packages;
@@ -66,6 +95,7 @@ function parseSpaceSeparatedPackages(pkgManager: string, stdout: string): Instal
       currentVersion: parts[1],
       architecture: null,
       repository: null,
+      summary: null,
     });
   }
   return packages;
@@ -83,6 +113,7 @@ function parseApkPackages(stdout: string): InstalledPackage[] {
       currentVersion: entry.version,
       architecture: parts[1],
       repository: null,
+      summary: null,
     });
   }
   return packages;
@@ -93,6 +124,7 @@ function parsePacmanPackages(stdout: string): InstalledPackage[] {
   let packageName = "";
   let currentVersion = "";
   let architecture = "";
+  let description = "";
 
   function addPackage() {
     if (!packageName || !currentVersion) return;
@@ -102,6 +134,7 @@ function parsePacmanPackages(stdout: string): InstalledPackage[] {
       currentVersion,
       architecture: architecture || null,
       repository: null,
+      summary: normalizePackageSummary(description),
     });
   }
 
@@ -112,6 +145,7 @@ function parsePacmanPackages(stdout: string): InstalledPackage[] {
       packageName = "";
       currentVersion = "";
       architecture = "";
+      description = "";
       continue;
     }
     const separator = line.indexOf(":");
@@ -121,6 +155,7 @@ function parsePacmanPackages(stdout: string): InstalledPackage[] {
     if (key === "Name") packageName = value;
     if (key === "Version") currentVersion = value;
     if (key === "Architecture") architecture = value;
+    if (key === "Description") description = value;
   }
   return packages;
 }
@@ -128,20 +163,20 @@ function parsePacmanPackages(stdout: string): InstalledPackage[] {
 const BUILTIN_INSTALLED_PACKAGE_DEFINITIONS: Record<string, BuiltinInstalledPackageDefinition> = {
   "deb-get": {
     command: debGetInstalledPackagesCommand(),
-    parse: (stdout) => parseTabularPackages("deb-get", stdout)
+    parse: (stdout) => parseTabularPackages("deb-get", stdout, { summaryIndex: 3 })
       .map((pkg) => ({ ...pkg, repository: "deb-get" })),
   },
   apt: {
-    command: "dpkg-query -W -f='${Package}\\t${Version}\\t${Architecture}\\n' 2>/dev/null",
-    parse: (stdout) => parseTabularPackages("apt", stdout),
+    command: "dpkg-query -W -f='${Package}\\t${Version}\\t${Architecture}\\t${binary:Summary}\\n' 2>/dev/null",
+    parse: (stdout) => parseTabularPackages("apt", stdout, { summaryIndex: 3 }),
   },
   dnf: {
-    command: "rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\t%{ARCH}\\n' 2>/dev/null",
-    parse: (stdout) => parseTabularPackages("dnf", stdout),
+    command: "rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SUMMARY}\\n' 2>/dev/null",
+    parse: (stdout) => parseTabularPackages("dnf", stdout, { summaryIndex: 3 }),
   },
   yum: {
-    command: "rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\t%{ARCH}\\n' 2>/dev/null",
-    parse: (stdout) => parseTabularPackages("yum", stdout),
+    command: "rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SUMMARY}\\n' 2>/dev/null",
+    parse: (stdout) => parseTabularPackages("yum", stdout, { summaryIndex: 3 }),
   },
   pacman: {
     command: "LC_ALL=C pacman -Qi 2>/dev/null",
@@ -152,8 +187,8 @@ const BUILTIN_INSTALLED_PACKAGE_DEFINITIONS: Record<string, BuiltinInstalledPack
     parse: parseApkPackages,
   },
   flatpak: {
-    command: "flatpak list --columns=application,version,arch,origin 2>/dev/null",
-    parse: (stdout) => parseTabularPackages("flatpak", stdout, { repositoryIndex: 3 }),
+    command: "flatpak list --columns=application,version,arch,origin,description 2>/dev/null",
+    parse: (stdout) => parseTabularPackages("flatpak", stdout, { repositoryIndex: 3, summaryIndex: 4 }),
   },
   snap: {
     command: "snap list --color=never 2>/dev/null",

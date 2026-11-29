@@ -32,6 +32,10 @@ if [ "${1:-}" = "compose" ]; then
       require_state
       echo "$CONTAINER"
       ;;
+    images)
+      require_state
+      printf 'CONTAINER\tREPOSITORY\tTAG\n%s\t%s\t%s\n' "$CONTAINER" "${IMAGE%:*}" "$(cat "$RUNNING_VERSION")"
+      ;;
     pull)
       require_state
       printf '1.1.0\n' > "$PULLED_VERSION"

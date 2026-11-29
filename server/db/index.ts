@@ -369,9 +369,15 @@ export function initDatabase(
     current_version TEXT NOT NULL,
     architecture TEXT,
     repository TEXT,
+    summary TEXT,
     cached_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, pkg_manager, package_name, architecture)
   )`);
+  try {
+    _db.run(sql`ALTER TABLE installed_package_cache ADD COLUMN summary TEXT`);
+  } catch {
+    // Column already exists
+  }
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS hidden_updates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

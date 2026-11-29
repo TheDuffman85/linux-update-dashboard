@@ -14,8 +14,10 @@ import {
   type PackageManagerConfigValue,
 } from "../package-manager-configs";
 import { getPackageManagerDetectionCommands } from "../ssh/detector";
+import { getBuiltinPackageInfoScriptCommand } from "../ssh/package-info";
 import {
   getBuiltinInstalledPackageCommand,
+  normalizePackageSummary,
   parseBuiltinInstalledPackages,
   type InstalledPackage,
 } from "../ssh/installed-packages";
@@ -30,6 +32,7 @@ import { sudo, validatePackageName, validatePackageNames } from "../ssh/parsers/
 import { getProxmoxBackupGuardCommand, getRebootCommand } from "../ssh/reboot";
 import { getRestartServiceCommand } from "../ssh/service-restart";
 import { isValidServiceName } from "../../shared/service-restart";
+import { findPrivilegeEscalation } from "../../shared/privilege-escalation";
 import {
   SYSTEM_INFO_CMD,
   parseSystemInfo,
@@ -56,6 +59,7 @@ export type ScriptOperation =
   | "detect"
   | "check_updates"
   | "list_installed_packages"
+  | "package_info"
   | "repair_issue"
   | "autoremove"
   | "upgrade_all"
@@ -243,6 +247,7 @@ const OPERATION_PROFILE_ORDER: ScriptOperation[] = [
   "detect",
   "check_updates",
   "list_installed_packages",
+  "package_info",
   "repair_issue",
   "autoremove",
   "upgrade_all",
@@ -305,10 +310,22 @@ export const SCRIPT_OPERATION_PROFILES: Record<ScriptOperation, ScriptOperationP
     purpose: "Lists installed packages and their current versions for the system-detail inventory.",
     stepBehavior: "Steps run in order and stop at the first failed step.",
     outputConsumer: "The parsed package snapshot is cached per manager; full listing output is not stored in activity history.",
-    parserBehavior: "Custom package managers need an installed-package regex with packageName and currentVersion groups.",
+    parserBehavior: "Custom package managers need an installed-package regex with packageName and currentVersion groups; optional architecture, repository, and summary groups fill those columns.",
     exitCodeBehavior: "A non-zero exit code keeps the previous snapshot and marks the refresh as a warning.",
     relevantPlaceholders: ["{{manager}}", "{{config.someKey}}"],
     defaultStepBadge: "inventory parser input",
+  },
+  package_info: {
+    operation: "package_info",
+    label: "Package details",
+    allowedTypes: ["package_manager"],
+    purpose: "Shows the description and metadata of one package when its details are opened on the system page.",
+    stepBehavior: "Steps run as one command that stops at the first failed step. {{package}} and {{quotedPackage}} hold the package that was clicked. Steps always run as the SSH user: sudo, doas, pkexec, run0, and the sudo placeholder are rejected.",
+    outputConsumer: "The output is shown in the package details window and cached for 15 minutes; it is not stored in activity history.",
+    parserBehavior: "Built-in package managers read description, homepage, license, and size fields from their output. Custom package managers show the output as text.",
+    exitCodeBehavior: "A non-zero exit code shows an error unless the built-in parser still found details in the output.",
+    relevantPlaceholders: ["{{package}}", "{{quotedPackage}}", "{{manager}}", "{{config.someKey}}"],
+    defaultStepBadge: "details output",
   },
   repair_issue: {
     operation: "repair_issue",
@@ -1395,6 +1412,22 @@ function builtinScriptsForManager(manager: string): ScriptDefinition[] {
       [{ label: `Listing installed ${managerLabel(manager)} packages`, command: listInstalledPackages }],
     ));
   }
+  const packageInfo = getBuiltinPackageInfoScriptCommand(manager);
+  if (packageInfo) {
+    scripts.push(builtinScript(
+      "package_info",
+      manager,
+      `Show ${managerLabel(manager)} package details`,
+      `Reads the description and metadata of one ${managerLabel(manager)} package without sudo.`,
+      [{
+        label: `Reading ${managerLabel(manager)} package details`,
+        command: commentedCommand(
+          `Read one ${managerLabel(manager)} package's description and metadata as the SSH user, without sudo.`,
+          packageInfo,
+        ),
+      }],
+    ));
+  }
   const repairIssue = builtinRepairIssueCommand(manager);
   if (repairIssue) {
     scripts.push(builtinScript(
@@ -1640,6 +1673,14 @@ function validateScriptInput(input: Partial<ScriptDefinition>): string | null {
   }
   if (input.operation === "detect" && input.steps.length !== 1) {
     return "detection scripts must include exactly one step";
+  }
+  if (input.operation === "package_info") {
+    const escalation = input.steps
+      .map((step) => (isRecord(step) && typeof step.command === "string" ? findPrivilegeEscalation(step.command) : null))
+      .find((found) => found !== null);
+    if (escalation) {
+      return `package details scripts run without sudo; remove ${escalation}`;
+    }
   }
   for (const step of input.steps) {
     if (!isRecord(step)) return "each step must be an object";
@@ -2697,6 +2738,7 @@ export function parseCustomInstalledPackages(
       currentVersion: match.groups.currentVersion,
       architecture: match.groups.architecture ?? null,
       repository: match.groups.repository ?? null,
+      summary: normalizePackageSummary(match.groups.summary),
     });
   }
   return packages;

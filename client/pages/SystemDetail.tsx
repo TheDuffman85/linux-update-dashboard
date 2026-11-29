@@ -11,6 +11,7 @@ import { TerminalText } from "../components/TerminalText";
 import { SystemForm } from "../components/systems/SystemForm";
 import { SudoersSetupPanel } from "../components/systems/SudoersSetupPanel";
 import { ServiceRestartPanel } from "../components/systems/ServiceRestartPanel";
+import { PackageInfoModal } from "../components/systems/PackageInfoModal";
 import { isServiceRestartScanProblem, type ServiceRestartScanProblem } from "../../shared/service-restart";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useQueryClient } from "@tanstack/react-query";
@@ -29,6 +30,8 @@ import {
   useDismissOsLifecycleWarning,
   useSolvePackageIssue,
   useDismissPackageIssue,
+  buildPackageSummaryMap,
+  packageSummaryKey,
 } from "../lib/systems";
 import { getCheckResultToast, useAutoremove, useCancelOperation, useCheckUpdates, useHideUpdate, useUnhideUpdate } from "../lib/updates";
 import { useToast } from "../context/ToastContext";
@@ -47,6 +50,7 @@ import type {
   ActivityStep,
   LastCheckSummary,
   PackageManagerIssue,
+  PackageInfoTarget,
 } from "../lib/systems";
 import {
   deriveSystemUpdateState,
@@ -158,6 +162,48 @@ export function formatOsLifecycleField(system: {
     : translateOrFallback(t, "pages.systemDetail.lifecycle.supported", "Supported");
 }
 
+export function PackageNameCell({
+  packageName,
+  pkgManager,
+  summary,
+  packageInfoManagers,
+  onShowPackageInfo,
+  children,
+}: {
+  packageName: string;
+  pkgManager: string;
+  summary?: string | null;
+  /** Managers with a package details script on this system (from the server). */
+  packageInfoManagers?: readonly string[];
+  onShowPackageInfo?: (target: PackageInfoTarget) => void;
+  children?: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const canShowInfo = !!onShowPackageInfo && !!packageInfoManagers?.includes(pkgManager);
+  return (
+    <>
+      <div className="break-all">
+        {canShowInfo ? (
+          <button
+            type="button"
+            onClick={() => onShowPackageInfo({ pkgManager, packageName })}
+            title={t("pages.systemDetail.packageInfo.showDetails", { packageName })}
+            className="text-left break-all hover:text-blue-600 dark:hover:text-blue-400 hover:underline decoration-dotted underline-offset-2"
+          >
+            {packageName}
+          </button>
+        ) : packageName}
+        {children}
+      </div>
+      {summary ? (
+        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-xs sm:max-w-md" title={summary}>
+          {summary}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function UpdatesTable({
   updates,
   onHide,
@@ -168,6 +214,9 @@ function UpdatesTable({
   hideBusy,
   searchActive = false,
   readOnly = false,
+  packageSummaries,
+  packageInfoManagers,
+  onShowPackageInfo,
 }: {
   updates: CachedUpdate[];
   onHide: (update: CachedUpdate) => void;
@@ -178,6 +227,10 @@ function UpdatesTable({
   hideBusy?: boolean;
   searchActive?: boolean;
   readOnly?: boolean;
+  /** Inventory summaries keyed by packageSummaryKey(). */
+  packageSummaries?: Map<string, string>;
+  packageInfoManagers?: readonly string[];
+  onShowPackageInfo?: (target: PackageInfoTarget) => void;
 }) {
   const { t } = useI18n();
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionDisabled);
@@ -241,14 +294,21 @@ function UpdatesTable({
                 />
               </td>
               )}
-              <td className="px-2 sm:px-4 py-2 break-all">
-                {u.packageName}
-                {u.isSecurity ? (
-                  <Badge variant="danger" small>{t("pages.systemDetail.security")}</Badge>
-                ) : null}
-                {u.isKeptBack ? (
-                  <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
-                ) : null}
+              <td className="px-2 sm:px-4 py-2">
+                <PackageNameCell
+                  packageName={u.packageName}
+                  pkgManager={u.pkgManager}
+                  summary={packageSummaries?.get(packageSummaryKey(u.pkgManager, u.packageName))}
+                  packageInfoManagers={packageInfoManagers}
+                  onShowPackageInfo={onShowPackageInfo}
+                >
+                  {u.isSecurity ? (
+                    <Badge variant="danger" small>{t("pages.systemDetail.security")}</Badge>
+                  ) : null}
+                  {u.isKeptBack ? (
+                    <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
+                  ) : null}
+                </PackageNameCell>
               </td>
               <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs">
                 {u.currentVersion || "-"}
@@ -292,6 +352,7 @@ export function filterAvailableUpdates(
   updates: CachedUpdate[],
   search: string,
   t: Translate,
+  packageSummaries?: Map<string, string>,
 ): CachedUpdate[] {
   const query = search.trim().replace(/\s+/g, " ").toLowerCase();
   if (!query) return updates;
@@ -304,6 +365,7 @@ export function filterAvailableUpdates(
       update.repository,
       update.isSecurity ? t("pages.systemDetail.security") : null,
       update.isKeptBack ? t("pages.systemDetail.keptBack") : null,
+      packageSummaries?.get(packageSummaryKey(update.pkgManager, update.packageName)),
     ].some((value) =>
       value?.replace(/\s+/g, " ").toLowerCase().includes(query),
     ),
@@ -341,7 +403,7 @@ export function AvailableUpdatesSection({
   onSearchChange: (search: string) => void;
 } & Omit<ComponentProps<typeof UpdatesTable>, "updates" | "searchActive">) {
   const { t } = useI18n();
-  const matchingUpdates = filterAvailableUpdates(updates, search, t);
+  const matchingUpdates = filterAvailableUpdates(updates, search, t, tableProps.packageSummaries);
   const selectedCount = getPackageSelectionState(
     tableProps.selectedPackageNames,
     updates,
@@ -515,6 +577,7 @@ export function filterInstalledPackages(
       pkg.currentVersion,
       pkg.pkgManager,
       pkg.architecture,
+      pkg.summary,
     ].some((value) => value?.toLowerCase().includes(query))
   );
 }
@@ -523,10 +586,14 @@ export function InstalledPackagesSection({
   installedPackages,
   cacheTimestamp,
   isStale,
+  packageInfoManagers,
+  onShowPackageInfo,
 }: {
   installedPackages: InstalledPackage[];
   cacheTimestamp?: string | null;
   isStale?: boolean;
+  packageInfoManagers?: readonly string[];
+  onShowPackageInfo?: (target: PackageInfoTarget) => void;
 }) {
   const [search, setSearch] = useState("");
   const { t } = useI18n();
@@ -575,7 +642,15 @@ export function InstalledPackagesSection({
                   <tbody>
                     {filteredPackages.map((pkg) => (
                       <tr key={pkg.id} className="border-b border-border last:border-0">
-                        <td className="px-2 sm:px-4 py-2 break-all">{pkg.packageName}</td>
+                        <td className="px-2 sm:px-4 py-2">
+                          <PackageNameCell
+                            packageName={pkg.packageName}
+                            pkgManager={pkg.pkgManager}
+                            summary={pkg.summary}
+                            packageInfoManagers={packageInfoManagers}
+                            onShowPackageInfo={onShowPackageInfo}
+                          />
+                        </td>
                         <td className="px-2 sm:px-4 py-2 font-mono text-xs break-all">{pkg.currentVersion}</td>
                         <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">{pkg.pkgManager}</td>
                         <td className="px-2 sm:px-4 py-2 hidden lg:table-cell text-slate-500">{pkg.architecture || "-"}</td>
@@ -2545,6 +2620,11 @@ export default function SystemDetail() {
   const [pendingSolveIssue, setPendingSolveIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingDismissIssue, setPendingDismissIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingHideUpdate, setPendingHideUpdate] = useState<CachedUpdate | null>(null);
+  const [packageInfoTarget, setPackageInfoTarget] = useState<PackageInfoTarget | null>(null);
+  const packageSummaries = useMemo(
+    () => buildPackageSummaryMap(data?.installedPackages ?? []),
+    [data?.installedPackages],
+  );
   const [selectedPackageNames, setSelectedPackageNames] = useState<string[]>([]);
   const [updateSearch, setUpdateSearch] = useState("");
   const [showUpgradeDropdown, setShowUpgradeDropdown] = useState(false);
@@ -2668,7 +2748,7 @@ export default function SystemDetail() {
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionBusy);
   const selectedAvailablePackageNames = packageSelectionState.selectedPackageNames;
-  const matchingUpdates = filterAvailableUpdates(updates, updateSearch, t);
+  const matchingUpdates = filterAvailableUpdates(updates, updateSearch, t, packageSummaries);
   const selectedOutsideSearch = packageSelectionState.selectedCount - getPackageSelectionState(selectedAvailablePackageNames, matchingUpdates).selectedCount;
   const updatesPanelState = translateUpdatesPanelState(getUpdatesPanelState(system, updates.length), updates.length, t);
   const latestOperationNoticeState: OperationNoticeState | null = history.length > 0
@@ -3378,12 +3458,27 @@ export default function SystemDetail() {
         hideBusy={hideUpdate.isPending}
         onHide={setPendingHideUpdate}
         readOnly={isReadOnly}
+        packageSummaries={packageSummaries}
+        packageInfoManagers={system.packageInfoManagers}
+        onShowPackageInfo={setPackageInfoTarget}
       />
 
       <InstalledPackagesSection
         installedPackages={installedPackages}
         cacheTimestamp={system.cacheTimestamp}
         isStale={system.isStale}
+        packageInfoManagers={system.packageInfoManagers}
+        onShowPackageInfo={setPackageInfoTarget}
+      />
+
+      <PackageInfoModal
+        systemId={systemId}
+        target={packageInfoTarget}
+        summary={packageInfoTarget
+          ? packageSummaries.get(packageSummaryKey(packageInfoTarget.pkgManager, packageInfoTarget.packageName))
+          : null}
+        detailsVersion={system.packageInfoVersion ?? null}
+        onClose={() => setPackageInfoTarget(null)}
       />
 
       <HiddenUpdatesSection

@@ -1027,6 +1027,7 @@ describe("InstalledPackagesSection", () => {
       currentVersion: "8.0",
       architecture: "amd64",
       repository: null,
+      summary: "command line tool for transferring data",
       cachedAt: "2026-06-01 10:00:00",
     },
     {
@@ -1037,6 +1038,18 @@ describe("InstalledPackagesSection", () => {
       currentVersion: "1.2.3",
       architecture: "x86_64",
       repository: "flathub",
+      summary: null,
+      cachedAt: "2026-06-01 10:00:00",
+    },
+    {
+      id: 3,
+      systemId: 1,
+      pkgManager: "pipx",
+      packageName: "black",
+      currentVersion: "24.1",
+      architecture: null,
+      repository: null,
+      summary: "The uncompromising code formatter",
       cachedAt: "2026-06-01 10:00:00",
     },
   ];
@@ -1056,6 +1069,30 @@ describe("InstalledPackagesSection", () => {
     expect(html).toContain('type="text"');
     expect(html).toContain("Architecture");
     expect(html).not.toContain("Repository");
+    expect(html).toContain("command line tool for transferring data");
+    // Without a handler, names are plain text.
+    expect(html).not.toContain("Show details for");
+  });
+
+  test("offers details only for managers the server lists as having a lookup", () => {
+    const html = renderToStaticMarkup(createElement(InstalledPackagesSection, {
+      installedPackages: packages,
+      packageInfoManagers: ["apt", "flatpak"],
+      onShowPackageInfo: () => {},
+    }));
+
+    expect(html).toContain('title="Show details for curl"');
+    expect(html).toContain('title="Show details for org.example.App"');
+    expect(html).not.toContain("Show details for black");
+    expect(html).toContain("The uncompromising code formatter");
+
+    // A custom manager gets details once it has a package_info script.
+    const withCustom = renderToStaticMarkup(createElement(InstalledPackagesSection, {
+      installedPackages: packages,
+      packageInfoManagers: ["apt", "flatpak", "pipx"],
+      onShowPackageInfo: () => {},
+    }));
+    expect(withCustom).toContain('title="Show details for black"');
   });
 
   test("filters by package, version, manager, and architecture", () => {
@@ -1063,6 +1100,7 @@ describe("InstalledPackagesSection", () => {
     expect(filterInstalledPackages(packages, "1.2.3")).toHaveLength(1);
     expect(filterInstalledPackages(packages, "flatpak")).toHaveLength(1);
     expect(filterInstalledPackages(packages, "amd64")).toHaveLength(1);
+    expect(filterInstalledPackages(packages, "TRANSFERRING")).toHaveLength(1);
     expect(filterInstalledPackages(packages, "flathub")).toEqual([]);
     expect(filterInstalledPackages(packages, "missing")).toEqual([]);
   });

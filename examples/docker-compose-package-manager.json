@@ -83,6 +83,23 @@
       "sourceScriptId": null
     },
     {
+      "name": "Show Docker Compose service",
+      "description": "Shows the containers and images of one Compose service. It does not print the service configuration, which can hold secrets.",
+      "type": "package_manager",
+      "operation": "package_info",
+      "pkgManager": "docker-compose",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Show service containers and images",
+          "command": "docker_cmd=\"{{config.dockerCommand}}\"\nproject_path=\"{{config.projectPath}}\"\n[ -n \"$docker_cmd\" ] || docker_cmd=docker\ncase \"$project_path\" in \"~/\"*) project_path=\"$HOME/${project_path#??}\" ;; esac\ncd \"$project_path\"\n\"$docker_cmd\" compose ps --all {{quotedPackage}} || exit $?\necho\n\"$docker_cmd\" compose images {{quotedPackage}}"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
       "name": "Update All Docker Compose Services",
       "description": "Pulls pullable images and recreates the Compose project with the new images.",
       "type": "package_manager",

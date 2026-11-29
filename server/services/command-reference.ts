@@ -21,6 +21,7 @@ export type PotentialCommandCategory =
   | "system_info"
   | "check"
   | "list_installed_packages"
+  | "package_info"
   | "repair_issue"
   | "autoremove"
   | "upgrade_all"
@@ -139,6 +140,23 @@ function stripShellRedirects(command: string): string {
       .trim();
   }
   return next;
+}
+
+/**
+ * The read-only lookups behind the package details view. Their scripts may not
+ * use sudo, so they are listed for transparency and add no sudoers rule.
+ */
+function pushPackageInfoEntries(exact: PotentialCommandEntry[], manager: string, steps: ScriptStep[]): void {
+  for (const [index, step] of steps.entries()) {
+    exact.push({
+      id: steps.length > 1 ? `package-info:${manager}:${index}` : `package-info:${manager}`,
+      category: "package_info",
+      label: steps.length > 1 && step.label ? step.label : `Show ${managerLabel(manager)} package details`,
+      purpose: `Reads the description and metadata of one ${managerLabel(manager)} package when its details are opened (runs without sudo)`,
+      pkgManager: manager,
+      command: normalizeCommandTemplate(step.command),
+    });
+  }
 }
 
 function extractSudoCommands(command: string): string[] {
@@ -386,6 +404,13 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
           command: normalizeCommandTemplate(step.command),
         });
       }
+      pushPackageInfoEntries(exact, manager, resolveRuntimeSteps({
+        systemId,
+        operation: "package_info",
+        pkgManager: manager,
+        pkgManagerConfig: config,
+        packages: [SINGLE_PACKAGE_PLACEHOLDER],
+      }));
 
       const upgradeAll = resolveRuntimeSteps({
         systemId,
@@ -512,6 +537,10 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
         command: normalizeCommandTemplate(step.command),
       });
     }
+    pushPackageInfoEntries(exact, manager, getBuiltinSteps("package_info", manager, {
+      config,
+      packages: [SINGLE_PACKAGE_PLACEHOLDER],
+    }));
 
     const upgradeAll = getBuiltinSteps("upgrade_all", manager, { config })[0];
     if (upgradeAll) {

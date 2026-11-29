@@ -49,11 +49,13 @@ import {
   type EditorStep,
 } from "../lib/output-rules";
 import { getOutputRuleScope } from "../../shared/output-rules";
+import { findPrivilegeEscalation } from "../../shared/privilege-escalation";
 
 const OPERATION_LABELS: Record<ScriptOperation, string> = {
   detect: "Detection",
   check_updates: "Check updates",
   list_installed_packages: "List installed packages",
+  package_info: "Package details",
   repair_issue: "Repair issue",
   autoremove: "Autoremove",
   upgrade_all: "Upgrade all",
@@ -69,6 +71,7 @@ const OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   detect: "pages.scripts.operation.detect",
   check_updates: "pages.scripts.operation.checkUpdates",
   list_installed_packages: "pages.scripts.operation.listInstalledPackages",
+  package_info: "pages.scripts.operation.packageInfo",
   repair_issue: "pages.scripts.operation.repairIssue",
   autoremove: "pages.scripts.operation.autoremove",
   upgrade_all: "pages.scripts.operation.upgradeAll",
@@ -116,6 +119,18 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     exitCodeBehavior: "A non-zero exit code keeps the previous snapshot and marks the refresh as a warning.",
     relevantPlaceholders: ["{{manager}}", "{{config.someKey}}"],
     defaultStepBadge: "inventory parser input",
+  },
+  {
+    operation: "package_info",
+    label: OPERATION_LABELS.package_info,
+    allowedTypes: ["package_manager"],
+    purpose: "Shows the description and metadata of one package when its details are opened on the system page.",
+    stepBehavior: "Steps run as one command that stops at the first failed step. {{package}} and {{quotedPackage}} hold the package that was clicked. Steps always run as the SSH user: sudo, doas, pkexec, run0, and the sudo placeholder are rejected.",
+    outputConsumer: "The output is shown in the package details window and cached for 15 minutes; it is not stored in activity history.",
+    parserBehavior: "Built-in package managers read description, homepage, license, and size fields from their output. Custom package managers show the output as text.",
+    exitCodeBehavior: "A non-zero exit code shows an error unless the built-in parser still found details in the output.",
+    relevantPlaceholders: ["{{package}}", "{{quotedPackage}}", "{{manager}}", "{{config.someKey}}"],
+    defaultStepBadge: "details output",
   },
   {
     operation: "repair_issue",
@@ -242,6 +257,7 @@ const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
   "detect",
   "check_updates",
   "list_installed_packages",
+  "package_info",
   "repair_issue",
   "autoremove",
   "upgrade_all",
@@ -323,6 +339,7 @@ const SYSTEM_INFO_FIELDS = [
 
 const STEP_BADGE_LABEL_KEYS: Record<string, string> = {
   "detection output": "pages.scripts.stepBadge.detectionOutput",
+  "details output": "pages.scripts.stepBadge.detailsOutput",
   "inventory parser input": "pages.scripts.stepBadge.inventoryParserInput",
   "not used": "pages.scripts.stepBadge.notUsed",
   "parsed output": "pages.scripts.stepBadge.parsedOutput",
@@ -1286,6 +1303,14 @@ export function ScriptEditor({
       }
       if (draft.operation === "detect" && normalizedSteps.length !== 1) {
         throw new Error(t("pages.scripts.error.detectionScriptsUseOneStep"));
+      }
+      if (draft.operation === "package_info") {
+        const escalation = normalizedSteps
+          .map((step) => findPrivilegeEscalation(step.command))
+          .find((found) => found !== null);
+        if (escalation) {
+          throw new Error(t("pages.scripts.error.packageInfoWithoutSudo", { command: escalation }));
+        }
       }
       const pkgManager = draft.type === "package_manager"
         ? draft.pkgManager?.trim() || null

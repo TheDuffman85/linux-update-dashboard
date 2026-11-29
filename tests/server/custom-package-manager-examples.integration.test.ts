@@ -11,6 +11,7 @@ import { initEncryptor, getEncryptor } from "../../server/security";
 import { getSSHManager, initSSHManager } from "../../server/ssh/connection";
 import { createCredential } from "../../server/services/credential-service";
 import { getInstalledPackages } from "../../server/services/installed-package-service";
+import { fetchPackageInfo, listPackageInfoManagers } from "../../server/services/package-info-service";
 import { importCustomPackageManagerBundle, type CustomPackageManagerBundle } from "../../server/services/script-service";
 import { createSystem, getSystem } from "../../server/services/system-service";
 import { applyUpgradeAll, checkUpdates } from "../../server/services/update-service";
@@ -128,6 +129,25 @@ describe("custom package manager example integration", () => {
     for (const manager of expectedManagers) {
       expect(installedBefore.some((pkg) => pkg.pkgManager === manager)).toBe(true);
     }
+
+    // Package details: the example scripts run as the SSH user and return their output as text.
+    const detailSystem = getSystem(systemId) as Parameters<typeof fetchPackageInfo>[0];
+    expect(listPackageInfoManagers(systemId, detailSystem).sort())
+      .toEqual(["docker-compose", "npm-global", "pip-user", "pipx"]);
+    const detailLookups: Array<[string, string, RegExp]> = [
+      ["docker-compose", "ludash-compose-fixture", /ludash\/docker-compose-fixture\s+1\.0\.0/],
+      ["npm-global", "ludash-npm-global-fixture", /^version: 1\.0\.0$/m],
+      ["pip-user", "ludash-pip-user-fixture", /^Version: 1\.0\.0$/m],
+      ["pipx", "ludash-pipx-fixture-app", /^Version: 1\.0\.0$/m],
+    ];
+    for (const [pkgManager, packageName, expected] of detailLookups) {
+      const info = await fetchPackageInfo(detailSystem, getSSHManager(), { systemId }, { pkgManager, packageName });
+      expect(info.raw, pkgManager).toMatch(expected);
+    }
+    await expect(fetchPackageInfo(detailSystem, getSSHManager(), { systemId }, {
+      pkgManager: "pip-user",
+      packageName: "ludash-missing-fixture",
+    })).rejects.toMatchObject({ status: 502, message: expect.stringContaining("not found") });
 
     const upgrade = await applyUpgradeAll(systemId);
     expect(upgrade.success, upgrade.output).toBe(true);

@@ -18,6 +18,7 @@ import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import { reconcileKnownPins } from "./known-pin-service";
 import * as installedPackageService from "./installed-package-service";
+import { invalidatePackageInfoCache } from "./package-info-service";
 import * as packageIssueService from "./package-manager-issue-service";
 import * as systemService from "./system-service";
 import * as outputStream from "./output-stream";
@@ -36,7 +37,7 @@ import {
 import { getActivityHistoryLimit } from "./settings-service";
 import { isPinnedUpdate } from "../../shared/pinned-updates";
 import {
-  clearActiveOperation,
+  clearActiveOperation as clearStoredActiveOperation,
   cancelActiveOperation as requestActiveOperationCancellation,
   getActiveOperation as getStoredActiveOperation,
   getAllActiveOperations as getStoredActiveOperations,
@@ -156,6 +157,16 @@ function withDefaultUpgradeModeOverride(
       defaultUpgradeMode: override === "aggressive" ? "distro-sync" : "upgrade",
     },
   };
+}
+
+/**
+ * Ends a system's active operation. Cached package details are dropped first, so a
+ * browser that sees the operation end also gets a new details version and reads the
+ * host again instead of showing versions the operation may have replaced.
+ */
+function clearActiveOperation(systemId: number): void {
+  invalidatePackageInfoCache(systemId);
+  clearStoredActiveOperation(systemId);
 }
 
 export function getActiveOperation(systemId: number): ActiveOperation | null {
@@ -292,6 +303,9 @@ async function withLock<T>(
   try {
     return await fn();
   } finally {
+    // Checks, upgrades, repairs, and other operations can all change packages, and
+    // not every manager has an inventory script whose refresh would clear the details.
+    invalidatePackageInfoCache(systemId);
     systemLocks.delete(systemId);
     resolve!();
   }
@@ -1477,6 +1491,8 @@ async function checkUpdatesUnlocked(
           pmName,
           installedPackages,
         );
+        // Versions may have changed, so the next details lookup should read the host again.
+        invalidatePackageInfoCache(systemId);
         const lastActivityStepIndex = activityStepIndexes.at(-1);
         if (lastActivityStepIndex !== undefined) {
           allSteps[lastActivityStepIndex].output =

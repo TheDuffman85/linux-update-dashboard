@@ -78,6 +78,17 @@ describe("available update search", () => {
     expect(filterAvailableUpdates(updates, " \t ", t)).toBe(updates);
     expect(filterAvailableUpdates([], "curl", t)).toEqual([]);
   });
+
+  test("matches inventory summaries by manager and package name", () => {
+    const summaries = new Map([
+      ["apt\0curl", "command line tool for transferring data"],
+      ["apt\0bash", "GNU Bourne Again SHell"],
+    ]);
+    expect(filterAvailableUpdates(updates, "transferring", t, summaries).map((update) => update.id)).toEqual([1]);
+    // bash is a dnf update here, so the apt summary must not match it.
+    expect(filterAvailableUpdates(updates, "bourne", t, summaries)).toEqual([]);
+    expect(filterAvailableUpdates(updates, "transferring", t)).toEqual([]);
+  });
 });
 
 describe("selection across searches", () => {

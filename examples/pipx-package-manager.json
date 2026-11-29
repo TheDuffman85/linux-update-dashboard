@@ -78,6 +78,23 @@
       "sourceScriptId": null
     },
     {
+      "name": "Show pipx app",
+      "description": "Shows the metadata of one pipx app from its virtual environment.",
+      "type": "package_manager",
+      "operation": "package_info",
+      "pkgManager": "pipx",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Show pipx app",
+          "command": "pipx_cmd=\"{{config.pipxCommand}}\"\n[ -n \"$pipx_cmd\" ] || pipx_cmd=pipx\n\"$pipx_cmd\" runpip {{quotedPackage}} show {{quotedPackage}}"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
       "name": "Update All pipx Apps",
       "description": "Upgrades all pipx-managed apps by upgrading each app package inside its pipx virtual environment.",
       "type": "package_manager",

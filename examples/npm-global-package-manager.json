@@ -78,6 +78,23 @@
       "sourceScriptId": null
     },
     {
+      "name": "Show global npm package",
+      "description": "Reads the installed package.json of one global npm package, without contacting the registry.",
+      "type": "package_manager",
+      "operation": "package_info",
+      "pkgManager": "npm-global",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Show global npm package",
+          "command": "npm_cmd=\"{{config.npmCommand}}\"\n[ -n \"$npm_cmd\" ] || npm_cmd=npm\nroot=\"$($npm_cmd root -g)\" || exit $?\nnode -e 'const p = require(process.argv[1]);\nfor (const key of [\"name\", \"version\", \"description\", \"homepage\", \"license\", \"author\"]) {\n  const value = p[key];\n  if (value) console.log(key + \": \" + (typeof value === \"string\" ? value : value.name || JSON.stringify(value)));\n}' \"$root/\"{{quotedPackage}}\"/package.json\""
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
       "name": "Update All npm Global Packages",
       "description": "Runs npm update -g.",
       "type": "package_manager",

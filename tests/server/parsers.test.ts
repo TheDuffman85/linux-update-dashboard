@@ -9,6 +9,7 @@ import { snapParser } from "../../server/ssh/parsers/snap";
 import { validatePackageName } from "../../server/ssh/parsers/types";
 import {
   getBuiltinInstalledPackageCommand,
+  MAX_PACKAGE_SUMMARY_LENGTH,
   parseBuiltinInstalledPackages,
 } from "../../server/ssh/installed-packages";
 
@@ -55,6 +56,44 @@ describe("installed package parsers", () => {
       pkgManager: manager,
       ...expected,
     }]);
+  });
+
+  test.each([
+    {
+      manager: "apt",
+      output: "curl\t8.0-1\tamd64\tcommand line tool for transferring data with URL syntax\n",
+      summary: "command line tool for transferring data with URL syntax",
+    },
+    { manager: "dnf", output: "curl\t8.0-1.el9\tx86_64\tA utility for getting files from remote servers\n", summary: "A utility for getting files from remote servers" },
+    { manager: "yum", output: "bash\t5.1-2.el7\tx86_64\tThe GNU Bourne Again shell\n", summary: "The GNU Bourne Again shell" },
+    {
+      manager: "pacman",
+      output: "Name            : linux\nVersion         : 6.7.5.arch1-1\nDescription     : The Linux kernel and modules\nArchitecture    : x86_64\n",
+      summary: "The Linux kernel and modules",
+    },
+    { manager: "flatpak", output: "org.example.App\t1.2.3\tx86_64\tflathub\tAn example app\n", summary: "An example app" },
+  ])("reads the $manager inventory summary", ({ manager, output, summary }) => {
+    expect(parseBuiltinInstalledPackages(manager, output)).toEqual([
+      expect.objectContaining({ packageName: expect.any(String), summary }),
+    ]);
+  });
+
+  test("keeps inventory summaries on one safe, bounded line", () => {
+    const [pkg] = parseBuiltinInstalledPackages(
+      "apt",
+      `tool\t1.0\tamd64\tfirst\tpart \u001b[31mred\u001b[0m\u0007 ${"x".repeat(400)}\n`,
+    ) ?? [];
+    expect(pkg.summary?.startsWith("first part red x")).toBe(true);
+    expect(pkg.summary).not.toMatch(/[\u0000-\u001f]/);
+    expect(pkg.summary?.length).toBeLessThanOrEqual(MAX_PACKAGE_SUMMARY_LENGTH);
+    expect(pkg.summary?.endsWith("…")).toBe(true);
+  });
+
+  test("treats a missing or empty summary column as no summary", () => {
+    expect(parseBuiltinInstalledPackages("apt", "curl\t8.0-1\tamd64\nwget\t1.21\tamd64\t\n")).toEqual([
+      expect.objectContaining({ packageName: "curl", architecture: "amd64", summary: null }),
+      expect.objectContaining({ packageName: "wget", architecture: "amd64", summary: null }),
+    ]);
   });
 
   test("returns null for unsupported built-in managers", () => {
