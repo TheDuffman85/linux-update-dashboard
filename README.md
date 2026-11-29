@@ -358,11 +358,27 @@ If the identity already has a separate SSO account, such as `admin#oidc-1a2b3c4d
 
 Usernames from a provider can change and are not proof of ownership, so only turn this on when your provider controls them, and turn it off after migrating. Anyone who gets a matching username at the provider is linked to that account, although they only get their SSO role and none of its local credentials or tokens. Such a mix-up keeps the real owner's identity out until an administrator removes the link.
 
-To prevent lockouts, administrators cannot change, disable, or delete their own account there, at least one enabled administrator must remain, and while passkeys are the only sign-in method an enabled administrator must keep a passkey.
+To prevent lockouts, administrators cannot change, disable, or delete their own account there, at least one enabled administrator must remain, and while passkeys are the only sign-in method an enabled administrator must keep a passkey. If you are locked out anyway, see [Recovering access](#recovering-access).
 
 **Settings > Profile** is available to every user: language, time format, password, TOTP, passkeys, and the SSO link. Language and time format apply only to your own account; the values under **General** are the defaults for users who have not chosen their own, and the language there is also used for notifications.
 
 The theme is chosen at the bottom of the sidebar: light, dark, or following the operating system, which is the default. The choice is stored in the browser, not in the account.
+
+### Recovering access
+
+If the only administrator forgot their password or lost their authenticator or passkey, reset the account from a shell on the host. Anyone who can run this already has full access to the container, so it adds nothing reachable over the web:
+
+```bash
+docker exec -it linux-update-dashboard node dist/server/cli.js list-users
+docker exec -it linux-update-dashboard node dist/server/cli.js reset-password admin
+```
+
+`reset-password` prints a temporary password that must be changed at the next sign-in and ends the account's sessions, like a reset under **Settings > Users**. The dashboard can keep running. Options:
+
+- `--reset-mfa` also removes the account's TOTP and passkeys.
+- `--enable-password-login` turns password login back on if it was turned off in Settings, for example when the passkey or the identity provider that replaced it is no longer available. If `LUDASH_PASSWORD_LOGIN_ENABLED` sets it, change that variable instead.
+
+SSO-only accounts and disabled accounts cannot be reset this way. Without Docker, run `node dist/server/cli.js` from the installation directory with the dashboard's environment variables (at least `LUDASH_DB_PATH` and `LUDASH_ENCRYPTION_KEY`), or `pnpm run cli <command>` during development, for example `pnpm run cli reset-password admin --reset-mfa`.
 
 ## Supported Package Managers
 

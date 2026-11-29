@@ -1,5 +1,6 @@
 import type { WSContext } from "hono/ws";
 import { getSessionKey, verifySessionToken } from "../auth/session";
+import { logger } from "../logger";
 
 /** Close code the client treats as an auth failure and does not reconnect after. */
 export const SESSION_ENDED_CLOSE_CODE = 4001;
@@ -83,4 +84,40 @@ export async function closeEndedSessionSockets(): Promise<number> {
     closed += 1;
   }
   return closed;
+}
+
+/** How often open sockets are rechecked when nothing in this process asked for it. */
+export const SESSION_SOCKET_RECHECK_INTERVAL_MS = 15_000;
+
+let recheckTimer: ReturnType<typeof setInterval> | null = null;
+let recheckRunning = false;
+
+/**
+ * Rechecks the sessions of open sockets on a timer. Routes close sockets right
+ * after ending sessions, but changes made outside the server process, such as a
+ * password reset from the command line, only show up in the database.
+ */
+export function startSessionSocketRecheck(
+  intervalMs = SESSION_SOCKET_RECHECK_INTERVAL_MS,
+): void {
+  if (recheckTimer) return;
+  recheckTimer = setInterval(() => {
+    if (recheckRunning || sockets.size === 0) return;
+    recheckRunning = true;
+    closeEndedSessionSockets()
+      .catch((error: unknown) => {
+        logger.warn("Could not recheck the sessions of open output streams", {
+          error: String(error),
+        });
+      })
+      .finally(() => {
+        recheckRunning = false;
+      });
+  }, intervalMs);
+  recheckTimer.unref();
+}
+
+export function stopSessionSocketRecheck(): void {
+  if (recheckTimer) clearInterval(recheckTimer);
+  recheckTimer = null;
 }

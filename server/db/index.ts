@@ -2829,6 +2829,25 @@ function migrateNotificationUpdateDedupeState(
   `);
 }
 
+/**
+ * Opens a database the server has already set up, without creating tables or
+ * running migrations, for command-line tools that may run while the server is
+ * up. Their writes wait for the server's to finish instead of failing.
+ */
+export function openExistingDatabase(dbPath: string): BetterSQLite3Database<typeof schema> {
+  const sqlite = new BetterSqlite3(dbPath, { fileMustExist: true, timeout: 10_000 });
+  if (!sqliteHasTable(sqlite, "users")) {
+    sqlite.close();
+    throw new Error(
+      `${dbPath} has not been set up yet. Start the dashboard once before using this command.`,
+    );
+  }
+  sqlite.exec("PRAGMA foreign_keys=ON");
+  _sqlite = sqlite;
+  _db = drizzle(sqlite, { schema });
+  return _db;
+}
+
 export function getDb(): BetterSQLite3Database<typeof schema> {
   if (!_db) throw new Error("Database not initialized");
   return _db;
