@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "Service restart check did not finish",
   "pages.systemDetail.serviceRestart.staleDescription": "The check after the last restart did not finish, so more services may still need a restart. Refresh the system before restarting more services.",
   "pages.systemDetail.serviceRestart.skippedHint": "On the skip list: a restart can interrupt sessions, networking, containers, or guests.",
+  "pages.systemDetail.serviceRestart.skippedServices": "Skipped services ({count})",
   "pages.systemDetail.serviceRestart.title": "Services need restart ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "Processes use replaced files",
   "pages.systemDetail.serviceRestart.toastRestarted": "Services restarted",

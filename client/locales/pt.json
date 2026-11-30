@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "A verificação de reinícios de serviços não terminou",
   "pages.systemDetail.serviceRestart.staleDescription": "A verificação após o último reinício não terminou, então mais serviços ainda podem precisar ser reiniciados. Atualize o sistema antes de reiniciar mais serviços.",
   "pages.systemDetail.serviceRestart.skippedHint": "Na lista de exclusão: um reinício pode interromper sessões, a rede, contêineres ou convidados.",
+  "pages.systemDetail.serviceRestart.skippedServices": "Serviços excluídos ({count})",
   "pages.systemDetail.serviceRestart.title": "Serviços precisam reiniciar ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "Processos usam arquivos substituídos",
   "pages.systemDetail.serviceRestart.toastRestarted": "Serviços reiniciados",

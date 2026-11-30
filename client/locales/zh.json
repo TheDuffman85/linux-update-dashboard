@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "服务重启检查未完成",
   "pages.systemDetail.serviceRestart.staleDescription": "上次重启后的检查未完成，可能还有其他服务需要重启。请先刷新系统，再重启更多服务。",
   "pages.systemDetail.serviceRestart.skippedHint": "在跳过列表中：重启可能会中断会话、网络、容器或虚拟机。",
+  "pages.systemDetail.serviceRestart.skippedServices": "已跳过的服务 ({count})",
   "pages.systemDetail.serviceRestart.title": "需要重启的服务（{count}）",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "有进程在使用已替换的文件",
   "pages.systemDetail.serviceRestart.toastRestarted": "服务已重启",

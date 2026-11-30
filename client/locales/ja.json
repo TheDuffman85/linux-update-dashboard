@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "サービス再起動の確認が完了しませんでした",
   "pages.systemDetail.serviceRestart.staleDescription": "前回の再起動後の確認が完了しなかったため、ほかにも再起動が必要なサービスがある可能性があります。さらにサービスを再起動する前にシステムを更新してください。",
   "pages.systemDetail.serviceRestart.skippedHint": "除外リストに含まれています: 再起動するとセッション、ネットワーク、コンテナー、ゲストが中断される可能性があります。",
+  "pages.systemDetail.serviceRestart.skippedServices": "除外されたサービス ({count})",
   "pages.systemDetail.serviceRestart.title": "再起動が必要なサービス ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "置き換えられたファイルを使用中のプロセス",
   "pages.systemDetail.serviceRestart.toastRestarted": "サービスを再起動しました",

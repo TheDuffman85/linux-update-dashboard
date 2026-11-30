@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "सेवा पुनः आरंभ जांच पूरी नहीं हुई",
   "pages.systemDetail.serviceRestart.staleDescription": "पिछले पुनः आरंभ के बाद की जांच पूरी नहीं हुई, इसलिए और सेवाओं को भी पुनः आरंभ की आवश्यकता हो सकती है। और सेवाएं पुनः आरंभ करने से पहले सिस्टम रीफ़्रेश करें।",
   "pages.systemDetail.serviceRestart.skippedHint": "छोड़ने की सूची में: रीस्टार्ट से sessions, नेटवर्क, containers या guests बाधित हो सकते हैं।",
+  "pages.systemDetail.serviceRestart.skippedServices": "छोड़ी गई सेवाएँ ({count})",
   "pages.systemDetail.serviceRestart.title": "सेवाओं को रीस्टार्ट चाहिए ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "प्रक्रियाएं बदली गई फ़ाइलें उपयोग कर रही हैं",
   "pages.systemDetail.serviceRestart.toastRestarted": "सेवाएं रीस्टार्ट हुईं",

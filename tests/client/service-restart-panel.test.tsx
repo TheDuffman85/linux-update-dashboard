@@ -60,4 +60,17 @@ describe("ServiceRestartPanel", () => {
     expect(openrc).not.toContain("daemon-reexec");
     expect(openrc).toContain("Reboot the system");
   });
+
+  test("lists restartable services and collapses skipped ones by default", () => {
+    const service = (unit: string) => ({
+      unit,
+      processes: [{ pid: 100, comm: unit.replace(".service", "") }],
+      files: ["/usr/lib/libc.so.6"],
+    });
+    const html = render({ ...empty, services: [service("nginx.service"), service("dbus.service")] });
+    expect(html).toContain("nginx.service");
+    expect(html).toContain("Skipped services (1)");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain("dbus.service");
+  });
 });

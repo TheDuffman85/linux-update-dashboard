@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "لم يكتمل فحص إعادة تشغيل الخدمات",
   "pages.systemDetail.serviceRestart.staleDescription": "لم يكتمل الفحص بعد آخر إعادة تشغيل، لذا قد تحتاج خدمات أخرى إلى إعادة تشغيل. حدّث النظام قبل إعادة تشغيل المزيد من الخدمات.",
   "pages.systemDetail.serviceRestart.skippedHint": "في قائمة الاستثناء: قد تقطع إعادة التشغيل الجلسات أو الشبكة أو الحاويات أو الأنظمة الضيفة.",
+  "pages.systemDetail.serviceRestart.skippedServices": "الخدمات المستثناة ({count})",
   "pages.systemDetail.serviceRestart.title": "خدمات تحتاج إلى إعادة تشغيل ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "عمليات تستخدم ملفات مستبدلة",
   "pages.systemDetail.serviceRestart.toastRestarted": "أُعيد تشغيل الخدمات",

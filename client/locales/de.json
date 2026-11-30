@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "Prüfung auf Dienstneustarts nicht abgeschlossen",
   "pages.systemDetail.serviceRestart.staleDescription": "Die Prüfung nach dem letzten Neustart wurde nicht abgeschlossen, daher brauchen möglicherweise weitere Dienste einen Neustart. Aktualisiere das System, bevor du weitere Dienste neu startest.",
   "pages.systemDetail.serviceRestart.skippedHint": "Auf der Ausnahmeliste: Ein Neustart kann Sitzungen, Netzwerk, Container oder Gäste unterbrechen.",
+  "pages.systemDetail.serviceRestart.skippedServices": "Ausgenommene Dienste ({count})",
   "pages.systemDetail.serviceRestart.title": "Dienste müssen neu gestartet werden ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "Prozesse verwenden ersetzte Dateien",
   "pages.systemDetail.serviceRestart.toastRestarted": "Dienste neu gestartet",

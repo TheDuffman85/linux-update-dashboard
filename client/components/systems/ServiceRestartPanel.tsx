@@ -63,6 +63,8 @@ export function ServiceRestartPanel({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [skipListOpen, setSkipListOpen] = useState(false);
   const [skipListDraft, setSkipListDraft] = useState("");
+  // Skipped services are rarely restarted, so keep them out of the way by default.
+  const [showSkipped, setShowSkipped] = useState(false);
 
   // A new scan or skip list resets the selection to the restartable services.
   useEffect(() => {
@@ -104,6 +106,41 @@ export function ServiceRestartPanel({
       return next;
     });
   };
+
+  const restartableServices = services.filter((service) => !isServiceSkipped(service.unit, skipPatterns));
+  const skippedServices = services.filter((service) => isServiceSkipped(service.unit, skipPatterns));
+
+  const renderService = (service: ServiceRestartService, skipped: boolean) => (
+    <li key={service.unit} className="flex items-start gap-3 px-4 py-2">
+      {!readOnly && (
+        <input
+          type="checkbox"
+          className="mt-0.5 shrink-0"
+          checked={selected.has(service.unit)}
+          disabled={restarting || stale || (selectionFull && !selected.has(service.unit))}
+          onChange={() => toggle(service.unit)}
+          aria-label={service.unit}
+        />
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="font-mono text-xs text-slate-800 dark:text-slate-100 break-all">{service.unit}</code>
+          {skipped && (
+            <span title={t("pages.systemDetail.serviceRestart.skippedHint")}>
+              <Badge variant="muted" small>{t("pages.systemDetail.serviceRestart.skipped")}</Badge>
+            </span>
+          )}
+        </div>
+        <div
+          className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 break-all"
+          title={service.files.join("\n")}
+        >
+          {describeProcesses(service)}
+          {service.files[0] ? ` · ${service.files[0]}${service.files.length > 1 ? " …" : ""}` : ""}
+        </div>
+      </div>
+    </li>
+  );
 
   const handleRestart = () => {
     setConfirmOpen(false);
@@ -184,43 +221,39 @@ export function ServiceRestartPanel({
         )}
       </div>
 
-      {services.length > 0 && (
+      {restartableServices.length > 0 && (
         <ul className="border-t border-current/15 divide-y divide-current/10">
-          {services.map((service) => {
-            const skipped = isServiceSkipped(service.unit, skipPatterns);
-            return (
-              <li key={service.unit} className="flex items-start gap-3 px-4 py-2">
-                {!readOnly && (
-                  <input
-                    type="checkbox"
-                    className="mt-0.5 shrink-0"
-                    checked={selected.has(service.unit)}
-                    disabled={restarting || stale || (selectionFull && !selected.has(service.unit))}
-                    onChange={() => toggle(service.unit)}
-                    aria-label={service.unit}
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <code className="font-mono text-xs text-slate-800 dark:text-slate-100 break-all">{service.unit}</code>
-                    {skipped && (
-                      <span title={t("pages.systemDetail.serviceRestart.skippedHint")}>
-                        <Badge variant="muted" small>{t("pages.systemDetail.serviceRestart.skipped")}</Badge>
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 break-all"
-                    title={service.files.join("\n")}
-                  >
-                    {describeProcesses(service)}
-                    {service.files[0] ? ` · ${service.files[0]}${service.files.length > 1 ? " …" : ""}` : ""}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
+          {restartableServices.map((service) => renderService(service, false))}
         </ul>
+      )}
+
+      {skippedServices.length > 0 && (
+        <div className="border-t border-current/15">
+          <button
+            type="button"
+            onClick={() => setShowSkipped((current) => !current)}
+            aria-expanded={showSkipped}
+            className="flex w-full items-center gap-2 px-4 py-2 text-left text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+          >
+            <svg
+              className={`h-4 w-4 shrink-0 transition-transform ${showSkipped ? "" : "-rotate-90"}`}
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m6 9 6 6 6-6" />
+            </svg>
+            <span title={t("pages.systemDetail.serviceRestart.skippedHint")}>
+              {t("pages.systemDetail.serviceRestart.skippedServices", { count: skippedServices.length })}
+            </span>
+          </button>
+          {showSkipped && (
+            <ul className="border-t border-current/10 divide-y divide-current/10">
+              {skippedServices.map((service) => renderService(service, true))}
+            </ul>
+          )}
+        </div>
       )}
 
       {(info.managerNeedsReexec || info.otherProcesses.length > 0 || stale

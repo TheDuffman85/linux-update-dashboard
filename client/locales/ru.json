@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "Проверка перезапуска служб не завершилась",
   "pages.systemDetail.serviceRestart.staleDescription": "Проверка после последнего перезапуска не завершилась, поэтому перезапуск может потребоваться и другим службам. Обновите систему, прежде чем перезапускать другие службы.",
   "pages.systemDetail.serviceRestart.skippedHint": "В списке исключений: перезапуск может прервать сеансы, сеть, контейнеры или гостевые системы.",
+  "pages.systemDetail.serviceRestart.skippedServices": "Исключённые службы ({count})",
   "pages.systemDetail.serviceRestart.title": "Нужен перезапуск служб ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "Процессы используют заменённые файлы",
   "pages.systemDetail.serviceRestart.toastRestarted": "Службы перезапущены",

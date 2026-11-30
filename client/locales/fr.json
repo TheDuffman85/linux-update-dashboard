@@ -1399,6 +1399,7 @@
   "pages.systemDetail.serviceRestart.staleTitle": "La vérification des redémarrages de services n'a pas abouti",
   "pages.systemDetail.serviceRestart.staleDescription": "La vérification après le dernier redémarrage n'a pas abouti, d'autres services peuvent donc encore nécessiter un redémarrage. Actualisez le système avant de redémarrer d'autres services.",
   "pages.systemDetail.serviceRestart.skippedHint": "Sur la liste d'exclusion : un redémarrage peut interrompre des sessions, le réseau, des conteneurs ou des invités.",
+  "pages.systemDetail.serviceRestart.skippedServices": "Services exclus ({count})",
   "pages.systemDetail.serviceRestart.title": "Services à redémarrer ({count})",
   "pages.systemDetail.serviceRestart.titleNoneRestartable": "Des processus utilisent des fichiers remplacés",
   "pages.systemDetail.serviceRestart.toastRestarted": "Services redémarrés",
