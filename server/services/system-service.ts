@@ -23,6 +23,17 @@ import {
   resolveScript,
 } from "./script-service";
 import { getDistroEolWarningDays } from "./settings-service";
+import {
+  listRestartableServices,
+  normalizeServiceSkipPatterns,
+  parseServiceRestartInfo,
+  resolveServiceSkipPatterns,
+  type ServiceRestartInfo,
+  type ServiceRestartScanProblem,
+} from "../../shared/service-restart";
+import { SERVICE_RESTART_SCAN_SCRIPT, parseServiceRestartScan } from "../ssh/system-info";
+
+export { parseServiceRestartInfo };
 
 const SYSTEM_CONNECTION_UNIQUE_CONSTRAINT =
   "systems.hostname, systems.port, systems.username";
@@ -585,6 +596,7 @@ export function createSystem(data: {
   excludeFromUpgradeAll?: boolean;
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
+  serviceRestartEnabled?: boolean;
   sourceSystemId?: number;
   trustedHostKeyData?: ApprovedHostKeyInput;
 }): number {
@@ -662,6 +674,9 @@ export function createSystem(data: {
   if (data.repositorySourceEditingEnabled !== undefined) {
     values.repositorySourceEditingEnabled = data.repositorySourceEditingEnabled ? 1 : 0;
   }
+  if (data.serviceRestartEnabled !== undefined) {
+    values.serviceRestartEnabled = data.serviceRestartEnabled ? 1 : 0;
+  }
   if (data.hostKeyVerificationEnabled !== false && data.trustedHostKeyData) {
     values.trustedHostKey = data.trustedHostKeyData.rawKey;
     values.trustedHostKeyAlgorithm = data.trustedHostKeyData.algorithm;
@@ -684,6 +699,46 @@ export function createSystem(data: {
   }
 }
 
+interface ConnectionTargetFields {
+  hostname: string;
+  port: number;
+  username: string;
+  proxyJumpSystemId?: number | null;
+  trustedHostKeyFingerprintSha256?: string | null;
+}
+
+/**
+ * Identifies the machine an SSH connection reaches; results from one target
+ * never apply to another. The trusted host key is part of it, because a
+ * rebuilt or replaced machine at the same address gets a new key.
+ */
+export function connectionTargetKey(system: ConnectionTargetFields): string {
+  return JSON.stringify([
+    system.hostname,
+    system.port,
+    system.username,
+    system.proxyJumpSystemId ?? null,
+    system.trustedHostKeyFingerprintSha256 ?? null,
+  ]);
+}
+
+// A dismissed warning about a refused scan belongs to the discarded scan.
+const SERVICE_RESTART_CLEARED = {
+  serviceRestartInfo: null,
+  serviceRestartCount: 0,
+  serviceRestartWarningDismissed: null,
+} as const;
+
+/** Columns that discard the service-restart scan when a write changes the SSH target. */
+function serviceRestartResetFor(
+  existing: ConnectionTargetFields,
+  next: ConnectionTargetFields,
+): Partial<typeof SERVICE_RESTART_CLEARED> {
+  return connectionTargetKey(existing) === connectionTargetKey(next)
+    ? {}
+    : { ...SERVICE_RESTART_CLEARED };
+}
+
 export function updateSystem(
   systemId: number,
   data: {
@@ -702,6 +757,7 @@ export function updateSystem(
     excludeFromUpgradeAll?: boolean;
     hidden?: boolean;
     repositorySourceEditingEnabled?: boolean;
+    serviceRestartEnabled?: boolean;
     trustedHostKeyData?: ApprovedHostKeyInput;
   }
 ): void {
@@ -772,6 +828,15 @@ export function updateSystem(
   if (data.repositorySourceEditingEnabled !== undefined) {
     values.repositorySourceEditingEnabled = data.repositorySourceEditingEnabled ? 1 : 0;
   }
+  if (data.serviceRestartEnabled !== undefined) {
+    values.serviceRestartEnabled = data.serviceRestartEnabled ? 1 : 0;
+    // A disabled scan is not refreshed, so its last result would go stale silently.
+    if (!data.serviceRestartEnabled) Object.assign(values, SERVICE_RESTART_CLEARED);
+    // Turning the scan off is a decision, so the notice offering it stays away.
+    if (!data.serviceRestartEnabled && existing.serviceRestartEnabled === 1) {
+      values.serviceRestartBannerDismissed = 1;
+    }
+  }
   if (hostChanged) {
     values.trustedHostKey = null;
     values.trustedHostKeyAlgorithm = null;
@@ -791,6 +856,8 @@ export function updateSystem(
     values.trustedHostKeyFingerprintSha256 = data.trustedHostKeyData.fingerprintSha256;
     values.hostKeyTrustedAt = new Date().toISOString().replace("T", " ").slice(0, 19);
   }
+  // A scan describes the old machine, so restarting from it would hit the wrong services.
+  Object.assign(values, serviceRestartResetFor(existing, { ...existing, ...values } as ConnectionTargetFields));
 
   try {
     db.update(systems)
@@ -815,6 +882,110 @@ export function deleteSystem(systemId: number): void {
     throw new ProxyJumpDependencyError(dependents);
   }
   db.delete(systems).where(eq(systems.id, systemId)).run();
+}
+
+/** The system's own skip list, or null when it uses the defaults. */
+export function parseServiceRestartSkipPatterns(value: string | null | undefined): string[] | null {
+  if (!value) return null;
+  try {
+    const normalized = normalizeServiceSkipPatterns(JSON.parse(value));
+    return "patterns" in normalized ? normalized.patterns : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Marks the stored scan as out of date once restarts start from it, and drops
+ * the services that restarted. Only a new scan clears the mark. Does nothing
+ * when the system now points at another machine than `connectedSystem`.
+ */
+export function markServiceRestartScanStale(
+  systemId: number,
+  restartedUnits: string[],
+  connectedSystem: ConnectionTargetFields,
+): void {
+  const current = getSystem(systemId);
+  if (!current || connectionTargetKey(current) !== connectionTargetKey(connectedSystem)) return;
+  const info = parseServiceRestartInfo(current.serviceRestartInfo);
+  if (!info) return;
+  const next = {
+    ...info,
+    stale: true,
+    services: info.services.filter((service) => !restartedUnits.includes(service.unit)),
+  };
+  getDb().update(systems)
+    .set({
+      serviceRestartInfo: JSON.stringify(next),
+      serviceRestartCount: listRestartableServices(
+        next,
+        resolveServiceSkipPatterns(parseServiceRestartSkipPatterns(current.serviceRestartSkipPatterns)),
+      ).length,
+    })
+    .where(eq(systems.id, systemId))
+    .run();
+}
+
+/** Saves a system's skip list (null restores the defaults) and recounts its flagged services. */
+export function setServiceRestartSkipPatterns(systemId: number, patterns: string[] | null): void {
+  const existing = getSystem(systemId);
+  if (!existing) throw new Error("System not found");
+  const info = parseServiceRestartInfo(existing.serviceRestartInfo);
+  const now = new Date().toISOString().replace("T", " ").slice(0, 19);
+  getDb().update(systems)
+    .set({
+      serviceRestartSkipPatterns: patterns ? JSON.stringify(patterns) : null,
+      serviceRestartCount: listRestartableServices(info, resolveServiceSkipPatterns(patterns)).length,
+      updatedAt: now,
+    })
+    .where(eq(systems.id, systemId))
+    .run();
+}
+
+/**
+ * Turns the service-restart scan on or off. Turning it off discards the last
+ * scan, which would otherwise stay on the page without being refreshed, and
+ * hides the notice that offers the scan.
+ */
+export function setServiceRestartEnabled(systemId: number, enabled: boolean): void {
+  if (!getSystem(systemId)) throw new Error("System not found");
+  getDb().update(systems)
+    .set({
+      serviceRestartEnabled: enabled ? 1 : 0,
+      // Turning the scan off is a decision, so the notice offering it stays away.
+      ...(enabled ? {} : { ...SERVICE_RESTART_CLEARED, serviceRestartBannerDismissed: 1 }),
+      updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+    })
+    .where(eq(systems.id, systemId))
+    .run();
+}
+
+/**
+ * Hides the warning about one scan problem. A scan that reports anything else
+ * clears it, so a different problem, or the same one after a successful scan,
+ * warns again.
+ */
+export function dismissServiceRestartWarning(systemId: number, problem: ServiceRestartScanProblem): void {
+  if (!getSystem(systemId)) throw new Error("System not found");
+  getDb().update(systems)
+    .set({
+      serviceRestartWarningDismissed: problem,
+      updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+    })
+    .where(eq(systems.id, systemId))
+    .run();
+}
+
+/** Hides the notice that offers the service-restart scan on this system. */
+export function dismissServiceRestartBanner(systemId: number): void {
+  if (!getSystem(systemId)) throw new Error("System not found");
+  getDb().update(systems)
+    .set({
+      serviceRestartBannerDismissed: 1,
+      updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+    })
+    .where(eq(systems.id, systemId))
+    .run();
 }
 
 export function dismissNeedsReboot(systemId: number): void {
@@ -985,14 +1156,43 @@ export function updateSystemUpgradeAllExclusion(systemId: number, excluded: bool
 export async function updateSystemInfo(
   systemId: number,
   sshManager: SSHConnectionManager,
-  conn: Client
+  conn: Client,
+  /** The system record `conn` was opened with; defaults to the current record. */
+  connectedSystem?: ConnectionTargetFields & Record<string, unknown>,
 ): Promise<{ systemId: number; systemName: string; packages: string[] } | undefined> {
   const previous = getSystem(systemId);
+  if (!previous) return undefined;
+  const connectedTarget = connectedSystem ?? (previous as ConnectionTargetFields & Record<string, unknown>);
+  const expectedTarget = connectionTargetKey(connectedTarget);
+  // The entry may have been pointed at another machine since `conn` was opened.
+  // Check before every command, so nothing, not even the sudo password, is sent
+  // over a connection that no longer belongs to this entry.
+  const targetUnchanged = () => {
+    const current = getSystem(systemId);
+    return !!current && connectionTargetKey(current) === expectedTarget;
+  };
+  if (!targetUnchanged()) return undefined;
   const script = resolveScript(systemId, "system_info", null);
   const steps = resolveRuntimeSteps({ systemId, operation: "system_info" });
-  const sudoPassword = previous ? getSudoPassword(previous as Record<string, unknown>) : undefined;
+  // The password of the machine `conn` reaches, not of whatever the row says now.
+  const sudoPassword = getSudoPassword(connectedTarget);
+  // Opt-in: on hosts without the sudoers rule, each refused scan is logged and
+  // may be mailed to root. A scan section printed by a copied system-info
+  // script is ignored, so the setting alone decides what the page shows.
+  const scanEnabled = previous.serviceRestartEnabled === 1;
+  let scanned: ServiceRestartInfo | null = null;
+  if (scanEnabled) {
+    try {
+      const result = await sshManager.runCommand(conn, SERVICE_RESTART_SCAN_SCRIPT, undefined, sudoPassword);
+      scanned = parseServiceRestartScan(result.stdout);
+    } catch {
+      // A failed scan must not cost the rest of system info; the list below is
+      // kept and marked out of date, which blocks restarts until a scan succeeds.
+    }
+  }
   let stdout = "";
   for (const step of steps) {
+    if (!targetUnchanged()) return undefined;
     const result = await sshManager.runCommand(conn, step.command, undefined, sudoPassword);
     stdout += `${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}\n`;
   }
@@ -1004,6 +1204,27 @@ export async function updateSystemInfo(
   const { info } = parsed;
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   const db = getDb();
+  // Re-read now: the system may have been edited during the scan. No await
+  // follows before the write below, so another edit cannot slip in between.
+  const current = getSystem(systemId);
+  // The entry now points at another machine; this output describes the old one.
+  if (!current || connectionTargetKey(current) !== expectedTarget) return undefined;
+  const skipPatterns = resolveServiceSkipPatterns(
+    parseServiceRestartSkipPatterns(current.serviceRestartSkipPatterns ?? null),
+  );
+  // Read the setting again: it may have been turned off during the scan.
+  let serviceRestart: ServiceRestartInfo | null = null;
+  let warningDismissed = current.serviceRestartWarningDismissed;
+  if (current.serviceRestartEnabled !== 1) {
+    warningDismissed = null;
+  } else if (scanned) {
+    serviceRestart = scanned;
+    // Only the dismissed problem stays hidden; anything else warns again later.
+    if (scanned.status !== warningDismissed) warningDismissed = null;
+  } else if (scanEnabled) {
+    const kept = parseServiceRestartInfo(current.serviceRestartInfo);
+    serviceRestart = kept ? { ...kept, stale: true } : null;
+  }
 
   db.update(systems)
     .set({
@@ -1022,6 +1243,9 @@ export async function updateSystemInfo(
       disk: info.disk,
       bootId: info.bootId || previous?.bootId || null,
       needsReboot: parsed.needsReboot ? 1 : 0,
+      serviceRestartInfo: serviceRestart ? JSON.stringify(serviceRestart) : null,
+      serviceRestartCount: listRestartableServices(serviceRestart, skipPatterns).length,
+      serviceRestartWarningDismissed: warningDismissed,
       rebootDismissedBootId: parsed.dismissalExpired
         ? null
         : previous?.rebootDismissedBootId ?? null,
@@ -1264,9 +1488,13 @@ export function persistTrustedHostKey(
   systemId: number,
   approvedHostKey: ApprovedHostKeyInput
 ): void {
+  const existing = getSystem(systemId);
   getDb()
     .update(systems)
     .set({
+      ...(existing
+        ? serviceRestartResetFor(existing, { ...existing, trustedHostKeyFingerprintSha256: approvedHostKey.fingerprintSha256 })
+        : {}),
       trustedHostKey: approvedHostKey.rawKey,
       trustedHostKeyAlgorithm: approvedHostKey.algorithm,
       trustedHostKeyFingerprintSha256: approvedHostKey.fingerprintSha256,
@@ -1277,9 +1505,11 @@ export function persistTrustedHostKey(
 }
 
 export function clearTrustedHostKey(systemId: number): void {
+  const existing = getSystem(systemId);
   getDb()
     .update(systems)
     .set({
+      ...(existing ? serviceRestartResetFor(existing, { ...existing, trustedHostKeyFingerprintSha256: null }) : {}),
       trustedHostKey: null,
       trustedHostKeyAlgorithm: null,
       trustedHostKeyFingerprintSha256: null,

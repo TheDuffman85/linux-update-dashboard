@@ -66,6 +66,12 @@ const DEFAULT_SETTINGS = [
     description: "SSH command execution timeout (seconds)",
   },
   {
+    key: "show_service_restart_banner",
+    value: "true",
+    description:
+      "Offer service restart detection on systems that have not enabled it",
+  },
+  {
     key: "enable_root_user_check",
     value: "true",
     description:
@@ -363,9 +369,15 @@ export function initDatabase(
     current_version TEXT NOT NULL,
     architecture TEXT,
     repository TEXT,
+    summary TEXT,
     cached_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, pkg_manager, package_name, architecture)
   )`);
+  try {
+    _db.run(sql`ALTER TABLE installed_package_cache ADD COLUMN summary TEXT`);
+  } catch {
+    // Column already exists
+  }
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS hidden_updates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -669,9 +681,12 @@ export function initDatabase(
   } catch {
     // Column already exists
   }
-  _db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS custom_scripts_default_scope_idx
+  // One default per operation scope. Custom actions are left out: for them the default
+  // means "offered on every system", and any number of actions can be.
+  _db.run(sql`DROP INDEX IF EXISTS custom_scripts_default_scope_idx`);
+  _db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS custom_scripts_default_scope_v2_idx
     ON custom_scripts (type, COALESCE(pkg_manager, 'system'), operation)
-    WHERE is_default = 1`);
+    WHERE is_default = 1 AND operation <> 'custom_action'`);
 
   // Migration: add command column to existing databases
   try {
@@ -1281,21 +1296,54 @@ export function initDatabase(
     // Column already exists
   }
 
+  // Services that still run replaced binaries or libraries, and the per-system skip list.
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_info TEXT`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_count INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_skip_patterns TEXT`);
+  } catch {
+    // Column already exists
+  }
+  // The scan runs a sudo command on every refresh, so systems opt in one by one.
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_enabled INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_banner_dismissed INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_warning_dismissed TEXT`);
+  } catch {
+    // Column already exists
+  }
+
   // Cleanup: if the dashboard restarted mid-operation, SSH-safe maintenance is
   // expected to continue remotely and should show a warning instead of failure.
   _db.run(sql`UPDATE update_history
     SET status = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade') THEN 'warning'
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action') THEN 'warning'
       ELSE 'failed'
     END,
     completed_at = datetime('now'),
     output = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade')
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action')
         THEN 'Server restarted while operation was in progress'
       ELSE output
     END,
     error = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade')
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action')
         THEN NULL
       ELSE 'Server restarted while operation was in progress'
     END
@@ -2779,6 +2827,25 @@ function migrateNotificationUpdateDedupeState(
       description = excluded.description,
       updated_at = datetime('now')
   `);
+}
+
+/**
+ * Opens a database the server has already set up, without creating tables or
+ * running migrations, for command-line tools that may run while the server is
+ * up. Their writes wait for the server's to finish instead of failing.
+ */
+export function openExistingDatabase(dbPath: string): BetterSQLite3Database<typeof schema> {
+  const sqlite = new BetterSqlite3(dbPath, { fileMustExist: true, timeout: 10_000 });
+  if (!sqliteHasTable(sqlite, "users")) {
+    sqlite.close();
+    throw new Error(
+      `${dbPath} has not been set up yet. Start the dashboard once before using this command.`,
+    );
+  }
+  sqlite.exec("PRAGMA foreign_keys=ON");
+  _sqlite = sqlite;
+  _db = drizzle(sqlite, { schema });
+  return _db;
 }
 
 export function getDb(): BetterSQLite3Database<typeof schema> {

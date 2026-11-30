@@ -59,6 +59,12 @@ vi.mock("../../client/lib/notifications", async (importOriginal) => ({
   useTestNotification: () => state.mutation,
 }));
 vi.mock("../../client/lib/systems", () => ({ useVisibleSystems: () => ({ data: state.systems }) }));
+vi.mock("../../client/lib/scripts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../client/lib/scripts")>(),
+  useScripts: () => ({
+    data: { scripts: [{ id: "custom:7", name: "Recreate Nextcloud", operation: "custom_action" }] },
+  }),
+}));
 vi.mock("../../client/lib/date-time", () => ({ useDateTime: () => ({ timeFormat: "24h", formatDateTime: () => "date" }) }));
 vi.mock("../../client/context/ToastContext", () => ({ useToast: () => ({ addToast: vi.fn() }) }));
 vi.mock("../../client/components/Layout", () => ({ Layout: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
@@ -157,6 +163,18 @@ describe("list page search", () => {
     state.language = "de";
     state.search = "warnung";
     expect(renderToStaticMarkup(<Schedules />)).toContain("Alpha schedule");
+  });
+
+  test("schedules match the name of the custom action they run", () => {
+    state.items = [
+      ...schedules,
+      { id: 3, name: "Gamma schedule", type: "custom_action", enabled: true, systemIds: null, config: { cron: "0 4 * * *", scriptId: "custom:7" }, lastRunStatus: null, lastRunMessage: null },
+    ];
+    state.search = "nextcloud";
+    const html = renderToStaticMarkup(<Schedules />);
+    expect(html).toContain("Gamma schedule");
+    expect(html).toContain("Recreate Nextcloud");
+    expect(html).not.toContain("Alpha schedule");
   });
 
   test("notifications match hidden scope and delivery names, translated events, and exclude configuration", () => {

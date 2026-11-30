@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import * as credentialService from "../services/credential-service";
+import { clearPackageInfoCache } from "../services/package-info-service";
 
 const credentialsRouter = new Hono();
 
@@ -102,6 +103,8 @@ credentialsRouter.put("/:id", async (c) => {
     name: String(body.name),
     payload,
   });
+  // A changed login can reach another account or host; read package details again.
+  clearPackageInfoCache();
   return c.json({ ok: true });
 });
 

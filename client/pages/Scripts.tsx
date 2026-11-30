@@ -49,11 +49,13 @@ import {
   type EditorStep,
 } from "../lib/output-rules";
 import { getOutputRuleScope } from "../../shared/output-rules";
+import { findPrivilegeEscalation } from "../../shared/privilege-escalation";
 
 const OPERATION_LABELS: Record<ScriptOperation, string> = {
   detect: "Detection",
   check_updates: "Check updates",
   list_installed_packages: "List installed packages",
+  package_info: "Package details",
   repair_issue: "Repair issue",
   autoremove: "Autoremove",
   upgrade_all: "Upgrade all",
@@ -61,13 +63,16 @@ const OPERATION_LABELS: Record<ScriptOperation, string> = {
   upgrade_selected: "Upgrade selected",
   system_info: "System info",
   reboot: "Reboot",
+  restart_services: "Restart services",
   pre_upgrade: "Pre-upgrade",
   post_upgrade: "Post-upgrade",
+  custom_action: "Custom action",
 };
 const OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   detect: "pages.scripts.operation.detect",
   check_updates: "pages.scripts.operation.checkUpdates",
   list_installed_packages: "pages.scripts.operation.listInstalledPackages",
+  package_info: "pages.scripts.operation.packageInfo",
   repair_issue: "pages.scripts.operation.repairIssue",
   autoremove: "pages.scripts.operation.autoremove",
   upgrade_all: "pages.scripts.operation.upgradeAll",
@@ -75,8 +80,10 @@ const OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   upgrade_selected: "pages.scripts.operation.upgradeSelected",
   system_info: "pages.scripts.operation.systemInfo",
   reboot: "pages.scripts.operation.reboot",
+  restart_services: "pages.scripts.operation.restartServices",
   pre_upgrade: "pages.scripts.operation.preUpgrade",
   post_upgrade: "pages.scripts.operation.postUpgrade",
+  custom_action: "pages.scripts.operation.customAction",
 };
 const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
   {
@@ -114,6 +121,18 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     exitCodeBehavior: "A non-zero exit code keeps the previous snapshot and marks the refresh as a warning.",
     relevantPlaceholders: ["{{manager}}", "{{config.someKey}}"],
     defaultStepBadge: "inventory parser input",
+  },
+  {
+    operation: "package_info",
+    label: OPERATION_LABELS.package_info,
+    allowedTypes: ["package_manager"],
+    purpose: "Shows the description and metadata of one package when its details are opened on the system page.",
+    stepBehavior: "Steps run as one command that stops at the first failed step. {{package}} and {{quotedPackage}} hold the package that was clicked. Steps always run as the SSH user: sudo, doas, pkexec, run0, and the sudo placeholder are rejected.",
+    outputConsumer: "The output is shown in the package details window and cached for 15 minutes; it is not stored in activity history.",
+    parserBehavior: "Built-in package managers read description, homepage, license, and size fields from their output. Custom package managers show the output as text.",
+    exitCodeBehavior: "A non-zero exit code shows an error unless the built-in parser still found details in the output.",
+    relevantPlaceholders: ["{{package}}", "{{quotedPackage}}", "{{manager}}", "{{config.someKey}}"],
+    defaultStepBadge: "details output",
   },
   {
     operation: "repair_issue",
@@ -200,6 +219,18 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     defaultStepBadge: "streamed only",
   },
   {
+    operation: "restart_services",
+    label: OPERATION_LABELS.restart_services,
+    allowedTypes: ["system"],
+    purpose: "Restarts services that still run replaced binaries or libraries after an upgrade.",
+    stepBehavior: "The steps run once per selected service, with {{service}} set to that service, and stop at the first failed step.",
+    outputConsumer: "Output is streamed live and stored in activity history, then system info is collected again to refresh the list.",
+    parserBehavior: "No parser configuration is used.",
+    exitCodeBehavior: "A non-zero exit code marks that service's restart as failed; the other selected services still restart.",
+    relevantPlaceholders: ["{{service}}", "{{sudo:COMMAND}}"],
+    defaultStepBadge: "streamed only",
+  },
+  {
     operation: "pre_upgrade",
     label: OPERATION_LABELS.pre_upgrade,
     allowedTypes: ["system"],
@@ -223,18 +254,31 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     relevantPlaceholders: ["{{sudo:COMMAND}}"],
     defaultStepBadge: "streamed only",
   },
+  {
+    operation: "custom_action",
+    label: OPERATION_LABELS.custom_action,
+    allowedTypes: ["system"],
+    purpose: "Adds an action to the system page menu that runs these steps on demand, for example to recreate a Docker Compose stack. Schedules can run it too.",
+    stepBehavior: "Steps run in order as separate commands and stop at the first failed step. With a sudo password, use one sudo placeholder per step. LUDASH_TRIGGER holds manual or schedule.",
+    outputConsumer: "Output is streamed live and stored in activity history; it is not parsed.",
+    parserBehavior: "No parser configuration is used.",
+    exitCodeBehavior: "A non-zero exit code marks the action as failed.",
+    relevantPlaceholders: ["{{sudo:COMMAND}}"],
+    defaultStepBadge: "streamed only",
+  },
 ];
 const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
   "detect",
   "check_updates",
   "list_installed_packages",
+  "package_info",
   "repair_issue",
   "autoremove",
   "upgrade_all",
   "full_upgrade_all",
   "upgrade_selected",
 ];
-const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "reboot", "pre_upgrade", "post_upgrade"];
+const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
 const BUILTIN_PACKAGE_MANAGERS = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
 const BUILTIN_PACKAGE_MANAGER_LABELS: Record<string, string> = {
   apt: "APT",
@@ -309,6 +353,7 @@ const SYSTEM_INFO_FIELDS = [
 
 const STEP_BADGE_LABEL_KEYS: Record<string, string> = {
   "detection output": "pages.scripts.stepBadge.detectionOutput",
+  "details output": "pages.scripts.stepBadge.detailsOutput",
   "inventory parser input": "pages.scripts.stepBadge.inventoryParserInput",
   "not used": "pages.scripts.stepBadge.notUsed",
   "parsed output": "pages.scripts.stepBadge.parsedOutput",
@@ -1272,6 +1317,14 @@ export function ScriptEditor({
       }
       if (draft.operation === "detect" && normalizedSteps.length !== 1) {
         throw new Error(t("pages.scripts.error.detectionScriptsUseOneStep"));
+      }
+      if (draft.operation === "package_info") {
+        const escalation = normalizedSteps
+          .map((step) => findPrivilegeEscalation(step.command))
+          .find((found) => found !== null);
+        if (escalation) {
+          throw new Error(t("pages.scripts.error.packageInfoWithoutSudo", { command: escalation }));
+        }
       }
       const pkgManager = draft.type === "package_manager"
         ? draft.pkgManager?.trim() || null
@@ -2379,11 +2432,17 @@ export default function Scripts() {
 
   const toggleScriptDefault = (script: ScriptDefinition) => {
     setDefaultingScriptId(script.id);
+    const action = script.operation === "custom_action";
     updateScript.mutate(
       { ...script, isDefault: !(script.isDefault ?? false) },
       {
         onSuccess: () => {
-          addToast(script.isDefault ? t("pages.scripts.scriptDefaultCleared") : t("pages.scripts.scriptSetAsDefault"), "success");
+          addToast(
+            action
+              ? script.isDefault ? t("pages.scripts.customActionAllSystemsCleared") : t("pages.scripts.customActionAllSystemsSet")
+              : script.isDefault ? t("pages.scripts.scriptDefaultCleared") : t("pages.scripts.scriptSetAsDefault"),
+            "success",
+          );
         },
         onError: (err: Error) => addToast(err.message, "danger"),
         onSettled: () => setDefaultingScriptId(null),
@@ -2673,7 +2732,11 @@ export default function Scripts() {
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold truncate">{script.name}</h2>
                       <Badge variant={script.readonly ? "muted" : "info"} small>{script.readonly ? t("pages.scripts.builtIn2") : t("pages.scripts.custom2")}</Badge>
-                      {script.isDefault ? <Badge variant="success" small>{t("pages.scripts.default")}</Badge> : null}
+                      {script.isDefault ? (
+                        <Badge variant="success" small>
+                          {script.operation === "custom_action" ? t("pages.scripts.allSystems") : t("pages.scripts.default")}
+                        </Badge>
+                      ) : null}
                       {script.pkgManager ? <Badge variant="muted" small>{script.pkgManager}</Badge> : null}
                       {scriptUsesSudo(script) ? <Badge variant="warning" small>sudo</Badge> : null}
                       {script.outputRules?.length
@@ -2699,8 +2762,14 @@ export default function Scripts() {
                             ? "text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-900/20"
                             : "text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-700"
                         }`}
-                        title={script.isDefault ? t("pages.scripts.clearDefaultScript") : t("pages.scripts.setAsDefaultScript")}
-                        aria-label={script.isDefault ? t("pages.scripts.clearNameAsDefault", { name: script.name }) : t("pages.scripts.setNameAsDefault", { name: script.name })}
+                        title={script.operation === "custom_action"
+                          ? script.isDefault ? t("pages.scripts.removeFromAllSystems") : t("pages.scripts.offerOnAllSystems")
+                          : script.isDefault ? t("pages.scripts.clearDefaultScript") : t("pages.scripts.setAsDefaultScript")}
+                        aria-label={script.operation === "custom_action"
+                          ? script.isDefault
+                            ? t("pages.scripts.removeNameFromAllSystems", { name: script.name })
+                            : t("pages.scripts.offerNameOnAllSystems", { name: script.name })
+                          : script.isDefault ? t("pages.scripts.clearNameAsDefault", { name: script.name }) : t("pages.scripts.setNameAsDefault", { name: script.name })}
                         aria-pressed={script.isDefault ?? false}
                       >
                         {defaultingScriptId === script.id ? (

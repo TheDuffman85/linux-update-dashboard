@@ -12,11 +12,13 @@ import {
 import { getParser, type ParsedUpdate } from "../ssh/parsers";
 import type { CheckCommandResult } from "../ssh/parsers/types";
 import { sudo, validatePackageName } from "../ssh/parsers/types";
+import { MAX_SERVICES_PER_RESTART, isValidServiceName } from "../../shared/service-restart";
 import { getDnfLikeEulaPromptMessage, hasDnfLikeEulaPrompt } from "../ssh/parsers/dnf";
 import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import { reconcileKnownPins } from "./known-pin-service";
 import * as installedPackageService from "./installed-package-service";
+import { invalidatePackageInfoCache } from "./package-info-service";
 import * as packageIssueService from "./package-manager-issue-service";
 import * as systemService from "./system-service";
 import * as outputStream from "./output-stream";
@@ -35,7 +37,7 @@ import {
 import { getActivityHistoryLimit } from "./settings-service";
 import { isPinnedUpdate } from "../../shared/pinned-updates";
 import {
-  clearActiveOperation,
+  clearActiveOperation as clearStoredActiveOperation,
   cancelActiveOperation as requestActiveOperationCancellation,
   getActiveOperation as getStoredActiveOperation,
   getAllActiveOperations as getStoredActiveOperations,
@@ -52,6 +54,8 @@ import { processRebootRequiredResult, syncSystemNotificationHash } from "./notif
 import {
   buildMaintenanceCommand,
   getCustomCheckErrorMessage,
+  getSystemCustomAction,
+  resolveCustomActionSteps,
   isCustomPackageManager,
   listPackageManagerDefinitions,
   parseUpdatesWithScript,
@@ -155,6 +159,16 @@ function withDefaultUpgradeModeOverride(
       defaultUpgradeMode: override === "aggressive" ? "distro-sync" : "upgrade",
     },
   };
+}
+
+/**
+ * Ends a system's active operation. Cached package details are dropped first, so a
+ * browser that sees the operation end also gets a new details version and reads the
+ * host again instead of showing versions the operation may have replaced.
+ */
+function clearActiveOperation(systemId: number): void {
+  invalidatePackageInfoCache(systemId);
+  clearStoredActiveOperation(systemId);
 }
 
 export function getActiveOperation(systemId: number): ActiveOperation | null {
@@ -291,6 +305,9 @@ async function withLock<T>(
   try {
     return await fn();
   } finally {
+    // Checks, upgrades, repairs, and other operations can all change packages, and
+    // not every manager has an inventory script whose refresh would clear the details.
+    invalidatePackageInfoCache(systemId);
     systemLocks.delete(systemId);
     resolve!();
   }
@@ -1051,7 +1068,8 @@ function insertStartedEntry(
   action: string,
   pkgManager: string,
   command: string,
-  startedAt = getCurrentTimestamp()
+  startedAt = getCurrentTimestamp(),
+  packages?: string,
 ): number {
   const db = getDb();
   const result = db
@@ -1060,6 +1078,7 @@ function insertStartedEntry(
       systemId,
       action,
       pkgManager,
+      packages: packages ?? null,
       status: "started",
       command: sanitizeCommand(command),
       startedAt,
@@ -1167,7 +1186,8 @@ async function checkUpdatesUnlocked(
     const rebootRequired = await systemService.updateSystemInfo(
       systemId,
       sshManager,
-      conn
+      conn,
+      system,
     );
     if (rebootRequired) {
       await processRebootRequiredResult(rebootRequired).catch((error) =>
@@ -1475,6 +1495,8 @@ async function checkUpdatesUnlocked(
           pmName,
           installedPackages,
         );
+        // Versions may have changed, so the next details lookup should read the host again.
+        invalidatePackageInfoCache(systemId);
         const lastActivityStepIndex = activityStepIndexes.at(-1);
         if (lastActivityStepIndex !== undefined) {
           allSteps[lastActivityStepIndex].output =
@@ -1893,24 +1915,38 @@ function waitForRetry(ms: number, signal: AbortSignal | null): Promise<void> {
   });
 }
 
-/**
- * Runs a hook on its own connection, so the caller must not be holding one. Each
- * step is its own remote command because the sudo password is delivered once per
- * command, and a script that stops a service often needs several privileged steps.
- */
-async function runUpgradeHookSteps(
+interface SystemScriptRunOptions {
+  connectAttempts?: number;
+  resume?: { stepIndex: number; persistentInfo: PersistentCommandInfo | null; warnings?: string[] };
+  onProgress?: (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[]) => void;
+}
+
+function runUpgradeHookSteps(
   systemId: number,
   kind: UpgradeHookKind,
   steps: RuntimeScriptStep[],
   env: Record<string, string>,
-  options: {
-    connectAttempts?: number;
-    resume?: { stepIndex: number; persistentInfo: PersistentCommandInfo | null; warnings?: string[] };
-    onProgress?: (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[]) => void;
-  } = {},
+  options: SystemScriptRunOptions = {},
+): Promise<UpgradeHookRunResult> {
+  return runSystemScriptSteps(systemId, { label: UPGRADE_HOOK_LABELS[kind], action: kind }, steps, env, options);
+}
+
+/**
+ * Runs a system script on its own connection, so the caller must not be holding one.
+ * Each step is its own remote command because the sudo password is delivered once per
+ * command, and a script that stops a service often needs several privileged steps.
+ * `packages` is stored with the activity entry, for example to name a custom action.
+ */
+async function runSystemScriptSteps(
+  systemId: number,
+  run: { label: string; action: string; packages?: string[] },
+  steps: RuntimeScriptStep[],
+  env: Record<string, string>,
+  options: SystemScriptRunOptions = {},
 ): Promise<UpgradeHookRunResult> {
   const { connectAttempts = 1, resume, onProgress } = options;
-  const label = UPGRADE_HOOK_LABELS[kind];
+  const { label } = run;
+  const historyPackages = run.packages?.length ? JSON.stringify(run.packages) : undefined;
   const startIndex = resume?.stepIndex ?? 0;
   // Steps that finished before a dashboard restart keep their warnings.
   const warnings: string[] = [...(resume?.warnings ?? [])];
@@ -1927,10 +1963,11 @@ async function runUpgradeHookSteps(
   }));
   const histId = insertStartedEntry(
     systemId,
-    kind,
+    run.action,
     "system",
     commands.slice(startIndex).map((step) => step.command).join("\n\n"),
     getCurrentTimestamp(),
+    historyPackages,
   );
 
   const activitySteps: ActivityStep[] = [];
@@ -1962,6 +1999,7 @@ async function runUpgradeHookSteps(
     const error = status === "success" ? null : message;
     recordCurrentStep(status, error);
     finishEntry(histId, status, {
+      packages: historyPackages,
       steps: activitySteps,
       output: clipOutput(activitySteps.map((step) => step.output ?? "").join(""), STEP_OUTPUT_LIMIT),
       error: error ?? undefined,
@@ -2300,6 +2338,65 @@ export async function runPendingPostUpgradeScript(systemId: number): Promise<Ope
         output: result.message,
         cancelled: result.status === "cancelled",
         hookFailed: !success,
+        ...(warning ? { warning: true } : {}),
+      };
+    } finally {
+      clearActiveOperation(systemId);
+      await requestNotificationRuntimeSystemSync(systemId);
+    }
+  });
+}
+
+export type CustomActionTrigger = "manual" | "schedule";
+
+/** Runs a custom action that the system offers, with its output streamed to the system page. */
+export async function runCustomAction(
+  systemId: number,
+  scriptId: string,
+  trigger: CustomActionTrigger = "manual",
+): Promise<OperationResult> {
+  return withLock(systemId, async () => {
+    const system = systemService.getSystem(systemId);
+    if (!system) return { success: false, output: "System not found" };
+    // Checked under the lock, since the action may have been removed while waiting.
+    const script = getSystemCustomAction(systemId, scriptId);
+    if (!script) return { success: false, output: "This custom action is not available on this system" };
+    setActiveOperation(systemId, {
+      type: "custom_action",
+      startedAt: getCurrentTimestamp(),
+      scriptId: script.id,
+      packageNames: [script.name],
+    });
+    await requestNotificationRuntimeSystemSync(systemId);
+    outputStream.resetStream(systemId);
+    try {
+      let steps: RuntimeScriptStep[];
+      try {
+        steps = resolveCustomActionSteps(script);
+      } catch (error) {
+        const output = `${script.name} failed: ${error instanceof Error ? error.message : String(error)}`;
+        outputStream.publish(systemId, { type: "error", message: output });
+        outputStream.publish(systemId, { type: "done", success: false, completedAt: getCurrentTimestamp() });
+        return { success: false, output };
+      }
+      const result = await runSystemScriptSteps(
+        systemId,
+        { label: script.name, action: "custom_action", packages: [script.name] },
+        steps,
+        { LUDASH_TRIGGER: trigger },
+      );
+      const success = result.status === "success" || result.status === "warning";
+      const warning = result.status === "warning";
+      outputStream.publish(systemId, {
+        type: "done",
+        success,
+        ...(warning ? { warning: true } : {}),
+        completedAt: getCurrentTimestamp(),
+      });
+      return {
+        success,
+        output: result.message,
+        cancelled: result.status === "cancelled",
         ...(warning ? { warning: true } : {}),
       };
     } finally {
@@ -3665,6 +3762,299 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
       await requestNotificationRuntimeSystemSync(systemId);
     }
   });
+}
+
+const RESTART_SERVICE_TIMEOUT_SECONDS = 180;
+
+export class RestartServicesRequestError extends Error {}
+
+export interface RestartServicesResult {
+  success: boolean;
+  status: "success" | "warning" | "failed" | "cancelled";
+  message: string;
+  restarted: string[];
+  failed: string[];
+}
+
+function isCommandTimeout(stderr: string): boolean {
+  return /^Command timed out after \d+s$/.test(stderr.trim());
+}
+
+const RESTART_FAILURE_REASON_MAX_LENGTH = 200;
+
+/** First meaningful line of a failed restart, so the summary says why it failed. */
+function restartFailureReason(output: string, exitCode: number): string {
+  const line = sanitizeOutput(output)
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .find((entry) => entry.length > 0 && !/^Sorry, try again\.?$/.test(entry));
+  if (!line) return `exited with code ${exitCode}`;
+  return line.length > RESTART_FAILURE_REASON_MAX_LENGTH
+    ? `${line.slice(0, RESTART_FAILURE_REASON_MAX_LENGTH)}…`
+    : line;
+}
+
+/** sudo refused the command: no matching NOPASSWD rule and no usable password. */
+function isSudoRefusal(reason: string): boolean {
+  return /^sudo: /.test(reason) || /\bis not allowed to execute\b/.test(reason);
+}
+
+function describeRestartFailures(failed: string[], reasons: Map<string, string>): string {
+  const lines = [`Could not restart: ${failed.join(", ")}`];
+  for (const unit of failed) {
+    const reason = reasons.get(unit);
+    if (reason) lines.push(`${unit}: ${reason}`);
+  }
+  const reasonList = failed.map((unit) => reasons.get(unit)).filter((reason): reason is string => !!reason);
+  if (reasonList.length > 0 && reasonList.every(isSudoRefusal)) {
+    lines.push(
+      "sudo refused the restart. The generated sudoers file lists the restart rules commented out: "
+        + "uncomment the exact rule for each service, or the wildcard rule, to allow restarts.",
+    );
+  }
+  return lines.join("\n");
+}
+
+/** Checks a restart request against the latest scan; only flagged services can be restarted. */
+function validateRestartRequest(
+  systemId: number,
+  units: unknown,
+): { requested: string[]; system: NonNullable<ReturnType<typeof systemService.getSystem>> } {
+  if (!Array.isArray(units) || units.length === 0) {
+    throw new RestartServicesRequestError("Select at least one service to restart");
+  }
+  const requested = [...new Set(units)];
+  if (requested.length > MAX_SERVICES_PER_RESTART) {
+    throw new RestartServicesRequestError(`At most ${MAX_SERVICES_PER_RESTART} services can be restarted at once`);
+  }
+  const system = systemService.getSystem(systemId);
+  if (!system) throw new RestartServicesRequestError("System not found");
+  if (system.serviceRestartEnabled !== 1) {
+    throw new RestartServicesRequestError("Service restart detection is turned off for this system");
+  }
+  const info = systemService.parseServiceRestartInfo(system.serviceRestartInfo);
+  if (info?.stale) {
+    throw new RestartServicesRequestError(
+      "The service list is out of date after an earlier restart. Refresh the system first.",
+    );
+  }
+  const flagged = new Set(info?.services.map((service) => service.unit) ?? []);
+  const invalid = requested.filter((unit) => !isValidServiceName(unit) || !flagged.has(unit));
+  if (invalid.length > 0) {
+    throw new RestartServicesRequestError(
+      `Not flagged for restart: ${invalid.map((unit) => String(unit).slice(0, 64)).join(", ")}. Refresh the system and try again.`,
+    );
+  }
+  return { requested: requested as string[], system };
+}
+
+/**
+ * Restarts services that still run replaced files. The restart script runs
+ * once per service; a failed service does not stop the others. System info is
+ * collected again afterwards so the list reflects what is still outdated.
+ */
+export async function restartServices(systemId: number, units: unknown): Promise<RestartServicesResult> {
+  validateRestartRequest(systemId, units);
+  return withLock(systemId, async () => {
+    setActiveOperation(systemId, { type: "restart_services", startedAt: getCurrentTimestamp() });
+    try {
+      await requestNotificationRuntimeSystemSync(systemId);
+      // Validate after the last await and connect with the very record that was
+      // validated: an edit made while waiting cannot redirect the restart.
+      const { requested, system } = validateRestartRequest(systemId, units);
+      return await runServiceRestarts(systemId, requested, system);
+    } finally {
+      clearActiveOperation(systemId);
+      await requestNotificationRuntimeSystemSync(systemId);
+    }
+  });
+}
+
+/** Must reach `sshManager.connect` without awaiting anything, so `system` is still current. */
+async function runServiceRestarts(
+  systemId: number,
+  requested: string[],
+  system: NonNullable<ReturnType<typeof systemService.getSystem>>,
+): Promise<RestartServicesResult> {
+  outputStream.resetStream(systemId);
+  const publish = (message: outputStream.WsMessage) => outputStream.publish(systemId, message);
+  const restarted: string[] = [];
+  const failed: string[] = [];
+  const activitySteps: ActivityStep[] = [];
+  const historyStartedAt = getCurrentTimestamp();
+  let histId: number | null = null;
+
+  const finish = (
+    status: RestartServicesResult["status"],
+    message: string,
+  ): RestartServicesResult => {
+    // Services that were never attempted, for example after a connection failure, did not restart.
+    failed.push(...requested.filter((unit) => !restarted.includes(unit) && !failed.includes(unit)));
+    if (histId !== null) {
+      finishEntry(histId, status, {
+        steps: activitySteps,
+        packageCount: requested.length,
+        packages: JSON.stringify(requested),
+        ...(status === "success" ? { output: message } : { error: message }),
+      });
+    }
+    if (status === "failed") publish({ type: "error", message });
+    else if (status !== "success") publish({ type: "warning", message });
+    publish({ type: "done", success: status === "success", completedAt: getCurrentTimestamp() });
+    return { success: status === "success", status, message, restarted, failed };
+  };
+
+  const sshManager = getSSHManager();
+  let conn: Awaited<ReturnType<typeof sshManager.connect>> | null = null;
+  const targetKey = systemService.connectionTargetKey(system);
+  const targetUnchanged = () => {
+    const current = systemService.getSystem(systemId);
+    return !!current && systemService.connectionTargetKey(current) === targetKey;
+  };
+  try {
+    const stepsByUnit = requested.map((unit) => ({
+      unit,
+      steps: resolveRuntimeSteps({ systemId, operation: "restart_services", service: unit }),
+    }));
+    if (stepsByUnit.some((entry) => entry.steps.length === 0)) {
+      return finish("failed", "No restart-services script configured");
+    }
+    histId = insertStartedEntry(
+      systemId,
+      "restart_services",
+      "system",
+      stepsByUnit[0].steps.map((step) => step.command).join(" && "),
+      historyStartedAt,
+    );
+
+    const sudoPassword = systemService.getSudoPassword(system as Record<string, unknown>);
+    const signal = getCancellationSignal(systemId);
+    throwIfActiveOperationCancelled(systemId);
+    publishSshConnectionStep(publish, historyStartedAt);
+    try {
+      conn = await sshManager.connect(system as Record<string, unknown>, { systemId });
+    } catch (error) {
+      const message = `Restart failed: ${sanitizeOutput(String(error))}`;
+      activitySteps.push(createActivityStep({
+        label: SSH_CONNECT_STEP_LABEL,
+        pkgManager: "system",
+        command: "",
+        output: null,
+        error: message,
+        status: "failed",
+        startedAt: historyStartedAt,
+        completedAt: getCurrentTimestamp(),
+      }));
+      return finish("failed", message);
+    }
+    activitySteps.push(createActivityStep({
+      label: SSH_CONNECT_STEP_LABEL,
+      pkgManager: "system",
+      command: "",
+      output: null,
+      error: null,
+      status: "success",
+      startedAt: historyStartedAt,
+      completedAt: getCurrentTimestamp(),
+    }));
+
+    // From here on the stored scan no longer reflects the host. A successful
+    // rescan at the end replaces it; otherwise it stays marked out of date.
+    systemService.markServiceRestartScanStale(systemId, [], system);
+    let connectionLost = false;
+    let targetChanged = false;
+    const failureReasons = new Map<string, string>();
+    for (const { unit, steps } of stepsByUnit) {
+      // Stop if the entry was pointed at another machine during the batch.
+      if (!connectionLost && !targetChanged && !targetUnchanged()) targetChanged = true;
+      if (connectionLost || targetChanged) {
+        failed.push(unit);
+        continue;
+      }
+      let unitFailed = false;
+      for (const step of steps) {
+        throwIfActiveOperationCancelled(systemId);
+        const label = `${step.label || "Restart service"}: ${unit}`;
+        const stepStartedAt = getCurrentTimestamp();
+        publish({ type: "started", command: step.command, pkgManager: "system", startedAt: stepStartedAt });
+        publish({ type: "phase", phase: label });
+        let streamedOutput = "";
+        const result = await sshManager.runCommand(conn, step.command, RESTART_SERVICE_TIMEOUT_SECONDS, sudoPassword, (chunk, stream) => {
+          streamedOutput += chunk;
+          publish({ type: "output", data: chunk, stream });
+        }, signal);
+        const output = streamedOutput || result.stdout || result.stderr;
+        if (isCancelledResult(result.exitCode)) {
+          activitySteps.push(createActivityStep({
+            label,
+            pkgManager: "system",
+            command: step.command,
+            output,
+            error: "Operation cancelled",
+            status: "cancelled",
+            startedAt: stepStartedAt,
+            completedAt: getCurrentTimestamp(),
+          }));
+          throw new OperationCancelledError();
+        }
+        const ok = result.exitCode === 0;
+        activitySteps.push(createActivityStep({
+          label,
+          pkgManager: "system",
+          command: step.command,
+          output,
+          error: ok ? null : (result.stderr || result.stdout || `exited with code ${result.exitCode}`),
+          status: ok ? "success" : "failed",
+          startedAt: stepStartedAt,
+          completedAt: getCurrentTimestamp(),
+        }));
+        if (!ok) {
+          unitFailed = true;
+          failureReasons.set(unit, restartFailureReason(
+            [result.stderr, streamedOutput, result.stdout].filter(Boolean).join("\n"),
+            result.exitCode,
+          ));
+          // -1 is also returned for a timeout, which only fails this service;
+          // any other -1 means the SSH connection itself failed.
+          connectionLost = result.exitCode === -1 && !isCommandTimeout(result.stderr);
+          break;
+        }
+      }
+      (unitFailed ? failed : restarted).push(unit);
+      if (!unitFailed) systemService.markServiceRestartScanStale(systemId, [unit], system);
+    }
+
+    if (!connectionLost && !targetChanged) {
+      try {
+        await systemService.updateSystemInfo(systemId, sshManager, conn, system);
+      } catch (error) {
+        logger.warn("Could not refresh system info after restarting services", {
+          systemId,
+          error: String(error),
+        });
+      }
+    }
+
+    if (failed.length === 0) {
+      return finish("success", `Restarted ${restarted.length} service${restarted.length === 1 ? "" : "s"}`);
+    }
+    const message = connectionLost
+      ? `Lost the SSH connection while restarting services. Not restarted: ${failed.join(", ")}`
+      : targetChanged
+        ? `The system's connection settings changed during the restart. Not restarted: ${failed.join(", ")}`
+        : describeRestartFailures(failed, failureReasons);
+    return finish(restarted.length > 0 ? "warning" : "failed", message);
+  } catch (error) {
+    if (isOperationCancelledError(error)) {
+      return finish("cancelled", error.message);
+    }
+    const message = `Restart failed: ${sanitizeOutput(String(error))}`;
+    return finish("failed", message);
+  } finally {
+    if (conn) {
+      try { sshManager.disconnect(conn); } catch {}
+    }
+  }
 }
 
 export async function checkAllSystems(): Promise<void> {

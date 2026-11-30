@@ -66,6 +66,25 @@ describe("dashboard routes", () => {
     expect(systemsBody.systems[0].name).toBe("Visible");
   });
 
+  test("counts systems with services that need a restart", async () => {
+    const db = getDb();
+    const base = { port: 22, authType: "password", username: "root", isReachable: 1 } as const;
+    db.insert(systems).values([
+      { ...base, name: "Two services", hostname: "a.local", serviceRestartCount: 2 },
+      { ...base, name: "One service", hostname: "b.local", serviceRestartCount: 1 },
+      { ...base, name: "None", hostname: "c.local", serviceRestartCount: 0 },
+      { ...base, name: "Hidden", hostname: "d.local", serviceRestartCount: 3, hidden: 1 },
+    ]).run();
+
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const statsRes = await app.request("/api/dashboard/stats");
+    expect(statsRes.status).toBe(200);
+    const statsBody = await statsRes.json();
+    expect(statsBody.stats.servicesNeedRestart).toBe(2);
+  });
+
   test("includes securityCount and keptBackCount in dashboard systems list", async () => {
     const db = getDb();
     const inserted = db.insert(systems).values({

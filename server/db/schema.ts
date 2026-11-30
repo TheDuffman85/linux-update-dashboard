@@ -191,6 +191,21 @@ export const systems = sqliteTable("systems", {
   updatePriority: integer("update_priority").notNull().default(1),
   hidden: integer("hidden").notNull().default(0),
   needsReboot: integer("needs_reboot").notNull().default(0),
+  /** Latest service-restart scan as JSON (ServiceRestartInfo), or null when not collected. */
+  serviceRestartInfo: text("service_restart_info"),
+  /** Flagged services that are not on the skip list; kept for lists and stats. */
+  serviceRestartCount: integer("service_restart_count").notNull().default(0),
+  /** JSON array of skip patterns; null uses the default skip list. */
+  serviceRestartSkipPatterns: text("service_restart_skip_patterns"),
+  /** 1 when each refresh scans for services that need a restart; opt-in per system. */
+  serviceRestartEnabled: integer("service_restart_enabled").notNull().default(0),
+  /** 1 when the notice that offers the scan was dismissed for this system. */
+  serviceRestartBannerDismissed: integer("service_restart_banner_dismissed").notNull().default(0),
+  /**
+   * The scan problem (partial, denied, or unsupported) whose warning was dismissed.
+   * Cleared once a scan reports anything else, so a new or returning problem warns again.
+   */
+  serviceRestartWarningDismissed: text("service_restart_warning_dismissed"),
   postUpgradePendingAt: text("post_upgrade_pending_at"),
   systemInfoUpdatedAt: text("system_info_updated_at"),
   isReachable: integer("is_reachable").notNull().default(0),
@@ -251,6 +266,8 @@ export const installedPackageCache = sqliteTable(
     currentVersion: text("current_version").notNull(),
     architecture: text("architecture"),
     repository: text("repository"),
+    /** One-line package description from the inventory listing, when the manager provides one. */
+    summary: text("summary"),
     cachedAt: text("cached_at")
       .notNull()
       .default(sql`(datetime('now'))`),

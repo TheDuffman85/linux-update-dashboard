@@ -1,13 +1,13 @@
 {
   "source": "https://endoflife.date/api",
-  "generatedAt": "2026-10-26T16:11:54.133Z",
+  "generatedAt": "2026-11-29T23:15:12.260Z",
   "catalog": {
     "ubuntu": {
       "label": "Ubuntu",
       "entries": [
         {
           "cycle": "26.10",
-          "eol": "2027-07-01"
+          "eol": "2027-07-15"
         },
         {
           "cycle": "26.04",
@@ -295,12 +295,16 @@
       "label": "Fedora",
       "entries": [
         {
+          "cycle": "45",
+          "eol": "2027-12-08"
+        },
+        {
           "cycle": "44",
           "eol": "2027-06-02"
         },
         {
           "cycle": "43",
-          "eol": "2026-12-09"
+          "eol": "2026-12-01"
         },
         {
           "cycle": "42",

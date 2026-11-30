@@ -26,6 +26,8 @@
 #   Debian  (APT interrupted dpkg fixture) → localhost:2015
 #   Ubuntu  (APT+root login/full sudo) → localhost:2016
 #   Ubuntu  (all custom package manager examples) → localhost:2017
+#   Debian  (deb-get stand-in)  → localhost:2018
+#   Ubuntu  (service restart detection, systemd) → localhost:2019
 #
 # SSH examples:
 #   ssh testuser@localhost -p 2001   # Ubuntu  (APT)
@@ -46,9 +48,12 @@
 #   ssh root@localhost -p 2016       # Ubuntu  (APT + root login)
 #   ssh testuser@localhost -p 2016   # Ubuntu  (APT + full sudo)
 #   ssh testuser@localhost -p 2017   # Ubuntu  (all custom package manager examples)
+#   ssh testuser@localhost -p 2019   # Ubuntu  (service restart detection; also root, denied, partial, unsupported)
 #
 # Note: Flatpak needs --privileged for bubblewrap (used during install/update).
 # Snap needs systemd as PID 1 + --privileged for snapd to function.
+# The service-restart fixture also runs systemd as PID 1; see README.md for its
+# extra logins (root, denied, partial, unsupported) and ludash-simulate-upgrade.
 
 services:
   ubuntu:
@@ -237,4 +242,22 @@ services:
     hostname: deb-get-test
     ports:
       - "2018:22"
+    restart: unless-stopped
+
+  service-restart:
+    build:
+      context: .
+      dockerfile: Dockerfile.service-restart
+    container_name: ludash-test-service-restart
+    hostname: service-restart-test
+    # systemd as PID 1 needs a writable cgroup tree. A private cgroup namespace
+    # keeps unit cgroups as /system.slice/<unit>.service, as on a real host.
+    privileged: true
+    cgroup: private
+    tmpfs:
+      - /tmp
+      - /run
+      - /run/lock
+    ports:
+      - "2019:22"
     restart: unless-stopped

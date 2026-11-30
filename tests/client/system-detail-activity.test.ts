@@ -17,7 +17,11 @@ import {
   matchesHistoryEntryToSession,
   PackageManagerIssueBanner,
   RootUserInfoBanner,
+  ServiceRestartWarningBanner,
+  ServiceRestartDetectionBanner,
   shouldShowRootUserInfoBanner,
+  shouldShowServiceRestartBanner,
+  getServiceRestartWarning,
   toggleSelectedPackageName,
   resolveCurrentActivitySession,
   shouldShowAutoremoveAction,
@@ -123,6 +127,85 @@ describe("OS lifecycle presentation", () => {
   });
 });
 
+describe("ServiceRestartWarningBanner", () => {
+  const render = (problem: "denied" | "partial" | "unsupported") => renderToStaticMarkup(createElement(ServiceRestartWarningBanner, {
+    problem,
+    systemName: "pve",
+    onOpenSudoers: () => {},
+    onDisable: () => {},
+    onDismiss: () => {},
+  }));
+
+  test("offers sudoers setup only for a refused scan", () => {
+    const denied = render("denied");
+    expect(denied).toContain("Service restart check skipped");
+    expect(denied).toContain("sudo refused the scan on pve");
+    expect(denied).toContain("Sudoers Setup");
+    expect(denied).toContain("Turn off detection");
+    expect(denied).toContain("Dismiss");
+    expect(denied).toContain("bg-amber-50");
+
+    const partial = render("partial");
+    expect(partial).toContain("Service restart check incomplete");
+    expect(partial).toContain("pve has no sudo");
+    expect(partial).not.toContain("Sudoers Setup");
+    expect(partial).toContain("Turn off detection");
+
+    const unsupported = render("unsupported");
+    expect(unsupported).toContain("Service restart check not available");
+    expect(unsupported).not.toContain("Sudoers Setup");
+    expect(unsupported).toContain("Dismiss");
+  });
+
+  test("warns about each problem until that problem is dismissed", () => {
+    const info = {
+      status: "denied" as const,
+      init: "systemd" as const,
+      services: [],
+      managerNeedsReexec: false,
+      sessionProcessCount: 0,
+      otherProcesses: [],
+    };
+    const system = { serviceRestartEnabled: 1, serviceRestartWarningDismissed: null, serviceRestartInfo: info };
+    expect(getServiceRestartWarning(system)).toBe("denied");
+    expect(getServiceRestartWarning({ ...system, serviceRestartWarningDismissed: "denied" })).toBeNull();
+    expect(getServiceRestartWarning({
+      ...system,
+      serviceRestartWarningDismissed: "denied",
+      serviceRestartInfo: { ...info, status: "partial" },
+    })).toBe("partial");
+    expect(getServiceRestartWarning({ ...system, serviceRestartInfo: { ...info, status: "unsupported" } })).toBe("unsupported");
+    expect(getServiceRestartWarning({ ...system, serviceRestartInfo: { ...info, status: "ok" } })).toBeNull();
+    expect(getServiceRestartWarning({ ...system, serviceRestartEnabled: 0 })).toBeNull();
+    expect(getServiceRestartWarning({ ...system, serviceRestartInfo: null })).toBeNull();
+  });
+});
+
+describe("ServiceRestartDetectionBanner", () => {
+  test("offers to enable detection, dismiss it once, or dismiss it for all systems", () => {
+    const html = renderToStaticMarkup(createElement(ServiceRestartDetectionBanner, {
+      onEnable: () => {},
+      onDismiss: () => {},
+      onDismissAll: () => {},
+    }));
+
+    expect(html).toContain("Find services that need a restart");
+    expect(html).toContain("Sudoers setup");
+    expect(html).toContain("Enable");
+    expect(html).toContain("Dismiss for all systems");
+  });
+
+  test("shows only on undecided systems while the notice is on", () => {
+    const undecided = { serviceRestartEnabled: 0, serviceRestartBannerDismissed: 0 };
+    expect(shouldShowServiceRestartBanner(undecided, {})).toBe(true);
+    expect(shouldShowServiceRestartBanner(undecided, { show_service_restart_banner: "true" })).toBe(true);
+    expect(shouldShowServiceRestartBanner(undecided, { show_service_restart_banner: "false" })).toBe(false);
+    expect(shouldShowServiceRestartBanner(undecided, undefined)).toBe(false);
+    expect(shouldShowServiceRestartBanner({ ...undecided, serviceRestartEnabled: 1 }, {})).toBe(false);
+    expect(shouldShowServiceRestartBanner({ ...undecided, serviceRestartBannerDismissed: 1 }, {})).toBe(false);
+  });
+});
+
 describe("RootUserInfoBanner", () => {
   test("renders as an informational notice with sudoers and dismiss actions", () => {
     const html = renderToStaticMarkup(createElement(RootUserInfoBanner, {
@@ -223,6 +306,25 @@ describe("HostKeyVerificationBanner", () => {
 });
 
 describe("OperationNoticeBanner", () => {
+  test("links to the sudoers setup when sudo refused a service restart", () => {
+    const refused = {
+      kind: "operation_failed" as const,
+      action: "restart_services",
+      title: "Service restart failed",
+      message: "The selected services could not be restarted.",
+      error: "Could not restart: cron.service\ncron.service: sudo: a password is required\nsudo refused the restart.",
+    };
+    const html = renderToStaticMarkup(createElement(OperationNoticeBanner, { state: refused, onOpenSudoers: () => {} }));
+    expect(html).toContain("Allow it in the sudoers file");
+    expect(html).toContain("Sudoers Setup");
+
+    // Read-only users get no handler, and other failures need no sudoers change.
+    expect(renderToStaticMarkup(createElement(OperationNoticeBanner, { state: refused }))).not.toContain("Sudoers Setup");
+    const jobFailed = { ...refused, error: "Could not restart: nginx.service\nnginx.service: Job for nginx.service failed." };
+    expect(renderToStaticMarkup(createElement(OperationNoticeBanner, { state: jobFailed, onOpenSudoers: () => {} })))
+      .not.toContain("Sudoers Setup");
+  });
+
   test("renders generic update-check failures as a page-level banner", () => {
     const html = renderToStaticMarkup(createElement(OperationNoticeBanner, {
       state: {
@@ -925,6 +1027,7 @@ describe("InstalledPackagesSection", () => {
       currentVersion: "8.0",
       architecture: "amd64",
       repository: null,
+      summary: "command line tool for transferring data",
       cachedAt: "2026-06-01 10:00:00",
     },
     {
@@ -935,6 +1038,18 @@ describe("InstalledPackagesSection", () => {
       currentVersion: "1.2.3",
       architecture: "x86_64",
       repository: "flathub",
+      summary: null,
+      cachedAt: "2026-06-01 10:00:00",
+    },
+    {
+      id: 3,
+      systemId: 1,
+      pkgManager: "pipx",
+      packageName: "black",
+      currentVersion: "24.1",
+      architecture: null,
+      repository: null,
+      summary: "The uncompromising code formatter",
       cachedAt: "2026-06-01 10:00:00",
     },
   ];
@@ -954,6 +1069,30 @@ describe("InstalledPackagesSection", () => {
     expect(html).toContain('type="text"');
     expect(html).toContain("Architecture");
     expect(html).not.toContain("Repository");
+    expect(html).toContain("command line tool for transferring data");
+    // Without a handler, names are plain text.
+    expect(html).not.toContain("Show details for");
+  });
+
+  test("offers details only for managers the server lists as having a lookup", () => {
+    const html = renderToStaticMarkup(createElement(InstalledPackagesSection, {
+      installedPackages: packages,
+      packageInfoManagers: ["apt", "flatpak"],
+      onShowPackageInfo: () => {},
+    }));
+
+    expect(html).toContain('title="Show details for curl"');
+    expect(html).toContain('title="Show details for org.example.App"');
+    expect(html).not.toContain("Show details for black");
+    expect(html).toContain("The uncompromising code formatter");
+
+    // A custom manager gets details once it has a package_info script.
+    const withCustom = renderToStaticMarkup(createElement(InstalledPackagesSection, {
+      installedPackages: packages,
+      packageInfoManagers: ["apt", "flatpak", "pipx"],
+      onShowPackageInfo: () => {},
+    }));
+    expect(withCustom).toContain('title="Show details for black"');
   });
 
   test("filters by package, version, manager, and architecture", () => {
@@ -961,6 +1100,7 @@ describe("InstalledPackagesSection", () => {
     expect(filterInstalledPackages(packages, "1.2.3")).toHaveLength(1);
     expect(filterInstalledPackages(packages, "flatpak")).toHaveLength(1);
     expect(filterInstalledPackages(packages, "amd64")).toHaveLength(1);
+    expect(filterInstalledPackages(packages, "TRANSFERRING")).toHaveLength(1);
     expect(filterInstalledPackages(packages, "flathub")).toEqual([]);
     expect(filterInstalledPackages(packages, "missing")).toEqual([]);
   });

@@ -38,7 +38,9 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("POST", "/api/systems/:id/upgrade/:packageName", "updates:apply"),
   allow("POST", "/api/systems/:id/package-issues/:issueId/solve", "updates:apply"),
   allow("POST", "/api/systems/:id/reboot", "updates:apply"),
+  allow("POST", "/api/systems/:id/restart-services", "updates:apply"),
   allow("POST", "/api/systems/:id/post-upgrade-script/run", "updates:apply"),
+  allow("POST", "/api/systems/:id/custom-actions/:actionId/run", "updates:apply"),
 
   allow("POST", "/api/systems/dashboard-groups", "systems:organize"),
   allow("PUT", "/api/systems/dashboard-groups/reorder", "systems:organize"),
@@ -56,6 +58,8 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("POST", "/api/systems/:id/dismiss-needs-reboot", "systems:organize"),
   allow("POST", "/api/systems/:id/dismiss-post-upgrade-pending", "systems:organize"),
   allow("POST", "/api/systems/:id/dismiss-root-user-banner", "systems:organize"),
+  allow("POST", "/api/systems/:id/dismiss-service-restart-banner", "systems:organize"),
+  allow("POST", "/api/systems/:id/dismiss-service-restart-warning", "systems:organize"),
   allow("POST", "/api/systems/:id/dismiss-os-lifecycle-warning", "systems:organize"),
   // Clearing a key only stops connections until it is trusted again. Read/write
   // tokens could always do this, so it stays with them instead of moving to edit.
@@ -63,6 +67,8 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
 
   allow("POST", "/api/systems", "systems:add"),
   allow("POST", "/api/systems/test-connection", "systems:add", "systems:edit"),
+  allow("PUT", "/api/systems/:id/service-restart-skip-patterns", "systems:edit"),
+  allow("PUT", "/api/systems/:id/service-restart", "systems:edit"),
   allow("PUT", "/api/systems/:id", "systems:edit"),
   allow("DELETE", "/api/systems/:id", "systems:remove"),
 

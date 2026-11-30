@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { SignJWT } from "jose";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { WSContext } from "hono/ws";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { users } from "../../server/db/schema";
@@ -16,6 +16,8 @@ import { authMiddleware } from "../../server/middleware/auth";
 import {
   SESSION_ENDED_CLOSE_CODE,
   closeEndedSessionSockets,
+  startSessionSocketRecheck,
+  stopSessionSocketRecheck,
   trackSessionSocket,
   untrackSessionSocket,
 } from "../../server/services/session-sockets";
@@ -121,6 +123,26 @@ describe("live output streams end with their session", () => {
 
     expect(mine.close).toHaveBeenCalledWith(SESSION_ENDED_CLOSE_CODE, "Session ended");
     expect(otherDevice.close).not.toHaveBeenCalled();
+  });
+
+  test("a timer closes streams of sessions ended outside the server", async () => {
+    const ended = openSocket(await sessionToken(adminId));
+    const other = openSocket(await sessionToken(otherId));
+    startSessionSocketRecheck(10);
+    try {
+      // What the command-line password reset does: it only changes the database.
+      getDb()
+        .update(users)
+        .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+        .where(eq(users.id, adminId))
+        .run();
+      await vi.waitFor(() =>
+        expect(ended.close).toHaveBeenCalledWith(SESSION_ENDED_CLOSE_CODE, "Session ended"),
+      );
+      expect(other.close).not.toHaveBeenCalled();
+    } finally {
+      stopSessionSocketRecheck();
+    }
   });
 
   describe("after a rolling session refresh", () => {

@@ -78,6 +78,23 @@
       "sourceScriptId": null
     },
     {
+      "name": "Show pip User package",
+      "description": "Shows the metadata of one pip --user package from its installed files.",
+      "type": "package_manager",
+      "operation": "package_info",
+      "pkgManager": "pip-user",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Show pip user package",
+          "command": "py=\"{{config.pythonCommand}}\"\n[ -n \"$py\" ] || py=python3\n\"$py\" -m pip show {{quotedPackage}}"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
       "name": "Update All pip User Packages",
       "description": "Upgrades all outdated pip --user packages.",
       "type": "package_manager",

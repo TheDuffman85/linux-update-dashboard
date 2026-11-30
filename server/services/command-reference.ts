@@ -7,6 +7,8 @@ import {
   getBuiltinScripts,
   listPackageManagerDefinitions,
   renderCommandTemplate,
+  listSystemCustomActions,
+  resolveCustomActionSteps,
   resolveRuntimeSteps,
   type ScriptOperation,
   type ScriptStep,
@@ -14,20 +16,24 @@ import {
 import * as systemService from "./system-service";
 import { listSudoEnvKeepEntries, type SudoEnvKeepEntry } from "./package-manager-secret-service";
 import { DEB_GET_SHOW_COMMAND } from "../ssh/parsers/deb-get";
+import { SERVICE_RESTART_SCAN_SCRIPT } from "../ssh/system-info";
 
 export type PotentialCommandCategory =
   | "detection"
   | "system_info"
   | "check"
   | "list_installed_packages"
+  | "package_info"
   | "repair_issue"
   | "autoremove"
   | "upgrade_all"
   | "full_upgrade_all"
   | "upgrade_selected"
   | "reboot"
+  | "restart_services"
   | "pre_upgrade"
-  | "post_upgrade";
+  | "post_upgrade"
+  | "custom_action";
 
 export interface PotentialCommandEntry {
   id: string;
@@ -66,11 +72,14 @@ interface CommandReferenceSystem {
   detectedPkgManagers: string | null;
   disabledPkgManagers: string | null;
   pkgManagerConfigs?: string | null;
+  /** 1 when the system scans for services that need a restart. */
+  serviceRestartEnabled?: number | null;
 }
 
 const SINGLE_PACKAGE_PLACEHOLDER = "codex-package-placeholder";
 const MULTI_PACKAGE_PLACEHOLDER_ONE = "codex-package-placeholder-one";
 const MULTI_PACKAGE_PLACEHOLDER_TWO = "codex-package-placeholder-two";
+const SERVICE_PLACEHOLDER = "codex-service-placeholder";
 
 const CHECK_LABEL_PURPOSES: Record<string, string> = {
   "Auditing dpkg state": "Checks for interrupted dpkg package configuration before refreshing APT metadata",
@@ -91,7 +100,8 @@ function normalizeCommandTemplate(command: string): string {
   return command
     .replaceAll(MULTI_PACKAGE_PLACEHOLDER_ONE, "<package1>")
     .replaceAll(MULTI_PACKAGE_PLACEHOLDER_TWO, "<package2>")
-    .replaceAll(SINGLE_PACKAGE_PLACEHOLDER, "<package>");
+    .replaceAll(SINGLE_PACKAGE_PLACEHOLDER, "<package>")
+    .replaceAll(SERVICE_PLACEHOLDER, "<service>");
 }
 
 function getCheckPurpose(label: string, manager: string): string {
@@ -104,6 +114,7 @@ function getBuiltinSteps(
   options: {
     config?: PackageManagerConfigValue;
     packages?: string[];
+    service?: string;
   } = {},
 ): ScriptStep[] {
   const script = getBuiltinScripts().find((candidate) =>
@@ -115,6 +126,7 @@ function getBuiltinSteps(
       pkgManager,
       config: options.config,
       packages: options.packages,
+      service: options.service,
     }),
   })) ?? [];
 }
@@ -131,6 +143,23 @@ function stripShellRedirects(command: string): string {
       .trim();
   }
   return next;
+}
+
+/**
+ * The read-only lookups behind the package details view. Their scripts may not
+ * use sudo, so they are listed for transparency and add no sudoers rule.
+ */
+function pushPackageInfoEntries(exact: PotentialCommandEntry[], manager: string, steps: ScriptStep[]): void {
+  for (const [index, step] of steps.entries()) {
+    exact.push({
+      id: steps.length > 1 ? `package-info:${manager}:${index}` : `package-info:${manager}`,
+      category: "package_info",
+      label: steps.length > 1 && step.label ? step.label : `Show ${managerLabel(manager)} package details`,
+      purpose: `Reads the description and metadata of one ${managerLabel(manager)} package when its details are opened (runs without sudo)`,
+      pkgManager: manager,
+      command: normalizeCommandTemplate(step.command),
+    });
+  }
 }
 
 function extractSudoCommands(command: string): string[] {
@@ -223,7 +252,8 @@ function normalizeForSudoers(entry: PotentialCommandEntry): {
       continue;
     }
 
-    const requiresWildcard = /<package\d?>/.test(command);
+    const requiresServiceWildcard = /<service>/.test(command);
+    const requiresWildcard = requiresServiceWildcard || /<package\d?>/.test(command);
     entries.push({
       ...entry,
       id: warningId,
@@ -232,9 +262,11 @@ function normalizeForSudoers(entry: PotentialCommandEntry): {
       sudoersSafety: requiresWildcard ? "package_placeholder" : "exact",
       requiresWildcard,
       requiresPasswordLauncher: false,
-      warnings: requiresWildcard
-        ? ["Selected-package sudoers rules need package-specific entries or a carefully reviewed argument wildcard."]
-        : undefined,
+      warnings: requiresServiceWildcard
+        ? ["Service restart sudoers rules need service-specific entries or a carefully reviewed argument wildcard."]
+        : requiresWildcard
+          ? ["Selected-package sudoers rules need package-specific entries or a carefully reviewed argument wildcard."]
+          : undefined,
     });
   }
   return {
@@ -292,6 +324,19 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
         command: step.command,
       });
     }
+  }
+
+  // The scan and restarts are opt-in, so their commands are listed only once enabled.
+  const serviceRestartEnabled = system.serviceRestartEnabled === 1;
+  if (serviceRestartEnabled) {
+    exact.push({
+      id: "service-restart-scan",
+      category: "system_info",
+      label: "Find services that need a restart",
+      purpose: "Lists processes that still use replaced binaries or libraries, before system info is collected",
+      pkgManager: null,
+      command: SERVICE_RESTART_SCAN_SCRIPT,
+    });
   }
 
   const systemInfoSteps = systemId > 0
@@ -362,6 +407,13 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
           command: normalizeCommandTemplate(step.command),
         });
       }
+      pushPackageInfoEntries(exact, manager, resolveRuntimeSteps({
+        systemId,
+        operation: "package_info",
+        pkgManager: manager,
+        pkgManagerConfig: config,
+        packages: [SINGLE_PACKAGE_PLACEHOLDER],
+      }));
 
       const upgradeAll = resolveRuntimeSteps({
         systemId,
@@ -488,6 +540,10 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
         command: normalizeCommandTemplate(step.command),
       });
     }
+    pushPackageInfoEntries(exact, manager, getBuiltinSteps("package_info", manager, {
+      config,
+      packages: [SINGLE_PACKAGE_PLACEHOLDER],
+    }));
 
     const upgradeAll = getBuiltinSteps("upgrade_all", manager, { config })[0];
     if (upgradeAll) {
@@ -572,6 +628,22 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
     });
   }
 
+  const restartSteps = !serviceRestartEnabled
+    ? []
+    : systemId > 0
+      ? resolveRuntimeSteps({ systemId, operation: "restart_services", service: SERVICE_PLACEHOLDER })
+      : getBuiltinSteps("restart_services", null, { service: SERVICE_PLACEHOLDER });
+  for (const [index, step] of restartSteps.entries()) {
+    exact.push({
+      id: index === 0 ? "restart-services" : `restart-services:${index}`,
+      category: "restart_services",
+      label: step.label,
+      purpose: "Restarts one service that still runs replaced binaries or libraries",
+      pkgManager: null,
+      command: normalizeCommandTemplate(step.command),
+    });
+  }
+
   if (systemId > 0) {
     for (const [operation, purpose] of [
       ["pre_upgrade", "Runs before an upgrade"],
@@ -583,6 +655,19 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
           category: operation,
           label: step.label,
           purpose,
+          pkgManager: null,
+          command: step.command,
+        });
+      }
+    }
+
+    for (const action of listSystemCustomActions(systemId)) {
+      for (const [index, step] of resolveCustomActionSteps(action).entries()) {
+        exact.push({
+          id: `${action.id}:${index}`,
+          category: "custom_action",
+          label: `${action.name}: ${step.label}`,
+          purpose: "Runs a custom action from the system page or a schedule",
           pkgManager: null,
           command: step.command,
         });

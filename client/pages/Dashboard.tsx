@@ -315,12 +315,15 @@ function StatCard({
   label,
   value,
   color,
+  hint,
   active = false,
   onClick,
 }: {
   label: string;
   value: number;
   color: string;
+  /** Tooltip saying what the card counts and, for filter cards, what clicking it does. */
+  hint?: string;
   active?: boolean;
   onClick?: () => void;
 }) {
@@ -332,7 +335,7 @@ function StatCard({
   );
   if (!onClick) {
     return (
-      <div className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4 text-center">
+      <div className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4 text-center" title={hint}>
         {content}
       </div>
     );
@@ -342,6 +345,7 @@ function StatCard({
       type="button"
       onClick={onClick}
       aria-pressed={active}
+      title={hint}
       className={`bg-white dark:bg-slate-800 rounded-xl border p-4 text-center cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-700/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
         active ? "border-blue-500 ring-1 ring-blue-500" : "border-border"
       }`}
@@ -351,16 +355,18 @@ function StatCard({
   );
 }
 
-function getStatsGridClass(stats: { needsReboot: number; lifecycleWarnings: number }): string {
-  const optionalCards = (stats.needsReboot > 0 ? 1 : 0) + (stats.lifecycleWarnings > 0 ? 1 : 0);
-  return optionalCards === 2
-    ? "lg:grid-cols-8"
-    : optionalCards === 1
-      ? "lg:grid-cols-7"
-      : "lg:grid-cols-6";
+// Full class names so Tailwind picks them up.
+const STATS_GRID_CLASSES = ["lg:grid-cols-6", "lg:grid-cols-7", "lg:grid-cols-8", "lg:grid-cols-9"];
+
+function getStatsGridClass(stats: { needsReboot: number; servicesNeedRestart: number; lifecycleWarnings: number }): string {
+  const optionalCards =
+    (stats.needsReboot > 0 ? 1 : 0) +
+    (stats.servicesNeedRestart > 0 ? 1 : 0) +
+    (stats.lifecycleWarnings > 0 ? 1 : 0);
+  return STATS_GRID_CLASSES[optionalCards];
 }
 
-function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation">; upgrading: boolean; checking: boolean }) {
+function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation">; upgrading: boolean; checking: boolean }) {
   const { t } = useI18n();
   const updateState = deriveSystemUpdateState(system, { upgrading, checking });
   const maintaining = updateState === "maintaining";
@@ -426,6 +432,9 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
             )}
             {lifecycleBadge && (
               <Badge variant={lifecycleBadge.variant} small>{lifecycleBadge.label}</Badge>
+            )}
+            {(system.serviceRestartCount ?? 0) > 0 && (
+              <Badge variant="warning" small>{t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}</Badge>
             )}
             {system.needsReboot === 1 && (
               <span className="text-amber-500" title={t("pages.dashboard.rebootRequired")}>
@@ -493,6 +502,7 @@ export default function Dashboard() {
   const hasStatusFilter = parseDashboardSearch(systemSearch).filters.length > 0;
   const statFilterProps = (filter: DashboardStatusFilter) => ({
     active: isDashboardStatusFilterActive(systemSearch, filter),
+    hint: t(`pages.dashboard.statHint.${filter}`),
     onClick: () => setSystemSearch((current) => toggleDashboardStatusFilter(current, filter)),
   });
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
@@ -807,18 +817,21 @@ export default function Dashboard() {
       {/* Stats */}
       {stats && (
         <div className={`grid grid-cols-2 sm:grid-cols-3 ${getStatsGridClass(stats)} gap-3 mb-6`}>
-          <StatCard label={t("pages.dashboard.totalSystems")} value={stats.total} color="text-slate-700 dark:text-slate-100" onClick={hasStatusFilter ? () => setSystemSearch((current) => toggleDashboardStatusFilter(current, null)) : undefined} />
+          <StatCard label={t("pages.dashboard.totalSystems")} value={stats.total} color="text-slate-700 dark:text-slate-100" hint={t(hasStatusFilter ? "pages.dashboard.statHint.totalClear" : "pages.dashboard.statHint.total")} onClick={hasStatusFilter ? () => setSystemSearch((current) => toggleDashboardStatusFilter(current, null)) : undefined} />
           <StatCard label={t("pages.dashboard.upToDate2")} value={stats.upToDate} color="text-slate-700 dark:text-slate-100" {...statFilterProps("uptodate")} />
           <StatCard label={t("pages.dashboard.needUpdates")} value={stats.needsUpdates} color="text-amber-600 dark:text-amber-500" {...statFilterProps("updates")} />
           {stats.needsReboot > 0 && (
             <StatCard label={t("pages.dashboard.needsReboot")} value={stats.needsReboot} color="text-amber-600 dark:text-amber-500" {...statFilterProps("reboot")} />
+          )}
+          {stats.servicesNeedRestart > 0 && (
+            <StatCard label={t("pages.dashboard.needServiceRestart")} value={stats.servicesNeedRestart} color="text-amber-600 dark:text-amber-500" {...statFilterProps("restart")} />
           )}
           {stats.lifecycleWarnings > 0 && (
             <StatCard label={t("pages.dashboard.osWarnings")} value={stats.lifecycleWarnings} color="text-amber-600 dark:text-amber-500" {...statFilterProps("os-warning")} />
           )}
           <StatCard label={t("pages.dashboard.checkIssues")} value={stats.checkIssues} color="text-amber-600 dark:text-amber-500" {...statFilterProps("issues")} />
           <StatCard label={t("pages.dashboard.unreachable")} value={stats.unreachable} color="text-red-600 dark:text-red-500" {...statFilterProps("unreachable")} />
-          <StatCard label={t("pages.dashboard.totalUpdates")} value={stats.totalUpdates} color="text-slate-700 dark:text-slate-100" />
+          <StatCard label={t("pages.dashboard.totalUpdates")} value={stats.totalUpdates} color="text-slate-700 dark:text-slate-100" hint={t("pages.dashboard.statHint.totalUpdates")} />
         </div>
       )}
 

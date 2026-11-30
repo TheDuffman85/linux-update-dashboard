@@ -32,11 +32,11 @@ Every token can read. Write access depends on these permissions:
 | Permission         | Allows                                                                                                                                 |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `updates:check`    | Check systems, refresh the cache, cancel running operations.                                                                           |
-| `updates:apply`    | Upgrades, autoremove, package-issue repair actions, reboot, running a post-upgrade script that did not finish.                         |
+| `updates:apply`    | Upgrades, autoremove, package-issue repair actions, service restarts, reboot, running a post-upgrade script that did not finish, running custom actions. |
 | `systems:organize` | Dashboard groups, order, priorities, upgrade options, hiding updates, dismissing notices and issues, revoking a trusted host key.      |
 | `systems:remove`   | `DELETE /api/systems/:id`.                                                                                                             |
 | `systems:add`      | `POST /api/systems` and `POST /api/systems/test-connection` for new systems.                                                           |
-| `systems:edit`     | `PUT /api/systems/:id`, `POST /api/systems/test-connection` including existing systems and their host keys, revoking a trusted host key. |
+| `systems:edit`     | `PUT /api/systems/:id`, turning service restart detection on or off, the service-restart skip list, `POST /api/systems/test-connection` including existing systems and their host keys, revoking a trusted host key. |
 
 A missing permission returns `403`. A token never exceeds its owner's role, so a token of a read-only user or SSO role can only read, whatever its permissions.
 
@@ -148,6 +148,11 @@ update is available, and release/repository URLs when available.
 | POST   | `/api/systems/test-connection`                     | Test SSH connectivity, host-key trust, and package-manager detection for a proposed config. API tokens need `systems:add` for a new system or `systems:edit` for an existing one. |
 | POST   | `/api/systems/:id/reboot`                          | Reboot a system.                                                                                                              |
 | POST   | `/api/systems/:id/dismiss-needs-reboot`            | Dismiss a stale reboot-needed indicator.                                                                                      |
+| PUT    | `/api/systems/:id/service-restart`                 | Turn service restart detection on or off with `{ enabled: boolean }` (default off; also `serviceRestartEnabled` when creating or updating the system). Turning it off discards the last scan. API tokens need `systems:edit`. |
+| POST   | `/api/systems/:id/dismiss-service-restart-banner`  | Dismiss the notice that offers service restart detection on this system. The `show_service_restart_banner` setting hides it on every system. |
+| POST   | `/api/systems/:id/dismiss-service-restart-warning` | Dismiss the warning about an incomplete service-restart scan with `{ problem }`: `denied` (sudo refused it), `partial` (no root or sudo), or `unsupported` (the scan could not run). A scan that reports anything else shows warnings again. API tokens need `systems:organize`. |
+| POST   | `/api/systems/:id/restart-services`                | Restart services with `{ services: string[] }` (at most 50). Requires service restart detection on the system. Only services in the system's latest `serviceRestartInfo` scan are accepted; others return `400`. Returns `{ status, message, restarted, failed }`; `status` is `warning` when only some restarted. |
+| PUT    | `/api/systems/:id/service-restart-skip-patterns`   | Set the services that are listed but not preselected or counted, with `{ patterns: string[] }` (`*` and `?` wildcards, at most 100), or `{ patterns: null }` for the defaults. API tokens need `systems:edit`. |
 | POST   | `/api/systems/:id/dismiss-post-upgrade-pending`    | Dismiss the warning about a post-upgrade script that did not finish. API tokens need `systems:organize`.                      |
 | POST   | `/api/systems/:id/dismiss-root-user-banner`        | Dismiss the root-user info banner.                                                                                            |
 | POST   | `/api/systems/:id/dismiss-os-lifecycle-warning`    | Dismiss the current OS lifecycle warning snapshot.                                                                            |
@@ -156,6 +161,7 @@ update is available, and release/repository URLs when available.
 | DELETE | `/api/systems/:id`                                 | Remove a system. API tokens need `systems:remove`.                                                                            |
 | GET    | `/api/systems/:id/sudoers-preview`                 | Generate least-privilege sudoers setup instructions.                                                                          |
 | GET    | `/api/systems/:id/repository-sources`              | Read the repository source files of the active package managers over SSH (credentials masked). Each file includes `sha256`, `editable`, and `editBlockedReason`; returns `502` when the host cannot be read. |
+| GET    | `/api/systems/:id/package-info?pkgManager=&package=` | Read one package's details live over SSH: `{ pkgManager, packageName, details: { summary, description, homepage, license, maintainer, version, architecture, installedSize, downloadSize, repository }, raw, fetchedAt }`. Runs the manager's `package_info` script: the built-in lookup, a per-system override, or a custom manager's script. The script never runs `sudo`, so it needs no sudoers rule; for custom managers `details` is empty and `raw` holds the output. Results are cached for 15 minutes (`refresh=1` reads again). Returns `400` for an invalid package name, `404` when the manager is not active or knows no such package, `422` for managers without a `package_info` script, `429` when too many lookups run for the system, and `502` when the host cannot be read. |
 | PUT    | `/api/systems/:id/repository-sources`              | Replace one repository source file with `{ path, content, baseSha256, dryRun? }`. Requires **Allow repository source editing** on the system (`repositorySourceEditingEnabled` when creating or updating the system, default off); not available to API tokens. `dryRun` returns the diff without writing. Returns `409` when the file changed on the host or an operation is running, `400` with `line` for invalid syntax. |
 | GET    | `/api/systems/:id/updates`                         | Cached updates for a system.                                                                                                  |
 | GET    | `/api/systems/:id/history`                         | Activity/history records for a system.                                                                                        |
@@ -204,6 +210,7 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/systems/:id/autoremove`                    | Remove unused packages or runtimes on a supported system.           |
 | POST   | `/api/systems/:id/upgrade-packages`              | Upgrade one or more selected visible packages on a system. Returns 400 for packages pinned or held on an APK, Pacman, Flatpak, Snap, or deb-get host. |
 | POST   | `/api/systems/:id/post-upgrade-script/run`       | Run a post-upgrade script that did not finish. Returns `409` while an operation is queued or running. |
+| POST   | `/api/systems/:id/custom-actions/:actionId/run`  | Run a custom action the system offers. `:actionId` is the number of the custom script (`custom:<actionId>`); the system detail response lists the offered actions in `system.customActions`. Returns `404` when the system does not offer the action and `409` while an operation is queued or running. |
 | POST   | `/api/systems/:id/upgrade/:packageName`          | Compatibility alias for upgrading one selected package.             |
 | POST   | `/api/cache/refresh`                             | Invalidate cache and re-check all systems.                          |
 
@@ -244,12 +251,15 @@ the dashboard or release link appended to the message.
 | PUT    | `/api/schedules/:id`     | Update a schedule. |
 | DELETE | `/api/schedules/:id`     | Delete a schedule. |
 
-Schedule `type` can be `refresh`, `update`, `autoremove`, `reboot`, or
-`notification_digest`. All schedule types use `config.cron`. System-targeted
+Schedule `type` can be `refresh`, `update`, `autoremove`, `reboot`,
+`custom_action`, or `notification_digest`. All schedule types use `config.cron`. System-targeted
 schedules accept `systemIds: null` for all systems or an array of system IDs.
 `reboot` schedules accept an optional `config.onlyIfRequired` boolean; when
 `true`, scoped systems are refreshed first and only those that still report a
 pending reboot are rebooted.
+`custom_action` schedules require `config.scriptId`, the ID of a custom script
+with the `custom_action` operation, such as `"custom:7"`. They run the action on
+the scoped systems that offer it and skip the others.
 
 ## Scripts
 
@@ -267,7 +277,14 @@ pending reboot are rebooted.
 | POST   | `/api/scripts/validate-parser`               | Test custom parser settings against sample command output.                                      |
 | POST   | `/api/scripts/format`                        | Format a shell command for display/editing.                                                     |
 
-Scripts accept an optional `outputRules` array. Each rule has `outcome` (`success`, `warning`, or `failed`) and at least one of `exitCodes` (numbers from 0 to 255), `match`, or `notMatch` (regular expressions). `message` is optional. `step` limits a rule to one step, by label or zero-based position, and is only accepted for `check_updates`, `list_installed_packages`, `repair_issue`, `pre_upgrade`, and `post_upgrade`. `detect`, `system_info`, and `reboot` scripts do not accept rules. A script holds at most 20 rules, and responses always include `outputRules`. See [Output rules](README.md#output-rules).
+Scripts accept an optional `outputRules` array. Each rule has `outcome` (`success`, `warning`, or `failed`) and at least one of `exitCodes` (numbers from 0 to 255), `match`, or `notMatch` (regular expressions). `message` is optional. `step` limits a rule to one step, by label or zero-based position, and is only accepted for `check_updates`, `list_installed_packages`, `repair_issue`, `pre_upgrade`, `post_upgrade`, and `custom_action`. `detect`, `package_info`, `system_info`, `reboot`, and `restart_services` scripts do not accept rules. A script holds at most 20 rules, and responses always include `outputRules`. See [Output rules](README.md#output-rules).
+
+Scripts with the `custom_action` operation are offered in the system menu. A
+system offers one when its `scriptOverrides` map `system/custom_action/<id>` to
+`custom:<id>`, or when the script has `isDefault: true`, which offers it on every
+system. Mapping the key to `"none"` turns an `isDefault` action off for that
+system. Unlike other operations, any number of custom actions can have
+`isDefault: true`. See [Custom actions](README.md#custom-actions).
 
 ## Credentials
 

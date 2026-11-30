@@ -6,6 +6,7 @@ export type ScheduleType =
   | "update"
   | "autoremove"
   | "reboot"
+  | "custom_action"
   | "notification_digest";
 export type ScheduleRunStatus = "success" | "warning" | "failed";
 
@@ -27,6 +28,12 @@ export interface RebootScheduleConfig {
   onlyIfRequired: boolean;
 }
 
+export interface CustomActionScheduleConfig {
+  cron: string;
+  /** The custom action script, as `custom:<id>`. */
+  scriptId: string;
+}
+
 export interface NotificationScheduleConfig {
   cron: string;
   notificationIds: number[];
@@ -37,6 +44,7 @@ export type ScheduleConfig =
   | UpdateScheduleConfig
   | AutoremoveScheduleConfig
   | RebootScheduleConfig
+  | CustomActionScheduleConfig
   | NotificationScheduleConfig;
 
 export interface Schedule {
@@ -59,7 +67,10 @@ export function isRefreshConfig(config: ScheduleConfig): config is RefreshSchedu
 }
 
 export function isUpdateConfig(config: ScheduleConfig): config is UpdateScheduleConfig {
-  return "cron" in config && !("cacheDurationHours" in config) && !("notificationIds" in config);
+  return "cron" in config &&
+    !("cacheDurationHours" in config) &&
+    !("notificationIds" in config) &&
+    !("scriptId" in config);
 }
 
 export function isAutoremoveConfig(config: ScheduleConfig): config is AutoremoveScheduleConfig {
@@ -68,6 +79,12 @@ export function isAutoremoveConfig(config: ScheduleConfig): config is Autoremove
 
 export function isRebootConfig(config: ScheduleConfig): config is RebootScheduleConfig {
   return isUpdateConfig(config) && "onlyIfRequired" in config;
+}
+
+export function isCustomActionScheduleConfig(
+  config: ScheduleConfig,
+): config is CustomActionScheduleConfig {
+  return "cron" in config && "scriptId" in config;
 }
 
 export function isNotificationScheduleConfig(

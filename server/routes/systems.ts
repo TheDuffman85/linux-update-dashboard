@@ -15,11 +15,23 @@ import * as outputStream from "../services/output-stream";
 import { logger } from "../logger";
 import { resolveSudoersPreview } from "../services/sudoers-preview";
 import {
+  clearPackageInfoCache,
+  fetchPackageInfo,
+  getPackageInfoVersion,
+  listPackageInfoManagers,
+  PackageInfoError,
+} from "../services/package-info-service";
+import {
   RepositorySourceError,
   fetchRepositorySources,
   saveRepositorySource,
 } from "../services/repository-source-service";
 import { sanitizeOutput } from "../utils/sanitize";
+import {
+  isServiceRestartScanProblem,
+  normalizeServiceSkipPatterns,
+  parseServiceRestartInfo,
+} from "../../shared/service-restart";
 import type { ApiTokenPermission } from "../../shared/api-token-permissions";
 import { resolveSystemCredential } from "../services/credential-service";
 import { getActivityHistoryLimit } from "../services/settings-service";
@@ -138,6 +150,12 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
     typeof body.repositorySourceEditingEnabled !== "boolean"
   ) {
     return "repositorySourceEditingEnabled must be a boolean";
+  }
+  if (
+    body.serviceRestartEnabled !== undefined &&
+    typeof body.serviceRestartEnabled !== "boolean"
+  ) {
+    return "serviceRestartEnabled must be a boolean";
   }
   if (
     body.autoHideKeptBackUpdates !== undefined &&
@@ -363,6 +381,10 @@ function serializeSystem(s: Record<string, unknown>) {
         : null,
     detectedPkgManagers: parseJsonArrayField(s.detectedPkgManagers as string | null),
     disabledPkgManagers: parseJsonArrayField(s.disabledPkgManagers as string | null),
+    serviceRestartInfo: parseServiceRestartInfo(s.serviceRestartInfo as string | null),
+    serviceRestartSkipPatterns: systemService.parseServiceRestartSkipPatterns(
+      s.serviceRestartSkipPatterns as string | null,
+    ),
     pkgManagerConfigs,
     // Credential IDs only; secret values are never serialized.
     pkgManagerSecretRefs: parsePackageManagerSecretRefs(
@@ -703,6 +725,13 @@ systems.get("/:id", (c) => {
         pre: !!scriptService.resolveScript(id, "pre_upgrade"),
         post: !!scriptService.resolveScript(id, "post_upgrade"),
       },
+      customActions: scriptService.listSystemCustomActions(id).map((script) => ({
+        id: Number(script.id.slice("custom:".length)),
+        name: script.name,
+        description: script.description,
+      })),
+      packageInfoManagers: listPackageInfoManagers(id, system as Parameters<typeof listPackageInfoManagers>[1]),
+      packageInfoVersion: getPackageInfoVersion(id),
     },
     commandReference: buildCommandReference({
       id,
@@ -710,6 +739,7 @@ systems.get("/:id", (c) => {
       detectedPkgManagers: (system.detectedPkgManagers as string | null) ?? null,
       disabledPkgManagers: (system.disabledPkgManagers as string | null) ?? null,
       pkgManagerConfigs: (system.pkgManagerConfigs as string | null) ?? null,
+      serviceRestartEnabled: (system.serviceRestartEnabled as number | null) ?? 0,
     }),
     updates,
     installedPackages,
@@ -731,6 +761,7 @@ systems.get("/:id/sudoers-preview", async (c) => {
     detectedPkgManagers: system.detectedPkgManagers ?? null,
     disabledPkgManagers: system.disabledPkgManagers ?? null,
     pkgManagerConfigs: system.pkgManagerConfigs ?? null,
+    serviceRestartEnabled: system.serviceRestartEnabled,
   });
   const preview = await resolveSudoersPreview(
     system.username,
@@ -758,6 +789,36 @@ systems.get("/:id/repository-sources", async (c) => {
   } catch (error) {
     const message = sanitizeOutput(error instanceof Error ? error.message : String(error));
     logger.warn("Failed to read repository sources", { systemId: id, error: message });
+    return c.json({ error: message }, 502);
+  }
+});
+
+// Live, read-only details for one package (never runs sudo).
+systems.get("/:id/package-info", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const pkgManager = c.req.query("pkgManager");
+  const packageName = c.req.query("package");
+  if (!pkgManager || !packageName) {
+    return c.json({ error: "pkgManager and package are required" }, 400);
+  }
+  const system = systemService.getSystem(id);
+  if (!system) return c.json({ error: "System not found" }, 404);
+
+  try {
+    const info = await fetchPackageInfo(
+      system as Record<string, unknown> & typeof system,
+      getSSHManager(),
+      { systemId: id },
+      { pkgManager, packageName, refresh: c.req.query("refresh") === "1" },
+    );
+    return c.json(info);
+  } catch (error) {
+    if (error instanceof PackageInfoError) {
+      return c.json({ error: error.message }, error.status);
+    }
+    const message = sanitizeOutput(error instanceof Error ? error.message : String(error));
+    logger.warn("Failed to read package details", { systemId: id, pkgManager, error: message });
     return c.json({ error: message }, 502);
   }
 });
@@ -949,6 +1010,8 @@ systems.post("/", async (c) => {
     const hidden = typeof body.hidden === "boolean" ? body.hidden : undefined;
     const repositorySourceEditingEnabled =
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
+    const serviceRestartEnabled =
+      typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
 
     systemId = systemService.createSystem({
       name,
@@ -966,6 +1029,7 @@ systems.post("/", async (c) => {
       excludeFromUpgradeAll,
       hidden,
       repositorySourceEditingEnabled,
+      serviceRestartEnabled,
       sourceSystemId,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
@@ -1142,6 +1206,8 @@ systems.put("/:id", async (c) => {
     const hidden = typeof body.hidden === "boolean" ? body.hidden : undefined;
     const repositorySourceEditingEnabled =
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
+    const serviceRestartEnabled =
+      typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
 
     systemService.updateSystem(id, {
       name,
@@ -1159,8 +1225,12 @@ systems.put("/:id", async (c) => {
       excludeFromUpgradeAll,
       hidden,
       repositorySourceEditingEnabled,
+      serviceRestartEnabled,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
+    // The host, credential, or jump host may have changed, for this system or for
+    // systems that connect through it, so no cached package details can be trusted.
+    clearPackageInfoCache();
     if (body.scriptOverrides !== undefined) {
       scriptService.replaceSystemOverrides(
         id,
@@ -1194,6 +1264,80 @@ systems.post("/:id/reboot", async (c) => {
     return c.json({ ...result, error: result.message }, 500);
   }
   return c.json(result);
+});
+
+// Restart services that still run replaced binaries or libraries
+systems.post("/:id/restart-services", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  try {
+    const result = await updateService.restartServices(id, body?.services);
+    if (!result.success && result.status === "failed") {
+      return c.json({ ...result, error: result.message }, 500);
+    }
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof updateService.RestartServicesRequestError) {
+      return c.json({ error: error.message }, 400);
+    }
+    throw error;
+  }
+});
+
+// Turns the scan for services that need a restart on or off.
+systems.put("/:id/service-restart", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body || typeof body.enabled !== "boolean") {
+    return c.json({ error: "enabled must be a boolean" }, 400);
+  }
+  systemService.setServiceRestartEnabled(id, body.enabled);
+  logApiTokenSystemChange(c, body.enabled ? "service restart detection enabled" : "service restart detection disabled", id);
+  await notificationRuntime.syncSystemState(id);
+  return c.json({ enabled: body.enabled });
+});
+
+// Names the problem the user saw, so a different one that appeared meanwhile still warns.
+systems.post("/:id/dismiss-service-restart-warning", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!isServiceRestartScanProblem(body?.problem)) {
+    return c.json({ error: "problem must be partial, denied, or unsupported" }, 400);
+  }
+  systemService.dismissServiceRestartWarning(id, body.problem);
+  return c.json({ status: "ok" });
+});
+
+systems.post("/:id/dismiss-service-restart-banner", (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  systemService.dismissServiceRestartBanner(id);
+  return c.json({ status: "ok" });
+});
+
+// Services listed but not restarted by default; null restores the defaults.
+systems.put("/:id/service-restart-skip-patterns", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body || !("patterns" in body)) return c.json({ error: "patterns is required" }, 400);
+  let patterns: string[] | null = null;
+  if (body.patterns !== null) {
+    const normalized = normalizeServiceSkipPatterns(body.patterns);
+    if ("error" in normalized) return c.json({ error: normalized.error }, 400);
+    patterns = normalized.patterns;
+  }
+  systemService.setServiceRestartSkipPatterns(id, patterns);
+  await notificationRuntime.syncSystemState(id);
+  return c.json({ patterns });
 });
 
 systems.put("/:id/script-overrides", async (c) => {
@@ -1280,6 +1424,7 @@ systems.delete("/:id", async (c) => {
   outputStream.removeStream(id);
   try {
     systemService.deleteSystem(id);
+    clearPackageInfoCache();
   } catch (error) {
     const response = getSystemWriteErrorResponse(error);
     if (response) return response;

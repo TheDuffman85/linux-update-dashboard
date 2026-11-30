@@ -3,6 +3,7 @@ import * as systemService from "../services/system-service";
 import * as cacheService from "../services/cache-service";
 import * as updateService from "../services/update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
+import { parseServiceRestartInfo } from "../../shared/service-restart";
 
 const dashboard = new Hono();
 
@@ -92,10 +93,23 @@ dashboard.get("/stats", (c) => {
   const needsReboot = systemsWithMeta.filter(
     (s) => s.needsReboot === 1
   ).length;
+  const servicesNeedRestart = systemsWithMeta.filter(
+    (s) => (s.serviceRestartCount ?? 0) > 0
+  ).length;
   const lifecycleWarnings = systemsWithMeta.filter(hasLifecycleWarning).length;
 
   return c.json({
-    stats: { total, upToDate, needsUpdates, unreachable, checkIssues, totalUpdates, needsReboot, lifecycleWarnings },
+    stats: {
+      total,
+      upToDate,
+      needsUpdates,
+      unreachable,
+      checkIssues,
+      totalUpdates,
+      needsReboot,
+      servicesNeedRestart,
+      lifecycleWarnings,
+    },
   });
 });
 
@@ -107,6 +121,7 @@ dashboard.get("/systems", (c) => {
 
   const systemsWithMeta = allSystems.map((s) => withLifecycle({
     ...s,
+    serviceRestartInfo: parseServiceRestartInfo(s.serviceRestartInfo),
     lastCheck: lastChecks.get(s.id) ?? null,
     cacheAge: cacheService.getCacheAge(s.id),
     cacheTimestamp: cacheService.getCacheTimestamp(s.id),

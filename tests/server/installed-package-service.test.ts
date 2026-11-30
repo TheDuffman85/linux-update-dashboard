@@ -75,6 +75,27 @@ describe("installed package cache", () => {
     expect(getInstalledPackages(systemId)).toEqual([]);
   });
 
+  test("stores and refreshes package summaries", () => {
+    replaceInstalledPackagesForManager(systemId, "apt", [{
+      pkgManager: "apt",
+      packageName: "curl",
+      currentVersion: "8.0",
+      architecture: "amd64",
+      repository: null,
+      summary: "command line tool for transferring data",
+    }, {
+      pkgManager: "apt",
+      packageName: "bash",
+      currentVersion: "5.2",
+      architecture: "amd64",
+      repository: null,
+    }]);
+    expect(getInstalledPackages(systemId)).toMatchObject([
+      { packageName: "bash", summary: null },
+      { packageName: "curl", summary: "command line tool for transferring data" },
+    ]);
+  });
+
   test("prunes inactive managers and cascades rows when a system is deleted", () => {
     replaceInstalledPackagesForManager(systemId, "apt", [{
       pkgManager: "apt",

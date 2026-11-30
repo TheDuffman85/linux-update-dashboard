@@ -22,6 +22,10 @@ import * as notificationRuntime from "./services/notification-runtime";
 import * as upgradeBatchService from "./services/upgrade-batch-service";
 import { migrateEncryptionSalt, migrateLegacyAuthTags } from "./encryption-migration";
 import { syncSSHManagerWithSettings } from "./services/settings-service";
+import {
+  startSessionSocketRecheck,
+  stopSessionSocketRecheck,
+} from "./services/session-sockets";
 
 // Ensure data directory exists with restrictive permissions
 mkdirSync(dirname(config.dbPath), { recursive: true });
@@ -57,6 +61,7 @@ migrateLegacyAuthTags();
 
 logger.info("Initializing session management");
 initSession(config.secretKey);
+startSessionSocketRecheck();
 
 logger.info("Initializing SSH connection manager");
 syncSSHManagerWithSettings();
@@ -115,6 +120,8 @@ process.on("SIGINT", () => {
   logger.info("Shutting down");
   scheduler.stop();
   notificationRuntime.stop().catch(() => {});
+  // Rechecking without a database would close every socket as if its session ended.
+  stopSessionSocketRecheck();
   closeDatabase();
   server.close();
   process.exit(0);
@@ -123,6 +130,8 @@ process.on("SIGINT", () => {
 process.on("SIGTERM", () => {
   scheduler.stop();
   notificationRuntime.stop().catch(() => {});
+  // Rechecking without a database would close every socket as if its session ended.
+  stopSessionSocketRecheck();
   closeDatabase();
   server.close();
   process.exit(0);

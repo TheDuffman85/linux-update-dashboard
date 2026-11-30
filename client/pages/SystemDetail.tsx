@@ -10,6 +10,9 @@ import { Modal } from "../components/Modal";
 import { TerminalText } from "../components/TerminalText";
 import { SystemForm } from "../components/systems/SystemForm";
 import { SudoersSetupPanel } from "../components/systems/SudoersSetupPanel";
+import { ServiceRestartPanel } from "../components/systems/ServiceRestartPanel";
+import { PackageInfoModal } from "../components/systems/PackageInfoModal";
+import { isServiceRestartScanProblem, type ServiceRestartScanProblem } from "../../shared/service-restart";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -20,10 +23,17 @@ import {
   useDismissNeedsReboot,
   useDismissPostUpgradePending,
   useRunPostUpgradeScript,
+  useRunCustomAction,
   useDismissRootUserBanner,
+  useDismissServiceRestartBanner,
+  useDismissServiceRestartWarning,
+  useSetServiceRestartEnabled,
   useDismissOsLifecycleWarning,
   useSolvePackageIssue,
   useDismissPackageIssue,
+  buildPackageSummaryMap,
+  packageSummaryKey,
+  type CustomActionSummary,
 } from "../lib/systems";
 import { getCheckResultToast, useAutoremove, useCancelOperation, useCheckUpdates, useHideUpdate, useUnhideUpdate } from "../lib/updates";
 import { useToast } from "../context/ToastContext";
@@ -42,6 +52,7 @@ import type {
   ActivityStep,
   LastCheckSummary,
   PackageManagerIssue,
+  PackageInfoTarget,
 } from "../lib/systems";
 import {
   deriveSystemUpdateState,
@@ -59,7 +70,7 @@ import { getHostKeyStatusText } from "../lib/host-key-status";
 import { formatDurationBetween } from "../lib/time";
 import { highlightShell } from "../lib/shell-highlight";
 import { formatScriptCommand } from "../lib/scripts";
-import { useSettings } from "../lib/settings";
+import { useSettings, useUpdateSettings } from "../lib/settings";
 import { useI18n, type TranslationValues } from "../lib/i18n";
 import { isPinnedUpdate } from "../../shared/pinned-updates";
 
@@ -153,6 +164,48 @@ export function formatOsLifecycleField(system: {
     : translateOrFallback(t, "pages.systemDetail.lifecycle.supported", "Supported");
 }
 
+export function PackageNameCell({
+  packageName,
+  pkgManager,
+  summary,
+  packageInfoManagers,
+  onShowPackageInfo,
+  children,
+}: {
+  packageName: string;
+  pkgManager: string;
+  summary?: string | null;
+  /** Managers with a package details script on this system (from the server). */
+  packageInfoManagers?: readonly string[];
+  onShowPackageInfo?: (target: PackageInfoTarget) => void;
+  children?: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const canShowInfo = !!onShowPackageInfo && !!packageInfoManagers?.includes(pkgManager);
+  return (
+    <>
+      <div className="break-all">
+        {canShowInfo ? (
+          <button
+            type="button"
+            onClick={() => onShowPackageInfo({ pkgManager, packageName })}
+            title={t("pages.systemDetail.packageInfo.showDetails", { packageName })}
+            className="text-left break-all hover:text-blue-600 dark:hover:text-blue-400 hover:underline decoration-dotted underline-offset-2"
+          >
+            {packageName}
+          </button>
+        ) : packageName}
+        {children}
+      </div>
+      {summary ? (
+        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-xs sm:max-w-md" title={summary}>
+          {summary}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function UpdatesTable({
   updates,
   onHide,
@@ -163,6 +216,9 @@ function UpdatesTable({
   hideBusy,
   searchActive = false,
   readOnly = false,
+  packageSummaries,
+  packageInfoManagers,
+  onShowPackageInfo,
 }: {
   updates: CachedUpdate[];
   onHide: (update: CachedUpdate) => void;
@@ -173,6 +229,10 @@ function UpdatesTable({
   hideBusy?: boolean;
   searchActive?: boolean;
   readOnly?: boolean;
+  /** Inventory summaries keyed by packageSummaryKey(). */
+  packageSummaries?: Map<string, string>;
+  packageInfoManagers?: readonly string[];
+  onShowPackageInfo?: (target: PackageInfoTarget) => void;
 }) {
   const { t } = useI18n();
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionDisabled);
@@ -236,14 +296,21 @@ function UpdatesTable({
                 />
               </td>
               )}
-              <td className="px-2 sm:px-4 py-2 break-all">
-                {u.packageName}
-                {u.isSecurity ? (
-                  <Badge variant="danger" small>{t("pages.systemDetail.security")}</Badge>
-                ) : null}
-                {u.isKeptBack ? (
-                  <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
-                ) : null}
+              <td className="px-2 sm:px-4 py-2">
+                <PackageNameCell
+                  packageName={u.packageName}
+                  pkgManager={u.pkgManager}
+                  summary={packageSummaries?.get(packageSummaryKey(u.pkgManager, u.packageName))}
+                  packageInfoManagers={packageInfoManagers}
+                  onShowPackageInfo={onShowPackageInfo}
+                >
+                  {u.isSecurity ? (
+                    <Badge variant="danger" small>{t("pages.systemDetail.security")}</Badge>
+                  ) : null}
+                  {u.isKeptBack ? (
+                    <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
+                  ) : null}
+                </PackageNameCell>
               </td>
               <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs">
                 {u.currentVersion || "-"}
@@ -287,6 +354,7 @@ export function filterAvailableUpdates(
   updates: CachedUpdate[],
   search: string,
   t: Translate,
+  packageSummaries?: Map<string, string>,
 ): CachedUpdate[] {
   const query = search.trim().replace(/\s+/g, " ").toLowerCase();
   if (!query) return updates;
@@ -299,6 +367,7 @@ export function filterAvailableUpdates(
       update.repository,
       update.isSecurity ? t("pages.systemDetail.security") : null,
       update.isKeptBack ? t("pages.systemDetail.keptBack") : null,
+      packageSummaries?.get(packageSummaryKey(update.pkgManager, update.packageName)),
     ].some((value) =>
       value?.replace(/\s+/g, " ").toLowerCase().includes(query),
     ),
@@ -336,7 +405,7 @@ export function AvailableUpdatesSection({
   onSearchChange: (search: string) => void;
 } & Omit<ComponentProps<typeof UpdatesTable>, "updates" | "searchActive">) {
   const { t } = useI18n();
-  const matchingUpdates = filterAvailableUpdates(updates, search, t);
+  const matchingUpdates = filterAvailableUpdates(updates, search, t, tableProps.packageSummaries);
   const selectedCount = getPackageSelectionState(
     tableProps.selectedPackageNames,
     updates,
@@ -510,6 +579,7 @@ export function filterInstalledPackages(
       pkg.currentVersion,
       pkg.pkgManager,
       pkg.architecture,
+      pkg.summary,
     ].some((value) => value?.toLowerCase().includes(query))
   );
 }
@@ -518,10 +588,14 @@ export function InstalledPackagesSection({
   installedPackages,
   cacheTimestamp,
   isStale,
+  packageInfoManagers,
+  onShowPackageInfo,
 }: {
   installedPackages: InstalledPackage[];
   cacheTimestamp?: string | null;
   isStale?: boolean;
+  packageInfoManagers?: readonly string[];
+  onShowPackageInfo?: (target: PackageInfoTarget) => void;
 }) {
   const [search, setSearch] = useState("");
   const { t } = useI18n();
@@ -570,7 +644,15 @@ export function InstalledPackagesSection({
                   <tbody>
                     {filteredPackages.map((pkg) => (
                       <tr key={pkg.id} className="border-b border-border last:border-0">
-                        <td className="px-2 sm:px-4 py-2 break-all">{pkg.packageName}</td>
+                        <td className="px-2 sm:px-4 py-2">
+                          <PackageNameCell
+                            packageName={pkg.packageName}
+                            pkgManager={pkg.pkgManager}
+                            summary={pkg.summary}
+                            packageInfoManagers={packageInfoManagers}
+                            onShowPackageInfo={onShowPackageInfo}
+                          />
+                        </td>
                         <td className="px-2 sm:px-4 py-2 font-mono text-xs break-all">{pkg.currentVersion}</td>
                         <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">{pkg.pkgManager}</td>
                         <td className="px-2 sm:px-4 py-2 hidden lg:table-cell text-slate-500">{pkg.architecture || "-"}</td>
@@ -751,6 +833,16 @@ function getOperationNoticeCopy(
         message: translateOrFallback(t, "pages.systemDetail.notice.rebootWarningMessage", "The reboot operation completed with warnings."),
       },
     },
+    restart_services: {
+      failed: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.restartServicesFailedTitle", "Service restart failed"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.restartServicesFailedMessage", "The selected services could not be restarted."),
+      },
+      warning: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.restartServicesWarningTitle", "Some services were not restarted"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.restartServicesWarningMessage", "Some of the selected services could not be restarted."),
+      },
+    },
     pre_upgrade: {
       failed: {
         title: translateOrFallback(t, "pages.systemDetail.notice.preUpgradeFailedTitle", "Pre-upgrade script failed"),
@@ -769,6 +861,16 @@ function getOperationNoticeCopy(
       warning: {
         title: translateOrFallback(t, "pages.systemDetail.notice.postUpgradeWarningTitle", "Post-upgrade script interrupted"),
         message: translateOrFallback(t, "pages.systemDetail.notice.postUpgradeWarningMessage", "The dashboard restarted while the post-upgrade script was running."),
+      },
+    },
+    custom_action: {
+      failed: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.customActionFailedTitle", "Custom action failed"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.customActionFailedMessage", "The latest custom action did not complete."),
+      },
+      warning: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.customActionWarningTitle", "Custom action completed with warnings"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.customActionWarningMessage", "The latest custom action completed with warnings."),
       },
     },
     repository_source_edit: {
@@ -856,12 +958,23 @@ export function getOperationNoticeState(
   };
 }
 
+/** A service restart that sudo refused; uncommenting the sudoers rules fixes it. */
+export function isSudoRefusedRestartNotice(state: OperationNoticeState | null): boolean {
+  if (!state || isCheckOperationNoticeState(state) || state.action !== "restart_services" || !state.error) return false;
+  return /sudo refused the restart|^\S+: (?:sudo: |Sorry, user .* is not allowed to execute)/m.test(state.error);
+}
+
 export function OperationNoticeBanner({
   state,
+  onOpenSudoers,
 }: {
   state: OperationNoticeState | null;
+  /** Shown as a button when sudo refused a service restart. */
+  onOpenSudoers?: () => void;
 }) {
+  const { t } = useI18n();
   if (!state) return null;
+  const showSudoersButton = !!onOpenSudoers && isSudoRefusedRestartNotice(state);
 
   const isFailed = state.kind === "check_failed" || state.kind === "operation_failed";
   const tone = isFailed
@@ -871,6 +984,7 @@ export function OperationNoticeBanner({
         body: "text-red-600 dark:text-red-400",
         code: "bg-red-100 dark:bg-red-950/40 text-red-700 dark:text-red-300",
         icon: "text-red-500 dark:text-red-300",
+        button: "bg-red-600 hover:bg-red-700",
       }
     : {
         wrapper: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20",
@@ -878,6 +992,7 @@ export function OperationNoticeBanner({
         body: "text-amber-700 dark:text-amber-400",
         code: "bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300",
         icon: "text-amber-500 dark:text-amber-300",
+        button: "bg-amber-600 hover:bg-amber-700",
       };
 
   return (
@@ -889,6 +1004,18 @@ export function OperationNoticeBanner({
         <div className="min-w-0 flex-1">
           <p className={`text-sm font-medium ${tone.title}`}>{state.title}</p>
           <p className={`mt-1 text-sm ${tone.body}`}>{state.message}</p>
+          {showSudoersButton && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className={`text-sm ${tone.body}`}>{t("pages.systemDetail.notice.restartServicesSudoersHint")}</span>
+              <button
+                type="button"
+                onClick={onOpenSudoers}
+                className={`px-3 py-1 text-xs font-medium rounded-lg ${tone.button} text-white transition-colors whitespace-nowrap`}
+              >
+                {t("pages.systemDetail.sudoersSetup")}
+              </button>
+            </div>
+          )}
           {state.error && (
             <div className="mt-3">
               <CopyableCodeBlock
@@ -1025,6 +1152,121 @@ export function RootUserInfoBanner({
               {t("pages.systemDetail.dismissing")}
             </span>
           ) : t("pages.systemDetail.dismiss")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Offers the opt-in scan for services that still run replaced binaries or libraries. */
+export function ServiceRestartDetectionBanner({
+  busy,
+  onEnable,
+  onDismiss,
+  onDismissAll,
+}: {
+  busy?: boolean;
+  onEnable: () => void;
+  onDismiss: () => void;
+  onDismissAll: () => void;
+}) {
+  const { t } = useI18n();
+  const secondaryButtonClass =
+    "px-3 py-1 text-xs font-medium rounded-lg border border-blue-300 dark:border-blue-700 bg-white/70 dark:bg-slate-900/30 text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap";
+
+  return (
+    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 text-sm sm:flex-row sm:items-center">
+      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{t("pages.systemDetail.serviceRestartBanner.title")}</p>
+        <p className="mt-1 text-blue-700 dark:text-blue-300">
+          {t("pages.systemDetail.serviceRestartBanner.description")}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+        <button
+          type="button"
+          onClick={onEnable}
+          disabled={busy}
+          className="px-3 py-1 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+        >
+          {t("pages.systemDetail.serviceRestartBanner.enable")}
+        </button>
+        <button type="button" onClick={onDismiss} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.dismiss")}
+        </button>
+        <button type="button" onClick={onDismissAll} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.serviceRestartBanner.dismissAll")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const SERVICE_RESTART_WARNING_KEYS: Record<ServiceRestartScanProblem, { title: string; description: string }> = {
+  denied: {
+    title: "pages.systemDetail.serviceRestartWarning.deniedTitle",
+    description: "pages.systemDetail.serviceRestartWarning.deniedDescription",
+  },
+  partial: {
+    title: "pages.systemDetail.serviceRestartWarning.partialTitle",
+    description: "pages.systemDetail.serviceRestartWarning.partialDescription",
+  },
+  unsupported: {
+    title: "pages.systemDetail.serviceRestartWarning.unsupportedTitle",
+    description: "pages.systemDetail.serviceRestartWarning.unsupportedDescription",
+  },
+};
+
+/** Warns that the service-restart scan is incomplete, which repeats on every refresh. */
+export function ServiceRestartWarningBanner({
+  problem,
+  systemName,
+  busy,
+  onOpenSudoers,
+  onDisable,
+  onDismiss,
+}: {
+  problem: ServiceRestartScanProblem;
+  systemName: string;
+  busy?: boolean;
+  onOpenSudoers: () => void;
+  onDisable: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useI18n();
+  const secondaryButtonClass =
+    "px-3 py-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 bg-white/70 dark:bg-slate-900/30 text-amber-700 dark:text-amber-400 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap";
+
+  return (
+    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-sm sm:flex-row sm:items-center">
+      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+      </svg>
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{t(SERVICE_RESTART_WARNING_KEYS[problem].title)}</p>
+        <p className="mt-1 text-amber-700 dark:text-amber-400">
+          {t(SERVICE_RESTART_WARNING_KEYS[problem].description, { systemName })}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+        {/* Only a refusal is fixed by a sudoers rule; the others need root, sudo, or tools. */}
+        {problem === "denied" && (
+          <button
+            type="button"
+            onClick={onOpenSudoers}
+            className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap"
+          >
+            {t("pages.systemDetail.sudoersSetup")}
+          </button>
+        )}
+        <button type="button" onClick={onDisable} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.serviceRestartWarning.disable")}
+        </button>
+        <button type="button" onClick={onDismiss} disabled={busy} className={secondaryButtonClass}>
+          {t("pages.systemDetail.dismiss")}
         </button>
       </div>
     </div>
@@ -1168,6 +1410,25 @@ export function HostKeyVerificationBanner({
   );
 }
 
+/** The scan problem to warn about, or null when there is none or it was dismissed. */
+export function getServiceRestartWarning(
+  system: Pick<System, "serviceRestartEnabled" | "serviceRestartWarningDismissed" | "serviceRestartInfo">,
+): ServiceRestartScanProblem | null {
+  const status = system.serviceRestartInfo?.status;
+  if (system.serviceRestartEnabled !== 1 || !isServiceRestartScanProblem(status)) return null;
+  return status === system.serviceRestartWarningDismissed ? null : status;
+}
+
+/** Offers the scan on systems that have not decided about it yet. */
+export function shouldShowServiceRestartBanner(
+  system: Pick<System, "serviceRestartEnabled" | "serviceRestartBannerDismissed">,
+  settings: Record<string, string> | undefined,
+): boolean {
+  // Wait for the settings, so the banner does not flash when it is hidden for all systems.
+  if (!settings || settings.show_service_restart_banner === "false") return false;
+  return system.serviceRestartEnabled !== 1 && system.serviceRestartBannerDismissed !== 1;
+}
+
 export function shouldShowRootUserInfoBanner(system: Pick<
   import("../lib/systems").System,
   "username" | "hostKeyVerificationEnabled" | "rootUserBannerDismissed" | "rootUserBannerDismissedHostKeyFingerprintSha256" | "trustedHostKeyFingerprintSha256"
@@ -1261,9 +1522,17 @@ export function getActivityTitle(
   if (action === "upgrade_all") return translateOrFallback(t, "pages.systemDetail.activity.upgradedAllPackages", "Upgraded all packages");
   if (action === "full_upgrade_all") return translateOrFallback(t, "pages.systemDetail.activity.fullUpgradedAllPackages", "Full upgraded all packages");
   if (action === "reboot") return translateOrFallback(t, "pages.systemDetail.activity.rebootedSystem", "Rebooted system");
+  if (action === "restart_services") {
+    const services = packagesList.join(", ") || "services";
+    return translateOrFallback(t, "pages.systemDetail.activity.restartedServices", `Restarted ${services}`, { services });
+  }
   if (action === "package_manager_repair") return translateOrFallback(t, "pages.systemDetail.activity.repairedPackageManager", "Repaired package manager");
   if (action === "pre_upgrade") return translateOrFallback(t, "pages.systemDetail.activity.ranPreUpgradeScript", "Ran pre-upgrade script");
   if (action === "post_upgrade") return translateOrFallback(t, "pages.systemDetail.activity.ranPostUpgradeScript", "Ran post-upgrade script");
+  if (action === "custom_action") {
+    const name = packagesList[0] || packageName || "custom action";
+    return translateOrFallback(t, "pages.systemDetail.activity.ranCustomAction", `Ran ${name}`, { name });
+  }
   if (action === "repository_source_edit") {
     const path = packagesList.join(", ") || "repository source";
     return translateOrFallback(t, "pages.systemDetail.activity.editedRepositorySource", `Edited ${path}`, { path });
@@ -1369,7 +1638,7 @@ export function getPackageSelectionState(
 }
 
 function isSshSafeActivity(action: string): boolean {
-  return action !== "check" && action !== "reboot" && action !== "repository_source_edit";
+  return action !== "check" && action !== "reboot" && action !== "restart_services" && action !== "repository_source_edit";
 }
 
 type ActivityDisplayRow = {
@@ -2345,8 +2614,13 @@ export default function SystemDetail() {
   const rebootSystem = useRebootSystem();
   const dismissNeedsReboot = useDismissNeedsReboot();
   const runPostUpgradeScript = useRunPostUpgradeScript();
+  const runCustomAction = useRunCustomAction();
   const dismissPostUpgradePending = useDismissPostUpgradePending();
   const dismissRootUserBanner = useDismissRootUserBanner();
+  const dismissServiceRestartBanner = useDismissServiceRestartBanner();
+  const dismissServiceRestartWarning = useDismissServiceRestartWarning();
+  const setServiceRestartEnabled = useSetServiceRestartEnabled();
+  const updateSettings = useUpdateSettings();
   const dismissOsLifecycleWarning = useDismissOsLifecycleWarning();
   const solvePackageIssue = useSolvePackageIssue();
   const dismissPackageIssue = useDismissPackageIssue();
@@ -2356,6 +2630,7 @@ export default function SystemDetail() {
   const [showUpgradeSelectedConfirm, setShowUpgradeSelectedConfirm] = useState(false);
   const [showFullUpgradeConfirm, setShowFullUpgradeConfirm] = useState(false);
   const [showRebootConfirm, setShowRebootConfirm] = useState(false);
+  const [pendingCustomAction, setPendingCustomAction] = useState<CustomActionSummary | null>(null);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showDismissNeedsRebootConfirm, setShowDismissNeedsRebootConfirm] = useState(false);
   const [showConfigurationModal, setShowConfigurationModal] = useState(false);
@@ -2363,6 +2638,11 @@ export default function SystemDetail() {
   const [pendingSolveIssue, setPendingSolveIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingDismissIssue, setPendingDismissIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingHideUpdate, setPendingHideUpdate] = useState<CachedUpdate | null>(null);
+  const [packageInfoTarget, setPackageInfoTarget] = useState<PackageInfoTarget | null>(null);
+  const packageSummaries = useMemo(
+    () => buildPackageSummaryMap(data?.installedPackages ?? []),
+    [data?.installedPackages],
+  );
   const [selectedPackageNames, setSelectedPackageNames] = useState<string[]>([]);
   const [updateSearch, setUpdateSearch] = useState("");
   const [showUpgradeDropdown, setShowUpgradeDropdown] = useState(false);
@@ -2445,8 +2725,10 @@ export default function SystemDetail() {
   );
   const autoremoving = !postOperationRechecking && (autoremove.isPending || activeOp?.type === "autoremove");
   const rebooting = rebootSystem.isPending || activeOp?.type === "reboot";
+  const restartingServices = activeOp?.type === "restart_services";
   const repairingPackageIssue = solvePackageIssue.isPending || activeOp?.type === "package_manager_repair";
   const runningPostUpgradeScript = runPostUpgradeScript.isPending || activeOp?.type === "post_upgrade";
+  const runningCustomAction = runCustomAction.isPending || activeOp?.type === "custom_action";
   const dismissingNeedsReboot = dismissNeedsReboot.isPending;
   const dismissingRootUserBanner = dismissRootUserBanner.isPending;
   const dismissingOsLifecycleWarning = dismissOsLifecycleWarning.isPending;
@@ -2485,7 +2767,7 @@ export default function SystemDetail() {
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionBusy);
   const selectedAvailablePackageNames = packageSelectionState.selectedPackageNames;
-  const matchingUpdates = filterAvailableUpdates(updates, updateSearch, t);
+  const matchingUpdates = filterAvailableUpdates(updates, updateSearch, t, packageSummaries);
   const selectedOutsideSearch = packageSelectionState.selectedCount - getPackageSelectionState(selectedAvailablePackageNames, matchingUpdates).selectedCount;
   const updatesPanelState = translateUpdatesPanelState(getUpdatesPanelState(system, updates.length), updates.length, t);
   const latestOperationNoticeState: OperationNoticeState | null = history.length > 0
@@ -2518,11 +2800,17 @@ export default function SystemDetail() {
   const showUpgradeAllButton = system.updateCount > 0 || upgrading;
   const showUpgradeActions = showUpgradeAllButton || hasAutoremoveAction || hasRebootAction || autoremoving;
   const showUpgradeDropdownActions = system.supportsFullUpgrade || hasAutoremoveAction || hasRebootAction;
-  const upgradeActionsBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || runningPostUpgradeScript;
+  const upgradeActionsBusy = upgrading || autoremoving || checking || rebooting || restartingServices || repairingPackageIssue || runningPostUpgradeScript || runningCustomAction;
+  const customActions = system.customActions ?? [];
   const showPostUpgradePendingBanner = !!system.postUpgradePendingAt && !activeOp;
   const autoremoveConfirmMessage = getAutoremoveConfirmMessage(system.name, autoremoveSupport, t);
   const rootUserCheckEnabled = settings?.enable_root_user_check !== "false";
   const showRootUserBanner = rootUserCheckEnabled && shouldShowRootUserInfoBanner(system);
+  const showServiceRestartBanner = shouldShowServiceRestartBanner(system, settings);
+  const serviceRestartBannerBusy =
+    setServiceRestartEnabled.isPending || dismissServiceRestartBanner.isPending || updateSettings.isPending;
+  const serviceRestartWarning = getServiceRestartWarning(system);
+  const serviceRestartWarningBusy = setServiceRestartEnabled.isPending || dismissServiceRestartWarning.isPending;
   const showOsLifecycleBanner =
     (
       system.osLifecycleStatus === "eol" ||
@@ -2657,6 +2945,25 @@ export default function SystemDetail() {
     });
   };
 
+  const handleRunCustomAction = () => {
+    const action = pendingCustomAction;
+    setPendingCustomAction(null);
+    if (!action) return;
+    runCustomAction.mutate({ systemId, actionId: action.id }, {
+      onSuccess: (result) => addToast(
+        result.status === "success"
+          ? t("pages.systemDetail.toast.customActionFinished", { name: action.name })
+          : result.status === "warning"
+            ? t("pages.systemDetail.toast.customActionWarning", { name: action.name })
+            : result.status === "cancelled"
+              ? t("pages.systemDetail.toast.customActionCancelled", { name: action.name })
+              : t("pages.systemDetail.toast.customActionFailed", { name: action.name }),
+        result.status === "success" ? "success" : result.status === "failed" ? "danger" : "info",
+      ),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
   const handleDismissPostUpgradePending = () => {
     dismissPostUpgradePending.mutate(systemId, {
       onSuccess: () => addToast(t("pages.systemDetail.toast.postUpgradeWarningDismissed"), "success"),
@@ -2667,6 +2974,41 @@ export default function SystemDetail() {
   const handleDismissRootUserBanner = () => {
     dismissRootUserBanner.mutate(systemId, {
       onSuccess: () => addToast(t("pages.systemDetail.toast.rootUserNoticeDismissed"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleEnableServiceRestart = () => {
+    setServiceRestartEnabled.mutate({ id: systemId, enabled: true }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartEnabled"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDisableServiceRestart = () => {
+    setServiceRestartEnabled.mutate({ id: systemId, enabled: false }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartDisabled"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDismissServiceRestartWarning = (problem: ServiceRestartScanProblem) => {
+    dismissServiceRestartWarning.mutate({ id: systemId, problem }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartWarningDismissed"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDismissServiceRestartBanner = () => {
+    dismissServiceRestartBanner.mutate(systemId, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartNoticeDismissed"), "success"),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleDismissServiceRestartBannerForAll = () => {
+    updateSettings.mutate({ show_service_restart_banner: "false" }, {
+      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartNoticeDismissedForAll"), "success"),
       onError: (err) => addToast(err.message, "danger"),
     });
   };
@@ -2801,8 +3143,8 @@ export default function SystemDetail() {
     <Layout
       title={
         <span className="flex items-center gap-2 min-w-0">
-          {upgrading || autoremoving || checking || rebooting || repairingPackageIssue ? (
-            <span className={`spinner spinner-sm !w-3.5 !h-3.5 shrink-0 ${upgrading || autoremoving || rebooting || repairingPackageIssue ? "!border-blue-500" : "!border-sky-400"} !border-t-transparent`} />
+          {upgrading || autoremoving || checking || rebooting || repairingPackageIssue || runningCustomAction ? (
+            <span className={`spinner spinner-sm !w-3.5 !h-3.5 shrink-0 ${upgrading || autoremoving || rebooting || repairingPackageIssue || runningCustomAction ? "!border-blue-500" : "!border-sky-400"} !border-t-transparent`} />
           ) : (
             <span className={`w-3 h-3 rounded-full shrink-0 ${dotColor}`} />
           )}
@@ -2828,7 +3170,7 @@ export default function SystemDetail() {
           ) : (
             <button
               onClick={handleCheck}
-              disabled={checking || upgrading || autoremoving || rebooting || repairingPackageIssue}
+              disabled={checking || upgrading || autoremoving || rebooting || restartingServices || repairingPackageIssue || runningCustomAction}
               className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 min-w-24"
             >
               {checking ? (
@@ -2842,6 +3184,11 @@ export default function SystemDetail() {
           {showUpgradeActions && (
             activeOp?.type === "autoremove" && autoremoving ? (
               renderRunningCancelAction(t("pages.systemDetail.autoremoving"), upgradeCancelClass)
+            ) : activeOp?.type === "custom_action" ? (
+              renderRunningCancelAction(
+                t("pages.systemDetail.runningCustomAction", { name: activeOp.packageNames?.[0] ?? "" }),
+                upgradeCancelClass,
+              )
             ) : activeOp && upgrading ? (
               renderRunningCancelAction(t("components.layout.upgrading"), upgradeCancelClass)
             ) : showUpgradeDropdownActions ? (
@@ -2870,7 +3217,7 @@ export default function SystemDetail() {
                   </button>
                 </div>
                 {showUpgradeDropdown && (
-                  <div className="absolute right-0 mt-1 w-48 bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10 overflow-hidden">
+                  <div className="absolute right-0 mt-1 w-56 max-h-[70vh] overflow-y-auto bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10">
                     {system.supportsFullUpgrade && (
                       <button
                         onClick={() => {
@@ -2910,6 +3257,26 @@ export default function SystemDetail() {
                       >
                         {t("pages.systemDetail.reboot")}
                       </button>
+                    )}
+                    {customActions.length > 0 && (
+                      <div className="border-t border-border" role="group" aria-label={t("pages.systemDetail.customActions")}>
+                        <div className="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                          {t("pages.systemDetail.customActions")}
+                        </div>
+                        {customActions.map((action) => (
+                          <button
+                            key={action.id}
+                            onClick={() => {
+                              setShowUpgradeDropdown(false);
+                              setPendingCustomAction(action);
+                            }}
+                            title={action.description || action.name}
+                            className="w-full px-3 py-2 text-sm text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors truncate"
+                          >
+                            {action.name}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
                 )}
@@ -3041,7 +3408,10 @@ export default function SystemDetail() {
         onDismiss={isReadOnly ? undefined : setPendingDismissIssue}
       />
 
-      <OperationNoticeBanner state={displayedOperationNoticeState} />
+      <OperationNoticeBanner
+        state={displayedOperationNoticeState}
+        onOpenSudoers={isReadOnly ? undefined : () => setShowSudoersModal(true)}
+      />
 
       {/* Post-upgrade script that did not finish */}
       {showPostUpgradePendingBanner && (
@@ -3086,7 +3456,7 @@ export default function SystemDetail() {
           <>
           <button
             onClick={() => setShowRebootConfirm(true)}
-            disabled={rebooting || upgrading || autoremoving || checking || repairingPackageIssue || dismissingNeedsReboot}
+            disabled={rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue || dismissingNeedsReboot}
             className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {rebooting ? (
@@ -3098,7 +3468,7 @@ export default function SystemDetail() {
           </button>
           <button
             onClick={() => setShowDismissNeedsRebootConfirm(true)}
-            disabled={dismissingNeedsReboot || rebooting || upgrading || autoremoving || checking || repairingPackageIssue}
+            disabled={dismissingNeedsReboot || rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue}
             className="px-3 py-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 bg-white/70 dark:bg-slate-900/30 text-amber-700 dark:text-amber-400 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {dismissingNeedsReboot ? (
@@ -3113,6 +3483,32 @@ export default function SystemDetail() {
         </div>
       )}
 
+      {showServiceRestartBanner && !isReadOnly && (
+        <ServiceRestartDetectionBanner
+          busy={serviceRestartBannerBusy}
+          onEnable={handleEnableServiceRestart}
+          onDismiss={handleDismissServiceRestartBanner}
+          onDismissAll={handleDismissServiceRestartBannerForAll}
+        />
+      )}
+
+      {serviceRestartWarning && !isReadOnly && (
+        <ServiceRestartWarningBanner
+          problem={serviceRestartWarning}
+          systemName={system.name}
+          busy={serviceRestartWarningBusy}
+          onOpenSudoers={() => setShowSudoersModal(true)}
+          onDisable={handleDisableServiceRestart}
+          onDismiss={() => handleDismissServiceRestartWarning(serviceRestartWarning)}
+        />
+      )}
+
+      <ServiceRestartPanel
+        system={system}
+        readOnly={isReadOnly}
+        busy={rebooting || upgrading || autoremoving || checking || repairingPackageIssue || runningPostUpgradeScript}
+      />
+
       {/* Available updates */}
       <AvailableUpdatesSection
         system={system}
@@ -3126,12 +3522,27 @@ export default function SystemDetail() {
         hideBusy={hideUpdate.isPending}
         onHide={setPendingHideUpdate}
         readOnly={isReadOnly}
+        packageSummaries={packageSummaries}
+        packageInfoManagers={system.packageInfoManagers}
+        onShowPackageInfo={setPackageInfoTarget}
       />
 
       <InstalledPackagesSection
         installedPackages={installedPackages}
         cacheTimestamp={system.cacheTimestamp}
         isStale={system.isStale}
+        packageInfoManagers={system.packageInfoManagers}
+        onShowPackageInfo={setPackageInfoTarget}
+      />
+
+      <PackageInfoModal
+        systemId={systemId}
+        target={packageInfoTarget}
+        summary={packageInfoTarget
+          ? packageSummaries.get(packageSummaryKey(packageInfoTarget.pkgManager, packageInfoTarget.packageName))
+          : null}
+        detailsVersion={system.packageInfoVersion ?? null}
+        onClose={() => setPackageInfoTarget(null)}
       />
 
       <HiddenUpdatesSection
@@ -3217,6 +3628,24 @@ export default function SystemDetail() {
         danger
         loading={rebooting}
       />
+      <ConfirmDialog
+        open={!!pendingCustomAction}
+        onClose={() => setPendingCustomAction(null)}
+        onConfirm={handleRunCustomAction}
+        title={t("pages.systemDetail.runCustomActionTitle", { name: pendingCustomAction?.name ?? "" })}
+        message={t("pages.systemDetail.runCustomActionMessage", {
+          name: pendingCustomAction?.name ?? "",
+          systemName: system.name,
+        })}
+        confirmLabel={t("pages.systemDetail.runCustomAction")}
+        loading={runningCustomAction}
+      >
+        {pendingCustomAction?.description ? (
+          <p className="text-sm whitespace-pre-wrap break-words rounded-lg bg-slate-50 dark:bg-slate-900/50 border border-border px-3 py-2 text-slate-600 dark:text-slate-300">
+            {pendingCustomAction.description}
+          </p>
+        ) : null}
+      </ConfirmDialog>
       <ConfirmDialog
         open={showCancelConfirm}
         onClose={() => setShowCancelConfirm(false)}
@@ -3311,6 +3740,7 @@ export default function SystemDetail() {
             autoHideKeptBackUpdates: system.autoHideKeptBackUpdates,
             hidden: system.hidden === 1,
             repositorySourceEditingEnabled: system.repositorySourceEditingEnabled === 1,
+            serviceRestartEnabled: system.serviceRestartEnabled === 1,
             hostKeyStatus: system.hostKeyStatus,
             scriptOverrides: system.scriptOverrides,
           }}

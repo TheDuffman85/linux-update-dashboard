@@ -90,6 +90,10 @@ describe("mqtt notifications", () => {
     expect(mqttRuntimeTesting.isMutatingOperation("autoremove")).toBe(true);
   });
 
+  test("classifies a running custom action as a mutating operation", () => {
+    expect(mqttRuntimeTesting.isMutatingOperation("custom_action")).toBe(true);
+  });
+
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), "ludash-mqtt-test-"));
     initDatabase(join(tempDir, "dashboard.db"));

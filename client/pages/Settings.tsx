@@ -163,6 +163,7 @@ const GENERAL_SETTING_KEYS = [
   "cmd_timeout_seconds",
   "concurrent_connections",
   "enable_root_user_check",
+  "show_service_restart_banner",
 ];
 // Saved in one request, so the server validates disabling password login against the
 // OIDC settings being saved.
@@ -1096,6 +1097,27 @@ export default function Settings() {
                   </span>
                   <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
                     {t("pages.settings.showANoticeWhenASystemConnectsAs")}
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 cursor-pointer mt-4">
+                <input
+                  type="checkbox"
+                  checked={form.show_service_restart_banner !== "false"}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      show_service_restart_banner: e.target.checked ? "true" : "false",
+                    })
+                  }
+                  className="mt-0.5 rounded border-border"
+                />
+                <span>
+                  <span className="block text-sm">
+                    {t("pages.settings.serviceRestartBanner")}
+                  </span>
+                  <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {t("pages.settings.serviceRestartBannerDescription")}
                   </span>
                 </span>
               </label>

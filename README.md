@@ -32,13 +32,14 @@ A self-hosted web app for managing Linux package updates across multiple servers
 
 - **Multi-distribution updates:** APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, and custom package managers.
 - **SSH credential vault:** reusable password, key, and OpenSSH certificate credentials encrypted at rest with AES-256-GCM.
-- **Automatic discovery:** package managers, OS metadata, installed package inventory, system info, reboot state, and distribution lifecycle status.
+- **Automatic discovery:** package managers, OS metadata, installed package inventory, system info, reboot state, [services that need a restart](#service-restarts), and distribution lifecycle status.
+- **Package details:** one-line package descriptions in the update and installed-package lists, and a details view per package (description, homepage, license, size) read live from the host without sudo. See [Package details](#package-details).
 - **Repository sources:** view each system's APT, DNF/YUM, Pacman, APK, and Flatpak repository files with credentials masked, and optionally edit them through `sudoedit` with a diff review and activity history.
-- **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, and remote reboot.
+- **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, remote reboot, and [custom actions](#custom-actions) of your own in the system menu.
 - **Dashboard organization:** create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
 - **Per-system controls:** hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
-- **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, and run pre- and post-upgrade scripts around upgrades on all systems or selected ones.
-- **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
+- **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, run pre- and post-upgrade scripts around upgrades, and add custom actions to the system menu, on all systems or selected ones.
+- **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), custom action, and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
 - **Notifications:** Email/SMTP, Gotify, MQTT, ntfy.sh, Telegram, and Webhook channels with event filters, system scope, immediate or scheduled delivery, test sends, and encrypted secrets.
 - **Home Assistant MQTT:** app and per-system update entities with discovery, retained state/attributes, rich metadata, images, and optional install commands.
 - **Authentication:** password login with optional TOTP, passkeys/WebAuthn, OpenID Connect SSO, local users with admin or read-only roles, and API tokens with per-token permissions for external integrations.
@@ -90,8 +91,8 @@ A self-hosted web app for managing Linux package updates across multiple servers
 
 Prerequisites:
 
-- Node.js 24.22.2 LTS
-- pnpm 12.16.1 through Corepack or global install
+- Node.js 24.22.3 LTS
+- pnpm 12.21.0 through Corepack or global install
 - SSH access to at least one Linux server
 
 ```bash
@@ -99,7 +100,7 @@ git clone https://github.com/TheDuffman85/linux-update-dashboard.git
 cd linux-update-dashboard
 
 corepack enable
-corepack prepare pnpm@12.16.1 --activate
+corepack prepare pnpm@12.21.0 --activate
 pnpm install
 
 export LUDASH_ENCRYPTION_KEY=$(openssl rand -base64 32)
@@ -357,11 +358,27 @@ If the identity already has a separate SSO account, such as `admin#oidc-1a2b3c4d
 
 Usernames from a provider can change and are not proof of ownership, so only turn this on when your provider controls them, and turn it off after migrating. Anyone who gets a matching username at the provider is linked to that account, although they only get their SSO role and none of its local credentials or tokens. Such a mix-up keeps the real owner's identity out until an administrator removes the link.
 
-To prevent lockouts, administrators cannot change, disable, or delete their own account there, at least one enabled administrator must remain, and while passkeys are the only sign-in method an enabled administrator must keep a passkey.
+To prevent lockouts, administrators cannot change, disable, or delete their own account there, at least one enabled administrator must remain, and while passkeys are the only sign-in method an enabled administrator must keep a passkey. If you are locked out anyway, see [Recovering access](#recovering-access).
 
 **Settings > Profile** is available to every user: language, time format, password, TOTP, passkeys, and the SSO link. Language and time format apply only to your own account; the values under **General** are the defaults for users who have not chosen their own, and the language there is also used for notifications.
 
 The theme is chosen at the bottom of the sidebar: light, dark, or following the operating system, which is the default. The choice is stored in the browser, not in the account.
+
+### Recovering access
+
+If the only administrator forgot their password or lost their authenticator or passkey, reset the account from a shell on the host. Anyone who can run this already has full access to the container, so it adds nothing reachable over the web:
+
+```bash
+docker exec -it linux-update-dashboard node dist/server/cli.js list-users
+docker exec -it linux-update-dashboard node dist/server/cli.js reset-password admin
+```
+
+`reset-password` prints a temporary password that must be changed at the next sign-in and ends the account's sessions, like a reset under **Settings > Users**. The dashboard can keep running. Options:
+
+- `--reset-mfa` also removes the account's TOTP and passkeys.
+- `--enable-password-login` turns password login back on if it was turned off in Settings, for example when the passkey or the identity provider that replaced it is no longer available. If `LUDASH_PASSWORD_LOGIN_ENABLED` sets it, change that variable instead.
+
+SSO-only accounts and disabled accounts cannot be reset this way. Without Docker, run `node dist/server/cli.js` from the installation directory with the dashboard's environment variables (at least `LUDASH_DB_PATH` and `LUDASH_ENCRYPTION_KEY`), or `pnpm run cli <command>` during development, for example `pnpm run cli reset-password admin --reset-mfa`.
 
 ## Supported Package Managers
 
@@ -386,6 +403,25 @@ APK checks read `/etc/apk/world` independently of `apk upgrade --simulate`. Exac
 Flatpak, Snap, and deb-get checks also warn if mask or hold lookups fail. Available updates are still reported, but pin detection is incomplete until the lookup succeeds; partial output from a failed lookup is discarded. The underlying error is retained in the check output. Existing custom script copies need the updated built-in lookup commands to report these warnings.
 
 While a simulation or lookup is failing, packages that the last successful check found pinned stay marked as kept back, even after a cache refresh. They stay hidden if auto-hide is on, and they cannot be upgraded individually. Pins added or removed in the meantime are picked up once detection succeeds again.
+
+### Package details
+
+The update and installed-package lists show a one-line description under each package name, and the search fields match it. The descriptions come from the installed-package inventory that every check collects, so they need no extra SSH command. Click a package name to open its details: summary, full description, homepage, license, maintainer, version, and size, plus the raw command output.
+
+| Manager | Inventory description | Details lookup |
+| --- | --- | --- |
+| APT | `${binary:Summary}` from `dpkg-query` | `apt-cache show --no-all-versions`, falling back to `dpkg-query -s` |
+| deb-get | `${binary:Summary}` from `dpkg-query` | `dpkg-query -s` |
+| DNF / YUM | `%{SUMMARY}` from `rpm -qa` | `rpm -qi` for installed packages, otherwise `dnf -C info` / `yum -C info` |
+| Pacman | `Description` from `pacman -Qi` | `pacman -Qi`, falling back to `pacman -Si` |
+| APK | — | `apk info -d -w -s` |
+| Flatpak | `description` column of `flatpak list` | `flatpak info` |
+| Snap | — | `snap info` |
+| Custom | optional `summary` regex group | the manager's **Package details** script, if it has one |
+
+The details lookup runs only when you open it, as the SSH user, and never through sudo, so it needs no sudoers rule and never asks for a password. It only reads local package databases and cached repository metadata; it never refreshes indexes. Results are cached for 15 minutes, in the dashboard and in the browser, and cleared after any operation on the system (such as a check or an upgrade) or when a system's connection settings or a credential change; **Refresh** in the details view reads the host again. deb-get uses `dpkg-query` because `deb-get show` needs root.
+
+The lookups are the read-only built-in **Package details** scripts on the Scripts page. Copy one to change the command for a built-in manager, or add a **Package details** script to a custom package manager to give it a details view. `{{package}}` and `{{quotedPackage}}` hold the package that was clicked. For built-in managers, the dashboard still reads the fields from the output of an edited script, so it must print the same format. A custom manager's output is shown as text. A custom script also receives the manager's [secret config entries](#secret-config-entries); built-in lookups do not. A Package details script that uses `{{sudo:COMMAND}}`, `sudo`, `doas`, `pkexec`, or `run0` is rejected when it is saved.
 
 ### deb-get
 
@@ -417,9 +453,9 @@ Each group, including **Ungrouped**, has an **Upgrade priority** from `0` to `99
 
 Each system has an **Upgrade All** switch in dashboard Edit mode. Turning it off leaves the system available in the **Upgrade All Systems** modal but unchecked by default. Checkbox changes made inside the modal apply only to that run and do not change the saved preselection.
 
-The **Group badges** toggle adds per-group summaries for up-to-date systems, available updates, reboot requirements, lifecycle warnings, check issues, and unreachable systems. The **Group upgrade** toggle adds an **Upgrade** button to each group that has systems with updates. Both preferences are stored in the browser and are disabled by default. Groups can be collapsed individually or all at once outside Edit mode without changing their display or upgrade priority.
+The **Group badges** toggle adds per-group summaries for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. The **Group upgrade** toggle adds an **Upgrade** button to each group that has systems with updates. Both preferences are stored in the browser and are disabled by default. Groups can be collapsed individually or all at once outside Edit mode without changing their display or upgrade priority.
 
-The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter.
+The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
 
 ## Scheduling and Upgrade All priorities
 
@@ -428,6 +464,7 @@ Schedules are managed from the **Schedules** page. Existing installs migrate to 
 - **Refresh schedules** re-check scoped systems when cached results are stale.
 - **Update schedules** refresh scoped systems first, then run the normal per-system Upgrade action where visible updates remain.
 - **Reboot schedules** reboot every scoped system. With **Only reboot if required** enabled, they refresh scoped systems first and only reboot those that report a pending reboot; systems with a dismissed reboot warning are skipped.
+- **Custom action schedules** run one [custom action](#custom-actions) on the scoped systems that offer it, one system at a time. Scoped systems without the action are skipped.
 - **Notification schedules** deliver pending event batches for assigned notification channels.
 
 Schedules use five-field cron expressions in the process timezone. Set Docker `TZ`, such as `TZ=Europe/Berlin`, for local-time scheduling. The default minimum interval is 5 minutes and can be changed with `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES`.
@@ -455,7 +492,7 @@ For email channels, set **Email subject prefix** to a label such as `[LINUX-UPDA
 
 `LUDASH_BASE_URL` should be explicitly set for Home Assistant. The MQTT integration can publish one app update entity and one per-system package update entity. Discovery config uses retained payloads; update state and JSON attributes are published on separate retained topics; install commands map to the normal per-system upgrade action when enabled. Notification schedules only affect the generic MQTT event topic, not Home Assistant state.
 
-Per-system attributes include update counts, security counts, reboot state, reachability, active operation, detected host metadata, and pending package details. Package entity versions are synthetic fingerprints for the pending update set, not real package-version pairs.
+Per-system attributes include update counts, security counts, reboot state, the number of services that need a restart (`services_needing_restart`), reachability, active operation, detected host metadata, and pending package details. Package entity versions are synthetic fingerprints for the pending update set, not real package-version pairs.
 
 ### Telegram
 
@@ -480,24 +517,27 @@ Webhook delivery defaults to a 10-second timeout, 2 retries, and a 30-second ret
 
 ## Script Customization and Sudoers
 
-The **Scripts** page exposes the SSH command templates for package-manager detection, update checks, installed-package inventory, issue repair, autoremove, upgrades, selected-package upgrades, system info, reboots, and pre- and post-upgrade scripts.
+The **Scripts** page exposes the SSH command templates for package-manager detection, update checks, installed-package inventory, package details, issue repair, autoremove, upgrades, selected-package upgrades, system info, reboots, service restarts, pre- and post-upgrade scripts, and custom actions.
 
 Importable custom package-manager bundles live in [`examples/`](examples/), including a [Docker Compose example](examples/docker-compose-package-manager.json). The Docker Compose example treats services as packages: checks pull images into the local Docker cache and compare them with running containers, while upgrade operations recreate all or selected services. Configure its project path after importing it; the SSH user must be allowed to run Docker. Import the bundle under additional package-manager keys to manage multiple Compose projects on the same system.
 
-- Built-in scripts for APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, system-info, and reboot are read-only and can be copied. Update checks and installed-package lists for built-in package managers keep the built-in parser, even after you edit the commands of a copy, so the edited commands must print the same format.
+- Built-in scripts for APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, system-info, reboot, and restart services are read-only and can be copied. Update checks and installed-package lists for built-in package managers keep the built-in parser, even after you edit the commands of a copy, so the edited commands must print the same format.
 - Custom scripts can define shell steps, operation type, parser settings, installed-package inventory parsing, and system-info section mapping.
-- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, or `system/reboot`.
+- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/package_info`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, `system/reboot`, or `system/restart_services`.
 - Custom package managers can define display labels, parser regexes, optional config entries, and import/export bundles.
 - Config entries can be marked **secret** for tokens and passwords. See [Secret config entries](#secret-config-entries).
 - Pre- and post-upgrade scripts can run commands around an upgrade. See [Pre- and post-upgrade scripts](#pre--and-post-upgrade-scripts).
+- Custom actions add your own commands to the system menu. See [Custom actions](#custom-actions).
 - Output rules decide from the exit code and output whether a step succeeded, needs attention, or failed. See [Output rules](#output-rules).
 - Used scripts and package managers are protected from accidental deletion.
 
-Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`.
+Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{service}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`. Installed-package regexes can also capture a one-line `summary`.
 
 For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. The Systems page has a **Sudoers setup** action that generates a least-privilege `/etc/sudoers.d` allowlist for the selected system. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
 
 **Read-only lookups** are the one exception to exact, active rules. Some lookups must run as root and take a different argument list every time, such as `deb-get show <app>`. The generated file lists these in their own active section as `<command> *`. Only commands on a fixed allowlist in the dashboard qualify, and only in check or inventory steps. A custom script that passes a variable to any other sudo command still gets a warning instead of a rule.
+
+[Package details](#package-details) lookups never use sudo, so they add nothing to the generated file. This also holds for custom Package details scripts: a script that calls sudo, doas, pkexec, or run0, even quoted or by path, is rejected when it is saved, and the lookup never receives the sudo password. The check guards against mistakes; it cannot stop a command name that is built at run time, so review custom scripts like any other script. They are listed in the system's command reference for review.
 
 Example validation after installing a generated file:
 
@@ -535,6 +575,22 @@ Each script runs once per upgrade, however many package managers the system has.
 - **Warnings:** a step that an [output rule](#output-rules) marks as a warning does not stop the script. The upgrade still runs, and its result becomes a warning.
 - **Environment:** `LUDASH_OPERATION` holds `upgrade_all`, `full_upgrade_all`, `upgrade_package`, or `manual`. Post-upgrade scripts also get `LUDASH_UPGRADE_RESULT` with `success`, `warning`, `failed`, `cancelled`, or `unknown`. `warning` means the upgrade finished but needs attention, for example because an output rule matched, a pre-upgrade script reported a warning, or SSH dropped and the dashboard reconnected. Scripts that check for `success` should also accept `warning`. `sudo` usually does not pass these variables on, so read them in the script itself.
 - **Write them to be safe to repeat:** running a pending script from the system page repeats it, and a step that was just starting when the dashboard restarted can run again.
+
+### Custom actions
+
+Custom actions add your own commands to the menu next to **Reboot** on the system page, for example to recreate a Docker Compose stack with `docker compose up -d --force-recreate`. Create a custom script with the **Custom action** operation on the **Scripts** page. Its name becomes the menu entry, and its description is shown when you confirm the run. A system can offer any number of actions:
+
+- **On every system:** star the action on the **Scripts** page. It is then offered on all systems, including ones you add later, and several actions can be starred at once.
+- **On one system:** under **Scripts > Custom actions** in the system form, tick the action. Unticking an action that is on every system turns it off for that system only.
+
+Running an action asks for confirmation, then streams the output to the system page and stores it in the activity history. It can be cancelled like other operations. It cannot start while another operation runs on the system. A [custom action schedule](#scheduling-and-upgrade-all-priorities) can run it on a cron schedule; a scheduled run waits for the other operation to finish instead.
+
+- **Steps:** each step runs as its own command with its own shell state, and a failed step stops the action. Use one `{{sudo:COMMAND}}` per step when the system has a dashboard sudo password. Actions a system offers are included in its **Sudoers setup** output.
+- **Results:** a non-zero exit code fails the action. [Output rules](#output-rules) can turn a result into a warning or a failure instead.
+- **Environment:** `LUDASH_TRIGGER` holds `manual` or `schedule`.
+- **Restarts:** the running step keeps going on the host if SSH drops or the dashboard restarts. After a dashboard restart, the activity entry becomes a warning and the remaining steps do not run.
+- **Permissions:** read-only users cannot run actions. API tokens need the `updates:apply` permission, and they cannot change which systems offer an action.
+- **Deleting:** an action that systems offer or a schedule runs cannot be deleted. Unstar it, untick it on its systems, and remove the schedule first.
 
 ### Output rules
 
@@ -594,6 +650,39 @@ Mark a config entry as secret when a script needs a token or password, for examp
 
 The tool that receives the secret decides what happens next. A tool that passes it to `curl` on the command line makes it visible in the host's process list while that command runs.
 
+## Service Restarts
+
+After an upgrade, running services can keep using the old version of a binary or library until they restart. Systems with service restart detection turned on check for this on each refresh, on every distribution, independent of the package manager and without tools such as `needrestart`:
+
+1. It lists the files each process has mapped that were deleted or replaced, from `/proc/<pid>/maps`. Only files under `/usr`, `/lib*`, `/bin`, `/sbin`, and `/opt` count.
+2. It maps each process to its systemd unit or OpenRC service through `/proc/<pid>/cgroup`. Processes in containers, LXC guests, and user sessions are left out.
+
+Detection is off by default, because without root it needs a sudoers rule (see below). Without that rule, sudo refuses the scan on every refresh and logs each refusal, and many distributions mail root about it. Turn it on with **Enable** in the notice on the system page, or with **Detect services that need a restart** in the system's settings. The notice can be dismissed for one system, or for all systems with **Dismiss for all systems**; **Settings > General > Offer service restart detection** shows it again. Turning detection off discards the system's list.
+
+The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. Dashboard cards and the systems list show the count, and `is:restart` filters for these systems.
+
+Some services are listed but not preselected or counted, because a restart can drop sessions, networking, containers, guests, or cluster membership: D-Bus, `systemd-logind`, gettys, `user@` units, display managers, network services, Docker, containerd, Podman, libvirt, LXC, Proxmox cluster and HA services, Corosync, and `unattended-upgrades`. Edit the **Skip list** on the system page to change this per system. Patterns accept `*` and `?`, and the `.service` suffix is optional. When systemd itself (PID 1) or a process outside a service uses replaced files, the page says so; reboot, or run `systemctl daemon-reexec` for systemd.
+
+Limits:
+
+- Only memory-mapped files are detected. Daemons written in interpreted languages such as Python or Perl are not flagged when only their scripts change.
+- Updated container images are not detected. Restarting a container is outside this check.
+
+Listing other users' processes needs root. When the SSH user is not root, the scan runs this exact command through sudo:
+
+```sudoers
+updater ALL=(root) NOPASSWD: /usr/bin/find /proc -mindepth 2 -maxdepth 2 -name maps -exec /bin/grep -HsF deleted {} + -o -path /proc/1/root -print
+```
+
+`grep` has an absolute path because `find` starts it as root. The command always prints `/proc/1/root`, which tells the dashboard that the scan actually ran. Once detection is on, **Sudoers setup** includes this rule as an active rule. Without it, sudo refuses the scan and the system page reports that the check was skipped. Hosts without `/bin/grep` report the check as not available. Restart rules are commented out: the generated file lists one exact rule per service the last scan flagged, plus a wildcard rule. Every restart rule stays commented, including fixed commands from custom restart scripts. Uncomment the exact rules for the services you want to restart from the dashboard:
+
+```sudoers
+# updater ALL=(root) NOPASSWD: /usr/bin/systemctl try-restart -- nginx.service
+# updater ALL=(root) NOPASSWD: /usr/bin/systemctl try-restart -- *
+```
+
+Avoid the wildcard: it lets the account restart any running unit, such as `sshd` or networking, and so interrupt the host.
+
 ## Repository Sources
 
 The **Repository sources** action on the **Systems** page opens a modal with the repository files of the system's active package managers. The files are read over SSH as the SSH user, without sudo, each time the modal is opened or refreshed.
@@ -637,6 +726,7 @@ Upgrade operations and autoremove run through detached remote scripts with `nohu
 | Upgrade selected packages | Yes |
 | Autoremove unused packages/runtimes | Yes |
 | Pre- and post-upgrade scripts | Yes |
+| Custom actions | Yes |
 | Check for updates | No, read-only and retryable |
 | Reboot | No, fire-and-forget |
 
@@ -741,7 +831,7 @@ pnpm run screenshots   # regenerate the README screenshots; needs Chrome and fre
 
 ### Test Systems
 
-`./run.sh test` stops running services, builds and starts 18 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. Add test systems in the dashboard with `host.docker.internal` or `172.17.0.1` on Linux and the matching SSH port.
+`./run.sh test` stops running services, builds and starts 19 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. Add test systems in the dashboard with `host.docker.internal` or `172.17.0.1` on Linux and the matching SSH port.
 
 Shared credentials:
 
@@ -769,6 +859,7 @@ Shared credentials:
 | `ludash-test-ubuntu-root` | 2016 | APT root-login/full sudo fixture | Ubuntu 24.04 |
 | `ludash-test-custom-package-managers` | 2017 | All custom package-manager examples | Ubuntu 24.04 |
 | `ludash-test-deb-get` | 2018 | deb-get stand-in with local `.deb` apps, least-privilege sudoers | Debian 12 |
+| `ludash-test-service-restart` | 2019 | Service restart detection with systemd; extra logins per scan result | Ubuntu 24.04 |
 
 Fixtures pin older package versions from archived or local repositories while current repos stay active, so package-manager checks report deterministic pending updates. Special fixtures cover kept-back packages, partial multi-manager failures, DNF GPG prompts, DNF EULA prompts, interrupted dpkg repair, root-login behavior, and custom package manager examples in [`examples/`](examples/).
 
@@ -784,6 +875,23 @@ Import the JSON bundles from [`examples/`](examples/) on the dashboard's **Scrip
 ```bash
 docker exec -u testuser ludash-test-custom-package-managers \
   /opt/ludash-custom-package-managers/reset-fixtures.sh
+```
+
+The service-restart container runs systemd as PID 1. At boot it replaces the files used by `nginx`, `ludash-demo-a`, `ludash-demo-b`, and `lxc-ludash-demo` (which matches the default skip list) and by a process outside a service, so the first refresh with **Detect services that need a restart** turned on lists them. Each login, all with password `testpass`, gives a different scan result:
+
+| User | Scan result |
+| --- | --- |
+| `root` | Full scan without sudo |
+| `testuser` | Full scan through the sudoers scan rule. Restarts are allowed for `nginx`, `ludash-demo-a`, and `lxc-ludash-demo`; `ludash-demo-b` has no rule, so its restart fails with a warning. |
+| `denied` | sudo refuses the scan (no scan rule) |
+| `partial` | Cannot run sudo, so only its own processes are scanned |
+| `unsupported` | Cannot run `find`, so the scan is not available |
+
+Restarted services no longer use replaced files. Flag them again, optionally with `--libc` to also flag systemd (PID 1), sessions, and most other services:
+
+```bash
+docker exec ludash-test-service-restart ludash-simulate-upgrade
+LUDASH_RUN_DOCKER_INTEGRATION=1 pnpm vitest run tests/server/service-restart.integration.test.ts
 ```
 
 Most test users are restricted through least-privilege sudoers allowlists in [`docker/test-systems/sudoers/`](docker/test-systems/sudoers/). Selected-package operations use reviewed argument wildcards only where a fixture needs them.

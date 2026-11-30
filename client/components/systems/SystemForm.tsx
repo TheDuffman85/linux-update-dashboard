@@ -27,8 +27,11 @@ import {
 } from "../../lib/host-key-status";
 import {
   buildOperationKey,
+  isCustomActionEnabled,
   NO_UPGRADE_SCRIPT,
   useScripts,
+  withCustomActionEnabled,
+  type ScriptDefinition,
   type ScriptOperation,
 } from "../../lib/scripts";
 import { useI18n } from "../../lib/i18n";
@@ -50,6 +53,7 @@ interface SystemFormData {
   autoHideKeptBackUpdates?: boolean;
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
+  serviceRestartEnabled?: boolean;
   scriptOverrides?: Record<string, string | null | undefined>;
   sourceSystemId?: number;
 }
@@ -70,6 +74,7 @@ const SCRIPT_OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   detect: "pages.scripts.operation.detect",
   check_updates: "pages.scripts.operation.checkUpdates",
   list_installed_packages: "pages.scripts.operation.listInstalledPackages",
+  package_info: "pages.scripts.operation.packageInfo",
   repair_issue: "pages.scripts.operation.repairIssue",
   autoremove: "pages.scripts.operation.autoremove",
   upgrade_all: "pages.scripts.operation.upgradeAll",
@@ -77,8 +82,10 @@ const SCRIPT_OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   upgrade_selected: "pages.scripts.operation.upgradeSelected",
   system_info: "pages.scripts.operation.systemInfo",
   reboot: "pages.scripts.operation.reboot",
+  restart_services: "pages.scripts.operation.restartServices",
   pre_upgrade: "pages.scripts.operation.preUpgrade",
   post_upgrade: "pages.scripts.operation.postUpgrade",
+  custom_action: "pages.scripts.operation.customAction",
 };
 
 function isLoopbackHost(hostname: string): boolean {
@@ -179,6 +186,9 @@ export function SystemForm({
   const [hidden, setHidden] = useState(initial?.hidden === true);
   const [repositorySourceEditingEnabled, setRepositorySourceEditingEnabled] = useState(
     initial?.repositorySourceEditingEnabled === true
+  );
+  const [serviceRestartEnabled, setServiceRestartEnabled] = useState(
+    initial?.serviceRestartEnabled === true
   );
   const [scriptOverrides, setScriptOverrides] = useState<Record<string, string>>(
     initial?.scriptOverrides ?? {}
@@ -409,6 +419,7 @@ export function SystemForm({
       ) ?? {},
       hidden,
       repositorySourceEditingEnabled,
+      serviceRestartEnabled,
       scriptOverrides: activeScriptOverrides,
       sourceSystemId,
     });
@@ -446,13 +457,14 @@ export function SystemForm({
     "detect",
     "check_updates",
     "list_installed_packages",
+    "package_info",
     "repair_issue",
     "autoremove",
     "upgrade_all",
     "full_upgrade_all",
     "upgrade_selected",
   ];
-  const systemScriptOperations: ScriptOperation[] = ["system_info", "reboot", "pre_upgrade", "post_upgrade"];
+  const systemScriptOperations: ScriptOperation[] = ["system_info", "reboot", "restart_services", "pre_upgrade", "post_upgrade"];
   const operationLabels = Object.fromEntries(
     Object.entries(SCRIPT_OPERATION_LABEL_KEYS).map(([operation, labelKey]) => [
       operation,
@@ -478,6 +490,12 @@ export function SystemForm({
     return script
       ? t("components.systemForm.standardWithDefault", { name: script.name })
       : t("components.systemForm.standardNoDefault");
+  };
+  const customActionScripts = (scriptsData?.scripts ?? [])
+    .filter((script) => script.operation === "custom_action")
+    .sort((left, right) => left.name.localeCompare(right.name));
+  const setCustomActionEnabled = (script: ScriptDefinition, enabled: boolean) => {
+    setScriptOverrides((prev) => withCustomActionEnabled(prev, script, enabled));
   };
   const setScriptOverride = (operation: ScriptOperation, pkgManager: string | null, scriptId: string) => {
     const key = buildOperationKey(operation, pkgManager);
@@ -1002,6 +1020,23 @@ export function SystemForm({
           </span>
         </label>
 
+        <label className="flex items-start gap-3 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            checked={serviceRestartEnabled}
+            onChange={(e) => setServiceRestartEnabled(e.target.checked)}
+            className="rounded mt-0.5"
+          />
+          <span className="min-w-0">
+            <span className="block text-slate-700 dark:text-slate-200">
+              {t("components.systemForm.serviceRestartDetection")}
+            </span>
+            <span className="block text-xs text-slate-400 mt-0.5">
+              {t("components.systemForm.serviceRestartDetectionDescription")}
+            </span>
+          </span>
+        </label>
+
         {visiblePackageManagers.length > 0 && (
           <div className="space-y-4">
             <div>
@@ -1436,6 +1471,45 @@ export function SystemForm({
                         {t("components.systemForm.preWithoutPostWarning")}
                       </p>
                     )}
+                </div>
+
+                <div className="rounded-lg border border-border p-3 space-y-3">
+                  <div>
+                    <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                      {t("components.systemForm.customActions")}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {t("components.systemForm.customActionsDescription")}
+                    </p>
+                  </div>
+                  {customActionScripts.length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {t("components.systemForm.noCustomActions")}
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {customActionScripts.map((script) => (
+                        <label key={script.id} className="flex items-start gap-3 text-sm cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isCustomActionEnabled(script, scriptOverrides)}
+                            onChange={(e) => setCustomActionEnabled(script, e.target.checked)}
+                            className="rounded mt-0.5"
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-slate-700 dark:text-slate-200 break-words">
+                              {script.name}
+                            </span>
+                            {script.isDefault && (
+                              <span className="block text-xs text-slate-400 mt-0.5">
+                                {t("components.systemForm.customActionOnAllSystems")}
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {visibleScriptPackageManagers.map((manager) => (

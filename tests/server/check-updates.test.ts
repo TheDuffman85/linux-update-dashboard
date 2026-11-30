@@ -26,6 +26,12 @@ import { APK_FAILED_SIMULATION, APK_PINNED_LIST, APK_PINNED_WORLD } from "../fix
 import { invalidateCache } from "../../server/services/cache-service";
 import * as outputStream from "../../server/services/output-stream";
 import { validateSelectedPackageUpgradeRequest } from "../../server/services/update-service";
+import {
+  clearPackageInfoCacheForTests,
+  fetchPackageInfo,
+  getPackageInfoVersion,
+} from "../../server/services/package-info-service";
+import { getSystem } from "../../server/services/system-service";
 
 const SYSTEM_INFO_OUTPUT = `===OS===
 NAME="Debian GNU/Linux"
@@ -1102,6 +1108,64 @@ describe("checkUpdates", () => {
     expect(history?.status).toBe("warning");
     expect(history?.error).toContain("[apt installed packages] dpkg-query failed");
   });
+  test("drops cached package details after a check, even for a manager without an inventory script", async () => {
+    clearPackageInfoCacheForTests();
+    const systemId = createAptSystem();
+    createCustomPackageManager({ name: "release-tool", label: "release-tool" });
+    createScript({
+      name: "Check release-tool",
+      type: "package_manager",
+      operation: "check_updates",
+      pkgManager: "release-tool",
+      isDefault: true,
+      steps: [{ label: "Check release-tool", command: "release-tool-check" }],
+      parserConfig: {
+        updateRegex: "^LUDASH_UPDATE\\s+(?<packageName>\\S+)\\s+(?<currentVersion>\\S+)\\s+(?<newVersion>\\S+)$",
+      },
+    });
+    createScript({
+      name: "Show release-tool app",
+      type: "package_manager",
+      operation: "package_info",
+      pkgManager: "release-tool",
+      isDefault: true,
+      steps: [{ label: "Show app", command: "release-tool-info {{quotedPackage}}" }],
+    });
+    getDb().update(systems)
+      .set({ pkgManager: "release-tool", detectedPkgManagers: JSON.stringify(["release-tool"]) })
+      .where(eq(systems.id, systemId))
+      .run();
+
+    let installedVersion = "1";
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).connect = async () => ({});
+    (sshManager as any).disconnect = () => {};
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command === SYSTEM_INFO_CMD) return { stdout: SYSTEM_INFO_OUTPUT, stderr: "", exitCode: 0 };
+      if (command.includes("release-tool-info")) {
+        return { stdout: `obsidian ${installedVersion}\n`, stderr: "", exitCode: 0 };
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+    const lookup = () => fetchPackageInfo(
+      getSystem(systemId) as Parameters<typeof fetchPackageInfo>[0],
+      sshManager,
+      { systemId },
+      { pkgManager: "release-tool", packageName: "obsidian" },
+    );
+
+    expect((await lookup()).raw).toBe("obsidian 1\n");
+    const versionBefore = getPackageInfoVersion(systemId);
+    installedVersion = "2";
+    expect((await lookup()).raw).toBe("obsidian 1\n");
+
+    await checkUpdates(systemId);
+
+    // The server reads the host again, and the browser gets a new key for its cache.
+    expect(getPackageInfoVersion(systemId)).not.toBe(versionBefore);
+    expect((await lookup()).raw).toBe("obsidian 2\n");
+  });
+
   test("delivers secret config entries over stdin without storing them in history", async () => {
     const db = getDb();
     const systemId = createAptSystem();

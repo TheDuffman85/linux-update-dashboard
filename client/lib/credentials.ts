@@ -97,6 +97,8 @@ export function useUpdateCredential() {
         body: JSON.stringify(data),
       }),
     onSuccess: async (_data, vars) => {
+      // A changed login can reach another account or host on any system using it.
+      qc.removeQueries({ queryKey: ["package-info"] });
       await qc.invalidateQueries({ queryKey: ["credentials"] });
       await qc.invalidateQueries({ queryKey: ["credential", vars.id] });
     },

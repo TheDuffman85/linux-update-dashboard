@@ -1,0 +1,112 @@
+FROM ubuntu:24.04
+
+# Service-restart detection fixture. systemd runs as PID 1, so services have
+# their own cgroups and `systemctl try-restart` works. At boot, a oneshot unit
+# replaces files that running services use, so the first scan flags them.
+#
+# Logins (password testpass), one per scan outcome:
+#   root         full scan without sudo
+#   testuser     full scan through the sudoers scan rule; restarts allowed for
+#                nginx, ludash-demo-a, and lxc-ludash-demo, not ludash-demo-b
+#   denied       sudo refuses the scan (no scan rule)
+#   partial      cannot run sudo: only the user's own processes are scanned
+#   unsupported  cannot run find: the scan cannot run
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV container=docker
+
+RUN apt-get update && \
+    apt-get install -y systemd systemd-sysv openssh-server sudo dbus nginx && \
+    rm -rf /var/lib/apt/lists/*
+
+# Keep boot minimal: only the units this fixture needs.
+RUN (cd /lib/systemd/system/sysinit.target.wants/ && \
+    for i in *; do [ "$i" = "systemd-tmpfiles-setup.service" ] || rm -f "$i"; done) && \
+    rm -f /lib/systemd/system/multi-user.target.wants/* && \
+    rm -f /etc/systemd/system/*.wants/* && \
+    rm -f /lib/systemd/system/local-fs.target.wants/* && \
+    rm -f /lib/systemd/system/sockets.target.wants/*udev* && \
+    rm -f /lib/systemd/system/sockets.target.wants/*initctl* && \
+    rm -f /lib/systemd/system/basic.target.wants/*
+
+# SSH works before systemd has fully booted.
+RUN sed -i '/pam_nologin/d' /etc/pam.d/sshd
+
+# Demo services run a copy of sleep from /opt, which the scan counts. One of
+# them matches the default skip list ("lxc*"), so it is listed but not preselected.
+RUN mkdir -p /opt/ludash-demo/bin && \
+    cp /usr/bin/sleep /opt/ludash-demo/bin/ludash-demo-daemon && \
+    for unit in ludash-demo-a ludash-demo-b lxc-ludash-demo; do \
+      printf '%s\n' \
+        '[Unit]' \
+        "Description=Service-restart demo ($unit)" \
+        '' \
+        '[Service]' \
+        'ExecStart=/opt/ludash-demo/bin/ludash-demo-daemon infinity' \
+        '' \
+        '[Install]' \
+        'WantedBy=multi-user.target' \
+        > "/etc/systemd/system/$unit.service"; \
+    done
+
+COPY service-restart/simulate-upgrade.sh /usr/local/sbin/ludash-simulate-upgrade
+RUN chmod 755 /usr/local/sbin/ludash-simulate-upgrade && \
+    printf '%s\n' \
+      '[Unit]' \
+      'Description=Simulate an upgrade so running services use replaced files' \
+      'After=nginx.service ludash-demo-a.service ludash-demo-b.service lxc-ludash-demo.service' \
+      'Wants=nginx.service ludash-demo-a.service ludash-demo-b.service lxc-ludash-demo.service' \
+      '' \
+      '[Service]' \
+      'Type=oneshot' \
+      'ExecStart=/usr/local/sbin/ludash-simulate-upgrade' \
+      'RemainAfterExit=yes' \
+      '' \
+      '[Install]' \
+      'WantedBy=multi-user.target' \
+      > /etc/systemd/system/ludash-simulate-upgrade.service
+
+RUN systemctl enable ssh nginx ludash-demo-a ludash-demo-b lxc-ludash-demo ludash-simulate-upgrade
+
+# Configure SSH
+RUN sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/sshd_config && \
+    sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/' /etc/ssh/sshd_config && \
+    mkdir -p /etc/ssh/sshd_config.d && \
+    printf '%s\n' \
+      'PasswordAuthentication yes' \
+      'PermitRootLogin yes' \
+      > /etc/ssh/sshd_config.d/10-allow-password.conf
+
+COPY sudoers/service-restart-nopasswd /etc/sudoers.d/testuser
+COPY sudoers/service-restart-denied /etc/sudoers.d/denied
+RUN echo 'root:testpass' | chpasswd && \
+    for user in testuser denied partial unsupported; do \
+      useradd -m -s /bin/bash "$user" && echo "$user:testpass" | chpasswd; \
+    done && \
+    chmod 440 /etc/sudoers.d/testuser /etc/sudoers.d/denied && \
+    visudo -cf /etc/sudoers.d/testuser && \
+    visudo -cf /etc/sudoers.d/denied
+
+# The dashboard puts the standard directories first in PATH, so commands are
+# hidden from "partial" and "unsupported" by permissions instead: sudo and find
+# run only for members of a group that leaves that user out. dpkg-statoverride
+# keeps the permissions when sudo or findutils is upgraded.
+RUN groupadd ludash-sudo && groupadd ludash-find && \
+    for user in testuser denied unsupported; do usermod -aG ludash-sudo "$user"; done && \
+    for user in testuser denied partial; do usermod -aG ludash-find "$user"; done && \
+    dpkg-statoverride --update --add root ludash-sudo 4750 /usr/bin/sudo && \
+    dpkg-statoverride --update --add root ludash-find 0750 /usr/bin/find
+
+# Fail the build if the users do not see the commands they are meant to. The
+# dashboard runs commands with sh, so check with sh too.
+RUN su testuser -s /bin/sh -c "sudo -n /usr/bin/find /proc -mindepth 2 -maxdepth 2 -name maps -exec /bin/grep -HsF deleted {} + -o -path /proc/1/root -print | grep -qx /proc/1/root" && \
+    su denied -s /bin/sh -c "! sudo -n /usr/bin/find /proc -maxdepth 0" && \
+    su partial -s /bin/sh -c '! command -v sudo && command -v find' && \
+    su unsupported -s /bin/sh -c '! command -v find && command -v sudo'
+
+COPY security /opt/ludash-test-security
+RUN sh /opt/ludash-test-security/distrust-emudhra.sh
+
+EXPOSE 22
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

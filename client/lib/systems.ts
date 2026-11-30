@@ -2,9 +2,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
 import type { HostKeyStatus } from "./host-key-status";
+import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 
 export interface ActiveOperation {
-  type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "package_manager_repair" | "post_upgrade";
+  type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "custom_action";
+  /** The custom action that runs, for `custom_action`. */
+  scriptId?: string;
   startedAt: string;
   phase?: "queued" | "reconnecting" | "rechecking";
   packageName?: string;
@@ -77,6 +80,18 @@ export interface System {
   hidden: number;
   repositorySourceEditingEnabled: number;
   needsReboot: number;
+  /** Latest scan for services running replaced files; null when not collected. */
+  serviceRestartInfo: ServiceRestartInfo | null;
+  /** Flagged services that are not on the skip list. */
+  serviceRestartCount: number;
+  /** The system's own skip list; null uses the defaults. */
+  serviceRestartSkipPatterns: string[] | null;
+  /** 1 when each refresh scans for services that need a restart. */
+  serviceRestartEnabled: number;
+  /** 1 when the notice that offers the scan was dismissed for this system. */
+  serviceRestartBannerDismissed: number;
+  /** The scan problem whose warning was dismissed; null when none was. */
+  serviceRestartWarningDismissed: ServiceRestartScanProblem | null;
   postUpgradePendingAt: string | null;
   isReachable: number;
   lastSeenAt: string | null;
@@ -99,6 +114,12 @@ export interface System {
   scriptOverrides: Record<string, string>;
   /** Whether a pre- or post-upgrade script applies, from an assignment or the default. */
   upgradeScripts?: { pre: boolean; post: boolean };
+  /** Custom actions the system offers in its menu. */
+  customActions?: CustomActionSummary[];
+  /** Active managers with a package details script: the built-in ones and custom ones that have one. */
+  packageInfoManagers?: string[];
+  /** Changes whenever the server drops this system's cached package details. */
+  packageInfoVersion?: string;
 }
 
 export interface DashboardGroup {
@@ -138,7 +159,48 @@ export interface InstalledPackage {
   currentVersion: string;
   architecture: string | null;
   repository: string | null;
+  /** One-line description from the last inventory listing, when the manager provides one. */
+  summary: string | null;
   cachedAt: string;
+}
+
+export interface PackageInfoDetails {
+  name: string | null;
+  version: string | null;
+  architecture: string | null;
+  summary: string | null;
+  description: string | null;
+  /** Always an http(s) URL when set. */
+  homepage: string | null;
+  license: string | null;
+  maintainer: string | null;
+  installedSize: string | null;
+  downloadSize: string | null;
+  repository: string | null;
+}
+
+export interface PackageInfo {
+  pkgManager: string;
+  packageName: string;
+  details: PackageInfoDetails;
+  raw: string;
+  fetchedAt: string;
+}
+
+/** Lookup key for the inventory summary of a package. */
+export function packageSummaryKey(pkgManager: string, packageName: string): string {
+  return `${pkgManager}\0${packageName}`;
+}
+
+export function buildPackageSummaryMap(installedPackages: InstalledPackage[]): Map<string, string> {
+  const summaries = new Map<string, string>();
+  for (const pkg of installedPackages) {
+    if (!pkg.summary) continue;
+    const key = packageSummaryKey(pkg.pkgManager, pkg.packageName);
+    // Multi-arch rows share a name; the first summary is as good as any.
+    if (!summaries.has(key)) summaries.set(key, pkg.summary);
+  }
+  return summaries;
 }
 
 export interface HiddenUpdate {
@@ -211,7 +273,7 @@ export interface HistoryEntry {
 
 export interface PotentialCommandEntry {
   id: string;
-  category: "detection" | "system_info" | "check" | "list_installed_packages" | "repair_issue" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_selected" | "reboot" | "pre_upgrade" | "post_upgrade";
+  category: "detection" | "system_info" | "check" | "list_installed_packages" | "package_info" | "repair_issue" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_selected" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade" | "custom_action";
   label: string;
   purpose: string;
   pkgManager: string | null;
@@ -384,6 +446,47 @@ export function useRepositorySources(id: number, options?: { enabled?: boolean }
   });
 }
 
+export interface PackageInfoTarget {
+  pkgManager: string;
+  packageName: string;
+}
+
+export function packageInfoQueryKey(
+  systemId: number,
+  target: PackageInfoTarget | null,
+  detailsVersion: string | null = null,
+) {
+  // Outside the ["system", id] prefix so system refreshes do not start SSH lookups.
+  // The server's details version (System.packageInfoVersion) is part of the key
+  // instead: it changes whenever the server drops this system's cached details.
+  return ["package-info", systemId, target?.pkgManager ?? null, target?.packageName ?? null, detailsVersion] as const;
+}
+
+export function fetchPackageInfo(
+  systemId: number,
+  target: PackageInfoTarget,
+  options: { refresh?: boolean } = {},
+): Promise<PackageInfo> {
+  const params = new URLSearchParams({ pkgManager: target.pkgManager, package: target.packageName });
+  if (options.refresh) params.set("refresh", "1");
+  return apiFetch<PackageInfo>(`/systems/${systemId}/package-info?${params.toString()}`);
+}
+
+export function usePackageInfo(
+  systemId: number,
+  target: PackageInfoTarget | null,
+  detailsVersion: string | null = null,
+) {
+  return useQuery({
+    queryKey: packageInfoQueryKey(systemId, target, detailsVersion),
+    enabled: target !== null,
+    queryFn: () => fetchPackageInfo(systemId, target!),
+    // Each fetch can open an SSH session; the server also caches lookups.
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+}
+
 export function useSaveRepositorySource(systemId: number) {
   const qc = useQueryClient();
   return useMutation({
@@ -428,6 +531,7 @@ export function useCreateSystem() {
       excludeFromUpgradeAll?: boolean;
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
+      serviceRestartEnabled?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
       sourceSystemId?: number;
     }) => apiFetch<{ id: number }>("/systems", { method: "POST", body: JSON.stringify(data) }),
@@ -459,6 +563,7 @@ export function useUpdateSystem() {
       excludeFromUpgradeAll?: boolean;
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
+      serviceRestartEnabled?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
     }) => apiFetch(`/systems/${id}`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {
@@ -467,6 +572,9 @@ export function useUpdateSystem() {
       await qc.invalidateQueries({ queryKey: ["system", vars.id] });
       // Which repository source files are editable is decided by the server.
       await qc.invalidateQueries({ queryKey: ["repository-sources", vars.id] });
+      // The host, credential, or jump host may have changed, and other systems can
+      // connect through this one, so drop every system's cached package details.
+      qc.removeQueries({ queryKey: ["package-info"] });
     },
   });
 }
@@ -642,6 +750,7 @@ export function useDeleteSystem() {
     mutationFn: (id: number) =>
       apiFetch(`/systems/${id}`, { method: "DELETE" }),
     onSuccess: async () => {
+      qc.removeQueries({ queryKey: ["package-info"] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
@@ -660,6 +769,88 @@ export function useRebootSystem() {
   });
 }
 
+export interface RestartServicesResult {
+  success: boolean;
+  status: "success" | "warning" | "failed" | "cancelled";
+  message: string;
+  restarted: string[];
+  failed: string[];
+}
+
+export function useRestartServices() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, services }: { id: number; services: string[] }) =>
+      apiFetch<RestartServicesResult>(`/systems/${id}/restart-services`, {
+        method: "POST",
+        body: JSON.stringify({ services }),
+      }),
+    onSettled: async (_data, _error, { id }) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
+export function useSetServiceRestartEnabled() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
+      apiFetch<{ enabled: boolean }>(`/systems/${id}/service-restart`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      }),
+    onSuccess: async (_data, { id }) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
+export function useDismissServiceRestartWarning() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, problem }: { id: number; problem: ServiceRestartScanProblem }) =>
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-service-restart-warning`, {
+        method: "POST",
+        body: JSON.stringify({ problem }),
+      }),
+    onSuccess: async (_data, { id }) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+    },
+  });
+}
+
+export function useDismissServiceRestartBanner() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) =>
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-service-restart-banner`, { method: "POST" }),
+    onSuccess: async (_data, id) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+    },
+  });
+}
+
+export function useUpdateServiceRestartSkipPatterns() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, patterns }: { id: number; patterns: string[] | null }) =>
+      apiFetch<{ patterns: string[] | null }>(`/systems/${id}/service-restart-skip-patterns`, {
+        method: "PUT",
+        body: JSON.stringify({ patterns }),
+      }),
+    onSuccess: async (_data, { id }) => {
+      await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
 export function useDismissNeedsReboot() {
   const qc = useQueryClient();
   return useMutation({
@@ -667,6 +858,31 @@ export function useDismissNeedsReboot() {
       apiFetch<{ status: string }>(`/systems/${id}/dismiss-needs-reboot`, { method: "POST" }),
     onSuccess: async (_data, id) => {
       await qc.invalidateQueries({ queryKey: ["system", id] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
+export interface CustomActionSummary {
+  /** The number of the custom script, as in `custom:<id>`. */
+  id: number;
+  name: string;
+  description: string | null;
+}
+
+export function useRunCustomAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ systemId, actionId }: { systemId: number; actionId: number }) => {
+      const { jobId } = await apiFetch<{ status: string; jobId: string }>(
+        `/systems/${systemId}/custom-actions/${actionId}/run`,
+        { method: "POST" },
+      );
+      return pollJob<{ status: string; output: string }>(jobId, 3000);
+    },
+    onSettled: async (_data, _error, { systemId }) => {
+      await qc.invalidateQueries({ queryKey: ["system", systemId] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
