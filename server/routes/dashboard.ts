@@ -93,10 +93,23 @@ dashboard.get("/stats", (c) => {
   const needsReboot = systemsWithMeta.filter(
     (s) => s.needsReboot === 1
   ).length;
+  const servicesNeedRestart = systemsWithMeta.filter(
+    (s) => (s.serviceRestartCount ?? 0) > 0
+  ).length;
   const lifecycleWarnings = systemsWithMeta.filter(hasLifecycleWarning).length;
 
   return c.json({
-    stats: { total, upToDate, needsUpdates, unreachable, checkIssues, totalUpdates, needsReboot, lifecycleWarnings },
+    stats: {
+      total,
+      upToDate,
+      needsUpdates,
+      unreachable,
+      checkIssues,
+      totalUpdates,
+      needsReboot,
+      servicesNeedRestart,
+      lifecycleWarnings,
+    },
   });
 });
 

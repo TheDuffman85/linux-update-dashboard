@@ -453,9 +453,9 @@ Each group, including **Ungrouped**, has an **Upgrade priority** from `0` to `99
 
 Each system has an **Upgrade All** switch in dashboard Edit mode. Turning it off leaves the system available in the **Upgrade All Systems** modal but unchecked by default. Checkbox changes made inside the modal apply only to that run and do not change the saved preselection.
 
-The **Group badges** toggle adds per-group summaries for up-to-date systems, available updates, reboot requirements, lifecycle warnings, check issues, and unreachable systems. The **Group upgrade** toggle adds an **Upgrade** button to each group that has systems with updates. Both preferences are stored in the browser and are disabled by default. Groups can be collapsed individually or all at once outside Edit mode without changing their display or upgrade priority.
+The **Group badges** toggle adds per-group summaries for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. The **Group upgrade** toggle adds an **Upgrade** button to each group that has systems with updates. Both preferences are stored in the browser and are disabled by default. Groups can be collapsed individually or all at once outside Edit mode without changing their display or upgrade priority.
 
-The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter.
+The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
 
 ## Scheduling and Upgrade All priorities
 

@@ -436,6 +436,40 @@ describe("Dashboard", () => {
     }
   });
 
+  test("shows a service restart stat card and explains each stat card in a tooltip", () => {
+    mockUseDashboardStats.mockReturnValue({
+      data: {
+        total: 1,
+        upToDate: 1,
+        needsUpdates: 0,
+        unreachable: 0,
+        checkIssues: 0,
+        totalUpdates: 0,
+        needsReboot: 0,
+        servicesNeedRestart: 1,
+        lifecycleWarnings: 0,
+      },
+    });
+    mockUseDashboardSystems.mockReturnValue({ data: [], dataUpdatedAt: Date.now() });
+
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <Dashboard />
+      </MemoryRouter>,
+    );
+
+    expect(html).toContain("Need Service Restart");
+    expect(html).toContain("lg:grid-cols-7");
+    for (const filter of ["uptodate", "updates", "restart", "issues", "unreachable"]) {
+      expect(html).toContain(`Click to toggle the is:${filter} filter.`);
+    }
+    expect(html).toContain('title="Systems whose last update check failed or ended with a warning.');
+    expect(html).toContain('title="All systems on the dashboard."');
+    expect(html).toContain('title="Pending updates across all systems, not counting hidden updates."');
+    expect(html).not.toContain("is:reboot");
+    expect(html).not.toContain("is:os-warning");
+  });
+
   test("shows OS warnings as amber and labels Debian LTS warnings without dates", () => {
     mockUseDashboardStats.mockReturnValue({
       data: {
