@@ -206,8 +206,8 @@ importers:
         specifier: ^4.13.19
         version: 4.13.19
       i18next:
-        specifier: ^27.2.1
-        version: 27.2.1(typescript@7.0.2)
+        specifier: ^27.2.10
+        version: 27.2.10(typescript@7.0.2)
       jose:
         specifier: ^6.2.18
         version: 6.2.18
@@ -237,7 +237,7 @@ importers:
         version: 1.5.4
       react-i18next:
         specifier: ^18.0.2
-        version: 18.0.2(@types/react@19.3.0)(i18next@27.2.1(typescript@7.0.2))(react@19.3.1)(typescript@7.0.2)
+        version: 18.0.2(@types/react@19.3.0)(i18next@27.2.10(typescript@7.0.2))(react@19.3.1)(typescript@7.0.2)
       sortablejs:
         specifier: ^1.15.7
         version: 1.15.7
@@ -1509,8 +1509,8 @@ packages:
   html-parse-stringify@4.0.1:
     resolution: {integrity: sha512-0zHsZJrK7S3K2aucXWL6ycoYJ/iNtIcFHC/nYQgFklPtrv5LpJctIiSCroWZWeuoXvuyFdzp6KzjJQ+OT5MfFw==}
 
-  i18next@27.2.1:
-    resolution: {integrity: sha512-dNYOxb2d+zjmn/vlvx99XribYwtJ/WcIfVY3d61QkOKAiJ1Kgt7Ow+mBq8v7YUC/K3dCr9dDDEjheKbRycWGdA==}
+  i18next@27.2.10:
+    resolution: {integrity: sha512-v2hQPOZ4yvfhK5CNyXevVjneTX85rDxgTKSV96tftmp89yrF1MEFIDV0i6jYKEnzR3lnWDe62HktDFy6624/UQ==}
     engines: {node: '>=22'}
     peerDependencies:
       typescript: ^5 || ^6 || ^7
@@ -3019,7 +3019,7 @@ snapshots:
 
   html-parse-stringify@4.0.1: {}
 
-  i18next@27.2.1(typescript@7.0.2):
+  i18next@27.2.10(typescript@7.0.2):
     optionalDependencies:
       typescript: 7.0.2
 
@@ -3255,10 +3255,10 @@ snapshots:
       react: 19.3.1
       scheduler: 0.28.0
 
-  react-i18next@18.0.2(@types/react@19.3.0)(i18next@27.2.1(typescript@7.0.2))(react@19.3.1)(typescript@7.0.2):
+  react-i18next@18.0.2(@types/react@19.3.0)(i18next@27.2.10(typescript@7.0.2))(react@19.3.1)(typescript@7.0.2):
     dependencies:
       html-parse-stringify: 4.0.1
-      i18next: 27.2.1(typescript@7.0.2)
+      i18next: 27.2.10(typescript@7.0.2)
       react: 19.3.1
     optionalDependencies:
       '@types/react': 19.3.0
