@@ -60,6 +60,7 @@ import {
   listPackageManagerDefinitions,
   parseUpdatesWithScript,
   parseInstalledPackagesWithScript,
+  resolveGroupUpgradeScript,
   resolveRuntimeSteps,
   resolveScript,
   hasCustomRestartScript,
@@ -77,6 +78,8 @@ type OperationResult = {
   cancelled?: boolean;
   /** A pre- or post-upgrade script failed, so later systems in a rolling upgrade should wait. */
   hookFailed?: boolean;
+  /** The dashboard lost track of the upgrade before it ended, so it may still be running on the host. */
+  stateUnknown?: boolean;
 };
 type RebootResult = { success: boolean; message: string; blocked?: boolean };
 
@@ -1882,9 +1885,16 @@ interface UpgradeHookSession {
   onHookProgress?: (progress: UpgradeHookProgress) => void;
 }
 
+/** Plain words stay as they are, so the commands of existing scripts do not change. */
+function shellQuoteEnvValue(value: string): string {
+  if (/^[A-Za-z0-9_.,:/@%+-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 function buildUpgradeHookCommand(command: string, env: Record<string, string>): string {
-  // Values come from fixed internal lists and never from user input.
-  const exports = Object.entries(env).map(([key, value]) => `${key}=${value}; export ${key}`);
+  // Keys come from fixed internal lists. Values can hold group and system names,
+  // so they are quoted.
+  const exports = Object.entries(env).map(([key, value]) => `${key}=${shellQuoteEnvValue(value)}; export ${key}`);
   return [...exports, command].join("\n");
 }
 
@@ -1931,6 +1941,8 @@ interface SystemScriptRunOptions {
   connectAttempts?: number;
   resume?: { stepIndex: number; persistentInfo: PersistentCommandInfo | null; warnings?: string[] };
   onProgress?: (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[]) => void;
+  /** Asked before each step starts on the host; a message stops the script there. */
+  refuseStepStart?: () => string | null;
 }
 
 function runUpgradeHookSteps(
@@ -1956,7 +1968,7 @@ async function runSystemScriptSteps(
   env: Record<string, string>,
   options: SystemScriptRunOptions = {},
 ): Promise<UpgradeHookRunResult> {
-  const { connectAttempts = 1, resume, onProgress } = options;
+  const { connectAttempts = 1, resume, onProgress, refuseStepStart } = options;
   const { label } = run;
   const historyPackages = run.packages?.length ? JSON.stringify(run.packages) : undefined;
   const startIndex = resume?.stepIndex ?? 0;
@@ -2029,12 +2041,16 @@ async function runSystemScriptSteps(
 
     for (const [index, step] of commands.entries()) {
       if (index < startIndex) continue;
+      const interrupted = index === startIndex ? resume?.persistentInfo : null;
+      // Asked before connecting, to skip a needless connection, and again just before
+      // the step is sent, because connecting can take minutes.
+      const refusal = interrupted ? null : refuseStepStart?.();
+      if (refusal) return finish("failed", refusal, null);
       const startedAt = getCurrentTimestamp();
       current = { ...step, startedAt, output: "" };
       outputStream.publish(systemId, { type: "started", command: step.command, pkgManager: "system", startedAt });
       outputStream.publish(systemId, { type: "phase", phase: step.label });
 
-      const interrupted = index === startIndex ? resume?.persistentInfo : null;
       let result: PersistentCommandResult;
       if (interrupted) {
         // The step is still running on the host, so attach to it instead of starting it again.
@@ -2053,6 +2069,11 @@ async function runSystemScriptSteps(
           }
         }
         throwIfActiveOperationCancelled(systemId);
+        const lateRefusal = refuseStepStart?.();
+        if (lateRefusal) {
+          current = null;
+          return finish("failed", lateRefusal, null);
+        }
 
         result = await sshManager.runPersistentCommand(conn, step.command, 3600, sudoPassword, onData, {
           signal,
@@ -2291,7 +2312,7 @@ async function finalizeUpgrade(
     syncSystemNotificationHash(systemId);
   }
 
-  const merged: OperationResult = !post || post.status === "success"
+  const merged: OperationResult = withStateUnknown(session, !post || post.status === "success"
     ? upgradeResult
     : post.status === "warning"
       ? {
@@ -2306,7 +2327,7 @@ async function finalizeUpgrade(
           hookFailed: true,
           cancelled: upgradeResult.cancelled || post.status === "cancelled",
           output: [upgradeResult.output, post.message].filter(Boolean).join("\n\n"),
-        };
+        });
   outputStream.publish(systemId, {
     type: "done",
     success: merged.success,
@@ -2314,6 +2335,11 @@ async function finalizeUpgrade(
     completedAt: getCurrentTimestamp(),
   });
   return merged;
+}
+
+/** Only a lost upgrade blocks the post-upgrade script for this reason. */
+function withStateUnknown(session: UpgradeHookSession, result: OperationResult): OperationResult {
+  return session.postBlockedReason === UPGRADE_STATE_UNKNOWN_REASON ? { ...result, stateUnknown: true } : result;
 }
 
 /** Re-runs a post-upgrade script that did not finish, from the system page. */
@@ -2354,6 +2380,136 @@ export async function runPendingPostUpgradeScript(systemId: number): Promise<Ope
         hookFailed: !success,
         ...(warning ? { warning: true } : {}),
       };
+    } finally {
+      clearActiveOperation(systemId);
+      await requestNotificationRuntimeSystemSync(systemId);
+    }
+  });
+}
+
+export type GroupUpgradeScriptPhase = "group_pre_upgrade" | "group_post_upgrade";
+
+const GROUP_UPGRADE_SCRIPT_LABELS: Record<GroupUpgradeScriptPhase, string> = {
+  group_pre_upgrade: "Group pre-upgrade script",
+  group_post_upgrade: "Group post-upgrade script",
+};
+
+/** Enough to pick a group script up again after a dashboard restart. */
+export interface GroupUpgradeScriptProgress {
+  /** A snapshot, so editing the script in between cannot shift the step position. */
+  steps: RuntimeScriptStep[];
+  stepIndex: number;
+  persistentInfo: PersistentCommandInfo | null;
+  warnings?: string[];
+}
+
+export interface GroupUpgradeScriptResult {
+  status: UpgradeHookStatus;
+  message: string;
+  /** False when the script never started on the host, so it changed nothing. */
+  remoteStarted: boolean;
+  exitCode: number | null;
+}
+
+/**
+ * Runs a dashboard group's pre- or post-upgrade script on the system the group
+ * names for it, which need not be one of the systems being upgraded.
+ */
+export async function runGroupUpgradeScript(
+  systemId: number,
+  options: {
+    phase: GroupUpgradeScriptPhase;
+    scriptId: string;
+    groupName: string;
+    /** Names of the group's systems in the upgrade, one per line in LUDASH_GROUP_SYSTEMS. */
+    systemNames: string[];
+    /** LUDASH_OPERATION: the upgrade type, or "manual" for a run from the dashboard. */
+    operation: string;
+    /** LUDASH_UPGRADE_RESULT of a post-upgrade script. */
+    upgradeResult?: string;
+    resume?: GroupUpgradeScriptProgress;
+    onProgress?: (progress: GroupUpgradeScriptProgress) => void;
+  },
+): Promise<GroupUpgradeScriptResult> {
+  const label = GROUP_UPGRADE_SCRIPT_LABELS[options.phase];
+  return withLock(systemId, async () => {
+    const notStarted = (message: string): GroupUpgradeScriptResult => ({
+      status: "failed",
+      message,
+      remoteStarted: false,
+      exitCode: null,
+    });
+    const system = systemService.getSystem(systemId);
+    if (!system) return notStarted(`${label} failed: system not found`);
+    // A step already running on the host before a restart is followed to its end,
+    // but no new step starts once the system is read-only.
+    if (!options.resume && systemService.isSystemReadOnly(system as { readOnly?: number | null })) {
+      return notStarted(`${label} did not run on ${system.name}: ${systemService.READ_ONLY_SYSTEM_MESSAGE}`);
+    }
+    const refuseStepStart = () =>
+      systemService.isSystemReadOnly(systemId)
+        ? `${label} stopped on ${system.name}: ${systemService.READ_ONLY_SYSTEM_MESSAGE}`
+        : null;
+    let steps = options.resume?.steps;
+    if (!steps) {
+      try {
+        steps = resolveGroupUpgradeScript(
+          options.scriptId,
+          options.phase === "group_pre_upgrade" ? "pre_upgrade" : "post_upgrade",
+        ).steps;
+      } catch (error) {
+        return notStarted(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const runSteps = steps;
+
+    setActiveOperation(systemId, {
+      type: options.phase,
+      startedAt: getCurrentTimestamp(),
+      scriptId: options.scriptId,
+      packageNames: [options.groupName],
+    });
+    await requestNotificationRuntimeSystemSync(systemId);
+    outputStream.resetStream(systemId);
+    try {
+      const reportProgress = (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[] = []) => {
+        options.onProgress?.({
+          steps: runSteps,
+          stepIndex,
+          persistentInfo,
+          ...(warnings.length ? { warnings } : {}),
+        });
+      };
+      if (!options.resume) reportProgress(0, null);
+      const env: Record<string, string> = {
+        LUDASH_OPERATION: options.operation,
+        LUDASH_GROUP_NAME: options.groupName,
+        LUDASH_GROUP_SYSTEMS: options.systemNames.join("\n"),
+      };
+      if (options.phase === "group_post_upgrade") {
+        env.LUDASH_UPGRADE_RESULT = options.upgradeResult ?? "unknown";
+      }
+      const result = await runSystemScriptSteps(
+        systemId,
+        { label, action: options.phase, packages: [options.groupName] },
+        runSteps,
+        env,
+        {
+          // The host may be one of the systems that were just upgraded.
+          connectAttempts: options.phase === "group_post_upgrade" ? POST_UPGRADE_CONNECT_ATTEMPTS : 1,
+          resume: options.resume,
+          onProgress: reportProgress,
+          refuseStepStart,
+        },
+      );
+      const success = result.status === "success" || result.status === "warning";
+      outputStream.publish(systemId, {
+        type: "done",
+        success,
+        ...(result.status === "warning" ? { warning: true } : {}),
+        completedAt: getCurrentTimestamp(),
+      });
+      return result;
     } finally {
       clearActiveOperation(systemId);
       await requestNotificationRuntimeSystemSync(systemId);

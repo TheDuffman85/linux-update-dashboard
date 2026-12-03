@@ -62,6 +62,10 @@ vi.mock("../../client/lib/systems", () => ({
   useUpdateSystemDashboardGroups: mockUseUpdateSystemDashboardGroups,
   useUpdateSystemUpgradeAllExclusion: mockUseUpdateSystemUpgradeAllExclusion,
   useUpdateSystemUpgradeMode: mockUseUpdateSystemUpgradeMode,
+  useRunGroupPostUpgradeScript: () => ({ mutate: vi.fn(), isPending: false, variables: undefined }),
+  useDismissGroupPostUpgradePending: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateDashboardGroupScripts: () => ({ mutate: vi.fn(), isPending: false }),
+  useSystems: () => ({ data: [] }),
 }));
 
 vi.mock("../../client/context/ToastContext", () => ({
@@ -1569,5 +1573,141 @@ describe("Dashboard", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  test("shows a group's scripts, its pending post-upgrade script, and the scripts button in edit mode", () => {
+    const systems = [
+      {
+        id: 1,
+        name: "db1-master",
+        dashboardGroupId: 1,
+        dashboardOrder: 1,
+        updatePriority: 1,
+        sortOrder: 1,
+        updateCount: 1,
+        excludeFromUpgradeAll: 0,
+        isReachable: 1,
+        needsReboot: 0,
+        lastCheck: null,
+        osLifecycleStatus: "supported",
+      },
+    ] as System[];
+    const onRunGroupPostUpgradeScript = vi.fn();
+    const props = {
+      systems,
+      groups: [
+        {
+          id: 1,
+          name: "db",
+          sortOrder: 0,
+          updatePriority: 1,
+          preUpgradeScriptId: "custom:1",
+          preUpgradeSystemId: 2,
+          postUpgradeScriptId: "custom:2",
+          postUpgradeSystemId: 2,
+          postUpgradePendingAt: "2026-12-01 00:00:00",
+          createdAt: "",
+          updatedAt: "",
+        },
+      ],
+      ungroupedSortOrder: 1,
+      ungroupedUpdatePriority: 4,
+      onToggleEditMode: vi.fn(),
+      onCreateGroup: vi.fn(),
+      onRenameGroup: vi.fn(),
+      onDeleteGroup: vi.fn(),
+      onEditGroupScripts: vi.fn(),
+      onRunGroupPostUpgradeScript,
+      onDismissGroupPostUpgradePending: vi.fn(),
+      saveGroupOrder: vi.fn().mockResolvedValue(undefined),
+      saveGroupUpdatePriority: vi.fn().mockResolvedValue(undefined),
+      saveSystemUpdatePriority: vi.fn().mockResolvedValue(undefined),
+      saveSystemUpgradeAllExclusion: vi.fn().mockResolvedValue(undefined),
+      saveSystemPlacements: vi.fn().mockResolvedValue(undefined),
+      onError: vi.fn(),
+      renderSystem: (system: System) => <span>{system.name}</span>,
+    };
+
+    const viewHtml = renderToStaticMarkup(<DashboardSystemGroups {...props} editMode={false} />);
+    expect(viewHtml).toContain("data-dashboard-group-scripts-badge");
+    expect(viewHtml).toContain("Pre/post scripts");
+    expect(viewHtml).toContain("data-dashboard-group-post-upgrade-pending");
+    expect(viewHtml).toContain("Run post-upgrade script");
+    expect(viewHtml).not.toContain("data-dashboard-group-scripts ");
+
+    const editHtml = renderToStaticMarkup(<DashboardSystemGroups {...props} editMode />);
+    expect(editHtml).toContain('aria-label="Group scripts"');
+
+    const readOnlyHtml = renderToStaticMarkup(
+      <DashboardSystemGroups
+        {...props}
+        editMode
+        onEditGroupScripts={undefined}
+        onRunGroupPostUpgradeScript={undefined}
+        onDismissGroupPostUpgradePending={undefined}
+      />,
+    );
+    expect(readOnlyHtml).not.toContain('aria-label="Group scripts"');
+    expect(readOnlyHtml).not.toContain("Run post-upgrade script");
+    expect(viewHtml).not.toContain("data-dashboard-group-upgrade-unknown");
+
+    const unknownHtml = renderToStaticMarkup(
+      <DashboardSystemGroups
+        {...props}
+        editMode={false}
+        groups={[{
+          ...props.groups[0],
+          upgradeUnknownSystems: [
+            { systemId: 1, name: "db1-master", kind: "upgrade", key: "upgrade:1" },
+            { systemId: 3, name: "db3-master", kind: "script", key: "script:3" },
+          ],
+        }]}
+      />,
+    );
+    expect(unknownHtml).toContain("data-dashboard-group-upgrade-unknown");
+    expect(unknownHtml).toContain("The dashboard lost track of work on db1-master, db3-master");
+
+    // Lost work holds the group even when no post-upgrade script is owed, so the
+    // warning shows; without a post-upgrade script it can only be dismissed.
+    const preOnlyHtml = renderToStaticMarkup(
+      <DashboardSystemGroups
+        {...props}
+        editMode={false}
+        groups={[{
+          ...props.groups[0],
+          postUpgradeScriptId: null,
+          postUpgradeSystemId: null,
+          postUpgradePendingAt: null,
+          upgradeUnknownSystems: [{ systemId: 1, name: "db1-master", kind: "upgrade", key: "upgrade:1" }],
+        }]}
+      />,
+    );
+    expect(preOnlyHtml).toContain("data-dashboard-group-post-upgrade-pending");
+    expect(preOnlyHtml).not.toContain("did not finish");
+    expect(preOnlyHtml).not.toContain("Run post-upgrade script");
+    expect(preOnlyHtml).toContain("Dismiss");
+
+    // Batches also upgrade hidden systems, so a group whose systems are all hidden
+    // still shows its warning; without one, the empty group stays out of view.
+    const hiddenMembersHtml = renderToStaticMarkup(
+      <DashboardSystemGroups
+        {...props}
+        editMode={false}
+        systems={systems.filter((system) => system.dashboardGroupId !== 1)}
+      />,
+    );
+    expect(hiddenMembersHtml).toContain("data-dashboard-group-post-upgrade-pending");
+    expect(hiddenMembersHtml).toContain("Run post-upgrade script");
+
+    const resolvedHtml = renderToStaticMarkup(
+      <DashboardSystemGroups
+        {...props}
+        editMode={false}
+        systems={systems.filter((system) => system.dashboardGroupId !== 1)}
+        groups={[{ ...props.groups[0], postUpgradePendingAt: null }]}
+      />,
+    );
+    expect(resolvedHtml).not.toContain('data-dashboard-group-key="1"');
+    expect(hiddenMembersHtml).toContain('data-dashboard-group-key="1"');
   });
 });

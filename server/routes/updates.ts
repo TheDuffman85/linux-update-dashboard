@@ -205,6 +205,58 @@ updates.post("/systems/:id/post-upgrade-script/run", async (c) => {
   return c.json({ status: "started", jobId });
 });
 
+// Run a group's post-upgrade script that did not finish (async)
+updates.post("/systems/dashboard-groups/:id/post-upgrade-script/run", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid group ID" }, 400);
+  const group = systemService.getDashboardGroup(id);
+  if (!group) return c.json({ error: "Dashboard group not found" }, 404);
+  if (!systemService.getDashboardGroupScript(group, "post")) {
+    return c.json({ error: "This group has no post-upgrade script" }, 400);
+  }
+  // One system, or each system the script is still owed to when it runs on all of them.
+  const targetIds = upgradeBatchService.getGroupPostUpgradeTargets(id);
+  if (targetIds.length === 0) {
+    return c.json({ error: "This group has no system to run its post-upgrade script on" }, 400);
+  }
+  for (const targetId of targetIds) {
+    const readOnly = rejectReadOnly(c, targetId);
+    if (readOnly) return readOnly;
+  }
+  if (upgradeBatchService.isGroupUpgradeActive(id)) {
+    return c.json({ error: "An upgrade of this group is still queued or running" }, 409);
+  }
+  // The keys of the lost work the operator saw and confirmed as ended. Anything lost
+  // since then is sent back, so the dashboard can ask again.
+  const body = await c.req.json().catch(() => null) as { confirmedLostWork?: unknown } | null;
+  const confirmedLostWork = Array.isArray(body?.confirmedLostWork)
+    ? body.confirmedLostWork.filter((key): key is string => typeof key === "string")
+    : [];
+  const unconfirmed = upgradeBatchService.getUnconfirmedLostWork(id, confirmedLostWork);
+  if (unconfirmed.length > 0) {
+    return c.json({
+      error: new upgradeBatchService.UnconfirmedLostWorkError(unconfirmed).message,
+      upgradeUnknownSystems: unconfirmed,
+    }, 409);
+  }
+  if (targetIds.some((targetId) =>
+    updateService.getActiveOperation(targetId) || upgradeBatchService.getQueuedOrRunningOperation(targetId))) {
+    return c.json({ error: "An operation is already queued or running on a system that runs the script" }, 409);
+  }
+  const jobId = startJob(async () => {
+    try {
+      const result = await upgradeBatchService.runPendingGroupPostUpgradeScript(id, { confirmedLostWork });
+      return {
+        status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
+        output: result.output,
+      };
+    } catch (error) {
+      return { status: "failed", output: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  return c.json({ status: "started", jobId, systemId: targetIds[0], systemIds: targetIds });
+});
+
 // Run a custom action that the system offers (async)
 updates.post("/systems/:id/custom-actions/:actionId/run", async (c) => {
   const id = parseId(c.req.param("id"));

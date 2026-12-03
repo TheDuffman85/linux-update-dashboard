@@ -867,6 +867,26 @@ function getOperationNoticeCopy(
         message: translateOrFallback(t, "pages.systemDetail.notice.postUpgradeWarningMessage", "The dashboard restarted while the post-upgrade script was running."),
       },
     },
+    group_pre_upgrade: {
+      failed: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.groupPreUpgradeFailedTitle", "Group pre-upgrade script failed"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.groupPreUpgradeFailedMessage", "The group's upgrade was skipped because its pre-upgrade script did not succeed on this system."),
+      },
+      warning: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.groupPreUpgradeWarningTitle", "Group pre-upgrade script completed with warnings"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.groupPreUpgradeWarningMessage", "The group's pre-upgrade script on this system completed with warnings."),
+      },
+    },
+    group_post_upgrade: {
+      failed: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.groupPostUpgradeFailedTitle", "Group post-upgrade script failed"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.groupPostUpgradeFailedMessage", "The group's post-upgrade script did not succeed on this system, so services it restores may still be stopped. Run it again from the dashboard."),
+      },
+      warning: {
+        title: translateOrFallback(t, "pages.systemDetail.notice.groupPostUpgradeWarningTitle", "Group post-upgrade script completed with warnings"),
+        message: translateOrFallback(t, "pages.systemDetail.notice.groupPostUpgradeWarningMessage", "The group's post-upgrade script on this system completed with warnings."),
+      },
+    },
     custom_action: {
       failed: {
         title: translateOrFallback(t, "pages.systemDetail.notice.customActionFailedTitle", "Custom action failed"),
@@ -909,7 +929,10 @@ function getOperationNoticeCopy(
 }
 
 function isUpgradeScriptAction(action: string): boolean {
-  return action === "pre_upgrade" || action === "post_upgrade";
+  return action === "pre_upgrade" ||
+    action === "post_upgrade" ||
+    action === "group_pre_upgrade" ||
+    action === "group_post_upgrade";
 }
 
 /**
@@ -1533,6 +1556,12 @@ export function getActivityTitle(
   if (action === "package_manager_repair") return translateOrFallback(t, "pages.systemDetail.activity.repairedPackageManager", "Repaired package manager");
   if (action === "pre_upgrade") return translateOrFallback(t, "pages.systemDetail.activity.ranPreUpgradeScript", "Ran pre-upgrade script");
   if (action === "post_upgrade") return translateOrFallback(t, "pages.systemDetail.activity.ranPostUpgradeScript", "Ran post-upgrade script");
+  if (action === "group_pre_upgrade" || action === "group_post_upgrade") {
+    const name = packagesList[0] || "group";
+    return action === "group_pre_upgrade"
+      ? translateOrFallback(t, "pages.systemDetail.activity.ranGroupPreUpgradeScript", `Ran pre-upgrade script of group ${name}`, { name })
+      : translateOrFallback(t, "pages.systemDetail.activity.ranGroupPostUpgradeScript", `Ran post-upgrade script of group ${name}`, { name });
+  }
   if (action === "custom_action") {
     const name = packagesList[0] || packageName || "custom action";
     return translateOrFallback(t, "pages.systemDetail.activity.ranCustomAction", `Ran ${name}`, { name });
@@ -2732,7 +2761,9 @@ export default function SystemDetail() {
   const restartingServices = activeOp?.type === "restart_services";
   const repairingPackageIssue = solvePackageIssue.isPending || activeOp?.type === "package_manager_repair";
   const runningPostUpgradeScript = runPostUpgradeScript.isPending || activeOp?.type === "post_upgrade";
-  const runningCustomAction = runCustomAction.isPending || activeOp?.type === "custom_action";
+  const runningGroupScript = activeOp?.type === "group_pre_upgrade" || activeOp?.type === "group_post_upgrade";
+  // A group script blocks the same actions a custom action does.
+  const runningCustomAction = runCustomAction.isPending || activeOp?.type === "custom_action" || runningGroupScript;
   const dismissingNeedsReboot = dismissNeedsReboot.isPending;
   const dismissingRootUserBanner = dismissRootUserBanner.isPending;
   const dismissingOsLifecycleWarning = dismissOsLifecycleWarning.isPending;
@@ -3193,6 +3224,13 @@ export default function SystemDetail() {
           {showUpgradeActions && (
             activeOp?.type === "autoremove" && autoremoving ? (
               renderRunningCancelAction(t("pages.systemDetail.autoremoving"), upgradeCancelClass)
+            ) : runningGroupScript ? (
+              renderRunningCancelAction(
+                activeOp?.type === "group_pre_upgrade"
+                  ? t("pages.systemDetail.runningGroupPreUpgradeScript", { name: activeOp.packageNames?.[0] ?? "" })
+                  : t("pages.systemDetail.runningGroupPostUpgradeScript", { name: activeOp?.packageNames?.[0] ?? "" }),
+                upgradeCancelClass,
+              )
             ) : activeOp?.type === "custom_action" ? (
               renderRunningCancelAction(
                 t("pages.systemDetail.runningCustomAction", { name: activeOp.packageNames?.[0] ?? "" }),

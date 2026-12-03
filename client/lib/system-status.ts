@@ -1,4 +1,5 @@
-import type { ActiveOperation, LastCheckSummary } from "./systems";
+import type { ActiveOperation, DashboardGroup, LastCheckSummary } from "./systems";
+import { getDashboardGroupScript } from "./group-scripts";
 
 type OsLifecycleStatus = "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown" | "disabled";
 
@@ -107,6 +108,8 @@ export function deriveSystemUpdateState(
 ): SystemUpdateState {
   const activeType = system.activeOperation?.type;
   if (options?.checking || activeType === "check" || isPostUpgradeRecheck(system.activeOperation) || isPostAutoremoveRecheck(system.activeOperation)) return "checking";
+  // A group script's host is often not one of the systems being upgraded.
+  if (activeType === "group_pre_upgrade" || activeType === "group_post_upgrade") return "maintaining";
   if (options?.upgrading || activeType?.includes("upgrade")) return "upgrading";
   if (activeType === "autoremove" || activeType === "custom_action") return "maintaining";
   if (system.isReachable === -1) return "unreachable";
@@ -151,4 +154,17 @@ export function getUpdatesPanelState(
   }
 
   return updatesCount > 0 ? { kind: "updates_available" } : { kind: "up_to_date" };
+}
+
+/**
+ * True while the group shows its recovery warning: its post-upgrade script still has
+ * to run, or work it lost track of holds back batches that run its scripts. The
+ * warning must stay visible even when none of the group's systems are shown, since
+ * batches also upgrade hidden systems.
+ */
+export function hasGroupRecoveryWarning(group: DashboardGroup): boolean {
+  const hasPost = !!getDashboardGroupScript(group, "post");
+  const hasPre = !!getDashboardGroupScript(group, "pre");
+  if (!!group.postUpgradePendingAt && hasPost) return true;
+  return (group.upgradeUnknownSystems?.length ?? 0) > 0 && (hasPre || hasPost);
 }

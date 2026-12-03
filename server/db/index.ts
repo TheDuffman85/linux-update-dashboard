@@ -287,6 +287,15 @@ export function initDatabase(
     name TEXT NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
     update_priority INTEGER NOT NULL DEFAULT 1,
+    pre_upgrade_script_id TEXT,
+    pre_upgrade_system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL,
+    pre_upgrade_all_systems INTEGER NOT NULL DEFAULT 0,
+    post_upgrade_script_id TEXT,
+    post_upgrade_system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL,
+    post_upgrade_all_systems INTEGER NOT NULL DEFAULT 0,
+    post_upgrade_pending_at TEXT,
+    post_upgrade_pending_systems TEXT,
+    upgrade_unknown_systems TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
@@ -1302,6 +1311,33 @@ export function initDatabase(
     // Column already exists
   }
 
+  // Group scripts: each group can run a pre- and a post-upgrade script on a chosen
+  // system around its upgrades in a batch, which runs them as extra batch items.
+  for (const statement of [
+    sql`ALTER TABLE dashboard_groups ADD COLUMN pre_upgrade_script_id TEXT`,
+    sql`ALTER TABLE dashboard_groups ADD COLUMN pre_upgrade_system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL`,
+    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_script_id TEXT`,
+    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL`,
+    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_pending_at TEXT`,
+    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_pending_systems TEXT`,
+    sql`ALTER TABLE dashboard_groups ADD COLUMN upgrade_unknown_systems TEXT`,
+    sql`ALTER TABLE upgrade_batch_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'upgrade'`,
+    sql`ALTER TABLE upgrade_batch_items ADD COLUMN script_id TEXT`,
+    sql`ALTER TABLE upgrade_batch_items ADD COLUMN script_scope TEXT`,
+    sql`ALTER TABLE upgrade_batch_items ADD COLUMN upgrade_state_unknown INTEGER NOT NULL DEFAULT 0`,
+    sql`ALTER TABLE upgrade_batch_items ADD COLUMN system_name TEXT`,
+    // Group scripts can also run on each of the group's systems in the batch.
+    sql`ALTER TABLE dashboard_groups ADD COLUMN pre_upgrade_all_systems INTEGER NOT NULL DEFAULT 0`,
+    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_all_systems INTEGER NOT NULL DEFAULT 0`,
+    sql`ALTER TABLE upgrade_batch_items ADD COLUMN all_systems INTEGER NOT NULL DEFAULT 0`,
+  ]) {
+    try {
+      _db.run(statement);
+    } catch {
+      // Column already exists
+    }
+  }
+
   // Services that still run replaced binaries or libraries, and the per-system skip list.
   try {
     _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_info TEXT`);
@@ -1352,17 +1388,17 @@ export function initDatabase(
   // expected to continue remotely and should show a warning instead of failure.
   _db.run(sql`UPDATE update_history
     SET status = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action') THEN 'warning'
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'group_pre_upgrade', 'group_post_upgrade', 'custom_action') THEN 'warning'
       ELSE 'failed'
     END,
     completed_at = datetime('now'),
     output = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action')
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'group_pre_upgrade', 'group_post_upgrade', 'custom_action')
         THEN 'Server restarted while operation was in progress'
       ELSE output
     END,
     error = CASE
-      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'custom_action')
+      WHEN action IN ('upgrade_all', 'full_upgrade_all', 'upgrade_package', 'autoremove', 'pre_upgrade', 'post_upgrade', 'group_pre_upgrade', 'group_post_upgrade', 'custom_action')
         THEN NULL
       ELSE 'Server restarted while operation was in progress'
     END

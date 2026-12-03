@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import * as systemService from "../services/system-service";
+import * as groupScriptService from "../services/group-script-service";
 import * as cacheService from "../services/cache-service";
 import { buildCommandReference } from "../services/command-reference";
 import * as hiddenUpdateService from "../services/hidden-update-service";
@@ -340,6 +341,16 @@ function getSystemWriteErrorResponse(error: unknown): Response | null {
     );
   }
 
+  if (error instanceof systemService.SystemInUseError) {
+    return new Response(
+      JSON.stringify({ error: error.message }),
+      {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+  }
+
   if (error instanceof systemService.ProxyJumpDependencyError) {
     return new Response(
       JSON.stringify({
@@ -624,9 +635,52 @@ systems.put("/dashboard-groups/:id", async (c) => {
   try {
     systemService.updateDashboardGroup(id, body.name);
   } catch (error) {
+    if (error instanceof systemService.DashboardGroupInUseError) return c.json({ error: error.message }, 409);
     const message = error instanceof Error ? error.message : "Failed to update dashboard group";
     return c.json({ error: message }, error instanceof Error && message.includes("not found") ? 404 : 400);
   }
+  return c.json({ status: "ok" });
+});
+
+function parseGroupScriptAssignment(
+  value: unknown,
+): groupScriptService.DashboardGroupScriptAssignment | null | undefined {
+  if (value === null) return null;
+  const raw = asObject(value);
+  if (!raw || typeof raw.scriptId !== "string" || !raw.scriptId) return undefined;
+  if (raw.allSystems === true) {
+    return raw.systemId === undefined || raw.systemId === null ? { scriptId: raw.scriptId, allSystems: true } : undefined;
+  }
+  if (raw.allSystems !== undefined && raw.allSystems !== false) return undefined;
+  const systemId = parseId(String(raw.systemId));
+  if (!systemId) return undefined;
+  return { scriptId: raw.scriptId, systemId };
+}
+
+systems.put("/dashboard-groups/:id/scripts", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid group ID" }, 400);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) return c.json({ error: "Invalid request body" }, 400);
+  const preUpgrade = parseGroupScriptAssignment(body.preUpgrade);
+  const postUpgrade = parseGroupScriptAssignment(body.postUpgrade);
+  if (preUpgrade === undefined || postUpgrade === undefined) {
+    return c.json({ error: "preUpgrade and postUpgrade must be null or include scriptId and either systemId or allSystems: true" }, 400);
+  }
+  try {
+    groupScriptService.setDashboardGroupScripts(id, { preUpgrade, postUpgrade });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to save group scripts";
+    return c.json({ error: message }, message.includes("Dashboard group not found") ? 404 : 400);
+  }
+  return c.json({ status: "ok" });
+});
+
+systems.post("/dashboard-groups/:id/dismiss-post-upgrade-pending", (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid group ID" }, 400);
+  if (!systemService.getDashboardGroup(id)) return c.json({ error: "Dashboard group not found" }, 404);
+  systemService.setDashboardGroupPostUpgradePending(id, false);
   return c.json({ status: "ok" });
 });
 
@@ -637,7 +691,8 @@ systems.delete("/dashboard-groups/:id", async (c) => {
     systemService.deleteDashboardGroup(id);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to delete dashboard group";
-    return c.json({ error: message }, error instanceof Error && message.includes("not found") ? 404 : 400);
+    const status = message.includes("not found") ? 404 : message.includes("queued or running") ? 409 : 400;
+    return c.json({ error: message }, status);
   }
   return c.json({ status: "ok" });
 });
@@ -1458,9 +1513,10 @@ systems.post("/:id/revoke-host-key", (c) => {
 systems.delete("/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
-  outputStream.removeStream(id);
   try {
     systemService.deleteSystem(id);
+    // Only once it is gone: a refused delete keeps the output of the operation that blocked it.
+    outputStream.removeStream(id);
     clearPackageInfoCache();
   } catch (error) {
     const response = getSystemWriteErrorResponse(error);

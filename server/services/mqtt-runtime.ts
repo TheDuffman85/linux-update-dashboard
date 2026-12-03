@@ -141,6 +141,8 @@ function isMutatingOperation(type: string | undefined): boolean {
     type === "package_manager_repair" ||
     type === "restart_services" ||
     type === "post_upgrade" ||
+    type === "group_pre_upgrade" ||
+    type === "group_post_upgrade" ||
     type === "custom_action"
   );
 }

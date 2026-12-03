@@ -9,6 +9,7 @@ import * as scheduleService from "./schedule-service";
 import * as scriptService from "./script-service";
 import * as systemService from "./system-service";
 import * as updateService from "./update-service";
+import * as upgradeBatchService from "./upgrade-batch-service";
 import { logger } from "../logger";
 import type {
   AutoremoveScheduleConfig,
@@ -220,26 +221,56 @@ async function runUpdateSchedule(
     let upgraded = 0;
     let upgradeWarnings = 0;
     let upgradeFailures = 0;
-    for (const id of upgradeIds) {
-      const result = await updateService.applyUpgradeAll(id);
-      if (result.success) {
-        upgraded += 1;
-        if (result.warning) upgradeWarnings += 1;
-      } else {
-        upgradeFailures += 1;
+    let groupScriptFailures = 0;
+    let groupScriptWarnings = 0;
+    // Runs as a batch, so group and system priorities and group scripts apply
+    // as they do for Upgrade All. A system that a batch already upgrades is skipped.
+    const batchIds = upgradeIds.filter((id) => !upgradeBatchService.getQueuedOrRunningOperation(id));
+    if (batchIds.length > 0) {
+      const { batchId } = upgradeBatchService.createUpgradeBatch(
+        batchIds.map((systemId) => ({ systemId })),
+        { autoRun: false, scheduled: true },
+      );
+      await upgradeBatchService.waitForUpgradeBatch(batchId);
+      for (const result of upgradeBatchService.getUpgradeBatchResults(batchId)) {
+        if (result.status === "success" || result.status === "warning") {
+          upgraded += 1;
+          if (result.status === "warning") upgradeWarnings += 1;
+        } else {
+          upgradeFailures += 1;
+        }
       }
+      // A group script that did not pass can leave the group out of service even
+      // when every upgrade succeeded. Each group counts once, since a failed
+      // pre-upgrade script also cancels the group's post-upgrade script.
+      const failedGroups = new Set<number | null>();
+      const warnedGroups = new Set<number | null>();
+      for (const result of upgradeBatchService.getUpgradeBatchGroupScriptResults(batchId)) {
+        if (result.status === "warning") warnedGroups.add(result.groupId);
+        else if (result.status !== "success") failedGroups.add(result.groupId);
+      }
+      groupScriptFailures = failedGroups.size;
+      groupScriptWarnings = Array.from(warnedGroups).filter((groupId) => !failedGroups.has(groupId)).length;
     }
 
     const status =
-      failedIds.length === 0 && upgradeFailures === 0 && upgradeWarnings === 0
+      failedIds.length === 0 &&
+      upgradeFailures === 0 &&
+      upgradeWarnings === 0 &&
+      groupScriptFailures === 0 &&
+      groupScriptWarnings === 0
         ? "success"
         : upgraded > 0 || checkedIds.length > 0
           ? "warning"
           : "failed";
-    const skipped = Math.max(0, checkedIds.length - upgradeIds.length);
+    const skipped = Math.max(0, checkedIds.length - batchIds.length);
     const message = `Checked ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}, upgraded ${upgraded}, skipped ${skipped}${
       failedIds.length || upgradeFailures
         ? `, ${failedIds.length + upgradeFailures} failed`
+        : ""
+    }${
+      groupScriptFailures
+        ? `, group scripts failed in ${groupScriptFailures} group${groupScriptFailures === 1 ? "" : "s"}`
         : ""
     }`;
     scheduleService.markScheduleFinished(schedule.id, status, message);

@@ -231,6 +231,42 @@ export const dashboardGroups = sqliteTable("dashboard_groups", {
   name: text("name").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
   updatePriority: integer("update_priority").notNull().default(1),
+  /**
+   * A pre-upgrade script that runs once on `preUpgradeSystemId` before a batch
+   * upgrades any system of the group, for example to stop a cluster manager.
+   */
+  preUpgradeScriptId: text("pre_upgrade_script_id"),
+  preUpgradeSystemId: integer("pre_upgrade_system_id").references(
+    (): AnySQLiteColumn => systems.id,
+    { onDelete: "set null" },
+  ),
+  /**
+   * 1 when the pre-upgrade script runs on each of the group's systems that the batch
+   * upgrades, in parallel, instead of once on `preUpgradeSystemId`, which is then null.
+   */
+  preUpgradeAllSystems: integer("pre_upgrade_all_systems").notNull().default(0),
+  /** A post-upgrade script that runs once on `postUpgradeSystemId` after the group's upgrades. */
+  postUpgradeScriptId: text("post_upgrade_script_id"),
+  postUpgradeSystemId: integer("post_upgrade_system_id").references(
+    (): AnySQLiteColumn => systems.id,
+    { onDelete: "set null" },
+  ),
+  /** Like `preUpgradeAllSystems`, for the post-upgrade script. */
+  postUpgradeAllSystems: integer("post_upgrade_all_systems").notNull().default(0),
+  /** Set while the group's post-upgrade script still has to run after a batch. */
+  postUpgradePendingAt: text("post_upgrade_pending_at"),
+  /**
+   * JSON array of `{ systemId, name }` for the systems whose batches still need the
+   * post-upgrade script, so running it from the dashboard covers those systems and no
+   * others. Matched by ID, since systems can share a name.
+   */
+  postUpgradePendingSystems: text("post_upgrade_pending_systems"),
+  /**
+   * JSON array of `{ systemId, name }` for the group's systems whose upgrade may still
+   * be running because the dashboard lost track of it. No batch runs the group's
+   * post-upgrade script until it is run from the dashboard or the warning is dismissed.
+   */
+  upgradeUnknownSystems: text("upgrade_unknown_systems"),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -413,9 +449,35 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   batchId: integer("batch_id")
     .notNull()
     .references(() => upgradeBatches.id, { onDelete: "cascade" }),
+  /** For a group script, the system the script runs on. */
   systemId: integer("system_id")
     .notNull()
     .references(() => systems.id, { onDelete: "cascade" }),
+  /**
+   * "upgrade" upgrades the system. "group_pre" and "group_post" run the group's
+   * pre- or post-upgrade script before or after the group's upgrades.
+   */
+  kind: text("kind").notNull().default("upgrade"),
+  /** The group script that runs, for "group_pre" and "group_post", fixed when the batch is created. */
+  scriptId: text("script_id"),
+  /**
+   * 1 for a group script that runs on each of the group's systems in the batch: this
+   * run covers its own system, so the post-upgrade script owed after it is owed only
+   * to that system.
+   */
+  allSystems: integer("all_systems").notNull().default(0),
+  /**
+   * JSON `{ operation, systemNames }` for a group post-upgrade script run from the
+   * dashboard: the systems of the batches that left it pending. Batch scripts take
+   * their systems from the batch instead.
+   */
+  scriptScope: text("script_scope"),
+  /**
+   * The system's name when the batch was created, for an "upgrade". The group's
+   * scripts get these names, so a rename mid-batch cannot point the post-upgrade
+   * script, or a retry of it, at another target than the pre-upgrade script.
+   */
+  systemName: text("system_name"),
   groupId: integer("group_id").references(() => dashboardGroups.id, {
     onDelete: "set null",
   }),
@@ -437,6 +499,11 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   preUpgradeUpdateCount: integer("pre_upgrade_update_count"),
   hookProgress: text("hook_progress"),
   hookFailed: integer("hook_failed").notNull().default(0),
+  /**
+   * 1 when the dashboard lost track of the upgrade before it ended, so it may still
+   * be running on the host and the group's post-upgrade script must wait.
+   */
+  upgradeStateUnknown: integer("upgrade_state_unknown").notNull().default(0),
   error: text("error"),
   createdAt: text("created_at")
     .notNull()

@@ -42,7 +42,10 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("POST", "/api/systems/:id/post-upgrade-script/run", "updates:apply"),
   allow("POST", "/api/systems/:id/custom-actions/:actionId/run", "updates:apply"),
 
+  allow("POST", "/api/systems/dashboard-groups/:id/post-upgrade-script/run", "updates:apply"),
+
   allow("POST", "/api/systems/dashboard-groups", "systems:organize"),
+  allow("POST", "/api/systems/dashboard-groups/:id/dismiss-post-upgrade-pending", "systems:organize"),
   allow("PUT", "/api/systems/dashboard-groups/reorder", "systems:organize"),
   allow("PUT", "/api/systems/dashboard-groups/systems", "systems:organize"),
   allow("PUT", "/api/systems/dashboard-groups/update-priority", "systems:organize"),
@@ -73,6 +76,7 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("DELETE", "/api/systems/:id", "systems:remove"),
 
   block("PUT", "/api/systems/:id/script-overrides", "API tokens cannot modify script overrides"),
+  block("PUT", "/api/systems/dashboard-groups/:id/scripts", "API tokens cannot modify group scripts"),
   block("PUT", "/api/systems/:id/repository-sources", "API tokens cannot modify repository sources"),
 ];
 
