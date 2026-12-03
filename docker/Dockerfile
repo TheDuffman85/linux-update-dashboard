@@ -1,10 +1,14 @@
 ARG NODE_VERSION=24.23.0
-FROM node:${NODE_VERSION}-trixie-slim AS base
+# Runtime base: Debian packages patched with the latest security updates
+# (the upstream node image can lag behind trixie-security, e.g. libzstd1).
+FROM node:${NODE_VERSION}-trixie-slim AS runtime
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+FROM runtime AS base
 RUN npm install --global pnpm@12.25.1
 
 # Production dependencies, installed per target platform because they include
@@ -21,6 +25,7 @@ RUN pnpm install --frozen-lockfile --prod
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-trixie-slim AS build
 WORKDIR /app
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install --global pnpm@12.25.1
@@ -45,8 +50,14 @@ RUN pnpm run check \
     && pnpm run test \
     && pnpm run build
 
-# Production image
-FROM base AS production
+# Production image. The app runs with plain node, so the package managers
+# (npm, corepack, pnpm) and their bundled dependencies (e.g. glob) are removed
+# to shrink the attack surface.
+FROM runtime AS production
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+        /usr/local/lib/node_modules/pnpm \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+        /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg
 ARG APP_VERSION=""
 ARG APP_BUILD_DATE=""
 ARG APP_COMMIT_HASH=""

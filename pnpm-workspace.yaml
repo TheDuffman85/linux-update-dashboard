@@ -3,3 +3,9 @@ allowBuilds:
   cpu-features: true
   esbuild: true
   ssh2: true
+
+overrides:
+  # prettier-plugin-sh pins ^0.5.4, whose native binary is built with Go 1.24
+  # and old buildkit/x/mod releases flagged by Trivy. 1.0.0 is rebuilt with
+  # Go 1.26.11, buildkit 0.33.0 and x/mod 0.41.0.
+  "@reteps/dockerfmt": 1.0.0
