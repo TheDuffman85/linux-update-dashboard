@@ -1,32 +1,45 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "child_process";
 import { randomBytes } from "crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { systems, updateHistory } from "../../server/db/schema";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import { initSSHManager } from "../../server/ssh/connection";
 import {
+  NEEDRESTART_COMMAND,
+  NEEDRESTART_SCAN_SCRIPT,
   SERVICE_RESTART_CLASSIFIER_AWK,
   SERVICE_RESTART_SCAN_COMMAND,
   SERVICE_RESTART_SCAN_SCRIPT,
   SYSTEM_INFO_CMD,
+  mergeNeedrestartScan,
+  parseNeedrestartScan,
   parseServiceRestartScan,
   parseServiceRestartSection,
   parseSystemInfo,
+  type NeedrestartScan,
 } from "../../server/ssh/system-info";
 import { buildCommandReference, normalizeCommandForSudoers } from "../../server/services/command-reference";
-import { renderCommandTemplate, resolveRuntimeSteps } from "../../server/services/script-service";
+import {
+  buildOperationKey,
+  createScript,
+  getBuiltinScripts,
+  hasCustomRestartScript,
+  renderCommandTemplate,
+  resolveRuntimeSteps,
+  setSystemOverrides,
+} from "../../server/services/script-service";
 import { buildSudoersPreview } from "../../server/services/sudoers-preview";
 import * as systemService from "../../server/services/system-service";
 import { RestartServicesRequestError, restartServices } from "../../server/services/update-service";
 import systemsRoutes from "../../server/routes/systems";
 import { createCredential } from "../../server/services/credential-service";
-import type { ServiceRestartInfo } from "../../shared/service-restart";
+import { isNeedrestartProblem, type ServiceRestartInfo } from "../../shared/service-restart";
 
 const OS_SECTION = "===OS===\nNAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 12\"\nID=debian\n";
 
@@ -47,6 +60,14 @@ function scan(units: string[]): ServiceRestartInfo {
     sessionProcessCount: 0,
     otherProcesses: [],
   };
+}
+
+function nrScan(
+  status: NeedrestartScan["status"],
+  services: string[],
+  flags: Partial<Pick<NeedrestartScan, "managerNeedsReexec" | "userManagers">> = {},
+): NeedrestartScan {
+  return { status, services, managerNeedsReexec: false, userManagers: false, ...flags };
 }
 
 describe("service restart detection", () => {
@@ -143,6 +164,130 @@ describe("service restart detection", () => {
     }
   });
 
+  test("ignores mappings without execute permission, such as deleted .NET assemblies", () => {
+    const proc = mkdtempSync(join(tmpdir(), "ludash-fake-proc-"));
+    try {
+      for (const [pid, unit] of [[700, "requestrr.service"], [812, "nginx.service"]] as const) {
+        mkdirSync(join(proc, String(pid)));
+        writeFileSync(join(proc, String(pid), "cgroup"), `0::/system.slice/${unit}\n`);
+        writeFileSync(join(proc, String(pid), "comm"), "x\n");
+      }
+      const input = [
+        "/proc/700/maps:7f00-7f01 r--p 00000000 08:01 55 /opt/requestrr/config/tmp/slashcommandsbuilder-35ee.dll (deleted)",
+        "/proc/812/maps:7f00-7f01 r--p 00000000 08:01 123 /usr/lib/libssl.so.3 (deleted)",
+        "/proc/812/maps:7f01-7f02 r-xp 00001000 08:01 123 /usr/lib/libssl.so.3 (deleted)",
+        "/proc/1/root",
+      ].join("\n");
+
+      const output = execFileSync("awk", ["-v", "self=0", "-v", `proc=${proc}`, SERVICE_RESTART_CLASSIFIER_AWK], { input })
+        .toString().trim().split("\n");
+
+      expect(output).toEqual(["SERVICE\tnginx.service\t812\tx\t/usr/lib/libssl.so.3"]);
+    } finally {
+      rmSync(proc, { recursive: true, force: true });
+    }
+  });
+
+  test("runs needrestart in batch and advanced mode by absolute path as its own sudo command", () => {
+    // Advanced mode, because a configured easy mode lists no services even in batch mode.
+    expect(NEEDRESTART_COMMAND).toBe("/usr/sbin/needrestart -b -m a");
+    expect(NEEDRESTART_SCAN_SCRIPT).toContain(`sudo -S -p '' ${NEEDRESTART_COMMAND} 2>/dev/null\n`);
+    expect(normalizeCommandForSudoers(NEEDRESTART_SCAN_SCRIPT)).toBe(NEEDRESTART_COMMAND);
+    expect(SERVICE_RESTART_SCAN_SCRIPT).not.toContain(NEEDRESTART_COMMAND);
+    execFileSync("sh", ["-n"], { input: NEEDRESTART_SCAN_SCRIPT });
+  });
+
+  test("tells sudo refusals, tool failures, and failed scans apart, whoever runs the tests", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ludash-needrestart-"));
+    try {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      for (const tool of ["grep", "sed", "head"]) {
+        const path = execFileSync("sh", ["-c", `command -v ${tool}`]).toString().trim();
+        symlinkSync(path, join(bin, tool));
+      }
+      const header = 'echo "NEEDRESTART-VER: 3.6"\necho "NEEDRESTART-SVC: kometa-webui.service"\n';
+      // id and sudo are stubs, so the branch does not depend on the user running
+      // the tests (CI builds as root). The sudo stub drops -S -p '' and runs the rest.
+      const run = (options: { uid: number; sudo?: "allow" | "refuse"; needrestart: string }) => {
+        writeFileSync(join(bin, "id"), `#!/bin/sh\necho ${options.uid}\n`, { mode: 0o755 });
+        rmSync(join(bin, "sudo"), { force: true });
+        if (options.sudo) {
+          writeFileSync(join(bin, "sudo"), options.sudo === "allow"
+            ? '#!/bin/sh\nshift 3\nexec "$@"\n'
+            : '#!/bin/sh\necho "Sorry, user updater is not allowed to execute this." >&2\nexit 1\n', { mode: 0o755 });
+        }
+        const fake = join(dir, "needrestart");
+        writeFileSync(fake, `#!/bin/sh\n${options.needrestart}`, { mode: 0o755 });
+        const script = NEEDRESTART_SCAN_SCRIPT.replaceAll("/usr/sbin/needrestart", fake);
+        return parseNeedrestartScan(execFileSync("/bin/sh", ["-c", script], { env: { PATH: bin } }).toString());
+      };
+      const found = ["kometa-webui.service"];
+
+      expect(run({ uid: 0, needrestart: header })).toEqual(nrScan("ok", found));
+      expect(run({ uid: 1000, sudo: "allow", needrestart: header })).toEqual(nrScan("ok", found));
+      expect(run({ uid: 1000, needrestart: header })).toEqual(nrScan("partial", found));
+      expect(run({ uid: 1000, sudo: "refuse", needrestart: header })).toEqual(nrScan("not_started", []));
+      // needrestart prints its version before it scans; a later error voids the list.
+      expect(run({ uid: 0, needrestart: `${header}exit 2\n` })).toEqual(nrScan("failed", []));
+      expect(run({ uid: 1000, sudo: "allow", needrestart: `${header}exit 2\n` })).toEqual(nrScan("failed", []));
+      // Through sudo, a start failure looks like a refusal; even exit status 1
+      // can be either, so both get the same status that names both causes.
+      expect(run({ uid: 1000, sudo: "allow", needrestart: 'echo "Can\'t locate NeedRestart.pm" >&2\nexit 1\n' }))
+        .toEqual(nrScan("not_started", []));
+      expect(run({ uid: 1000, sudo: "allow", needrestart: "exit 255\n" })).toEqual(nrScan("not_started", []));
+      // As root it cannot be sudo, so a start failure is a failure.
+      expect(run({ uid: 0, needrestart: "exit 1\n" })).toEqual(nrScan("failed", []));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("parses needrestart's services and drops them when it could not run as root", () => {
+    const output = (status: string, lines: string[]) =>
+      ["noise", "===NEEDRESTART===", `STATUS=${status}`, ...lines, "===OS===", "kometa.service"].join("\n");
+
+    expect(parseNeedrestartScan("")).toBeNull();
+    expect(parseNeedrestartScan(output("ok", ["kometa-webui.service", "bad;name", "kometa-webui.service", "nginx"])))
+      .toEqual(nrScan("ok", ["kometa-webui.service", "nginx"]));
+    expect(parseNeedrestartScan(output("partial", ["kometa-webui.service"])))
+      .toEqual(nrScan("partial", ["kometa-webui.service"]));
+    expect(parseNeedrestartScan(output("not_started", ["kometa-webui.service"]))).toEqual(nrScan("not_started", []));
+    expect(parseNeedrestartScan(output("missing", []))).toEqual(nrScan("missing", []));
+    expect(isNeedrestartProblem("missing")).toBe(true);
+    expect(isNeedrestartProblem("ok")).toBe(false);
+    expect(parseNeedrestartScan(output("bogus", ["x.service"]))).toEqual(nrScan("failed", []));
+  });
+
+  test("keeps needrestart's PID 1 and user manager entries out of the services", () => {
+    const output = (status: string) => ["===NEEDRESTART===", `STATUS=${status}`,
+      "systemd-manager", "systemd-user", "nginx.service"].join("\n");
+    const parsed = parseNeedrestartScan(output("ok"));
+    expect(parsed).toEqual(nrScan("ok", ["nginx.service"], { managerNeedsReexec: true, userManagers: true }));
+    expect(parseNeedrestartScan(["===NEEDRESTART===", "STATUS=ok", "sysv-init"].join("\n")))
+      .toEqual(nrScan("ok", [], { managerNeedsReexec: true }));
+    // A refused needrestart reports nothing, its PID 1 finding included.
+    expect(parseNeedrestartScan(output("not_started"))).toEqual(nrScan("not_started", []));
+
+    const merged = mergeNeedrestartScan(scan([]), parsed);
+    expect(merged.services.map((service) => service.unit)).toEqual(["nginx.service"]);
+    expect(merged).toMatchObject({ managerNeedsReexec: true, sessionProcessCount: 1 });
+    // The /proc scan's own session count is kept when it found more.
+    const withSessions = mergeNeedrestartScan({ ...scan([]), sessionProcessCount: 4 }, nrScan("ok", [], { userManagers: true }));
+    expect(withSessions).toMatchObject({ managerNeedsReexec: false, sessionProcessCount: 4, services: [] });
+  });
+
+  test("adds needrestart's services to the scan without replacing what the scan found", () => {
+    const merged = mergeNeedrestartScan(scan(["nginx.service"]), nrScan("ok", ["nginx.service", "kometa-webui.service"]));
+
+    expect(merged.needrestart).toBe("ok");
+    expect(merged.services).toEqual([
+      { unit: "kometa-webui.service", processes: [], files: [], needrestartOnly: true },
+      scan(["nginx.service"]).services[0],
+    ]);
+    expect(mergeNeedrestartScan(scan([]), null)).toMatchObject({ needrestart: "failed", services: [] });
+  });
+
   test("reports a refused or partial scan", () => {
     expect(parseServiceRestartSection("INIT=systemd\nSTATUS=denied").status).toBe("denied");
     expect(parseServiceRestartSection("INIT=openrc\nSTATUS=partial")).toMatchObject({ status: "partial", init: "openrc" });
@@ -195,6 +340,7 @@ describe("restart services script", () => {
       "rc-service --ifstarted <service> restart",
     ]);
     expect(reference.sudoers.some((entry) => entry.command === SERVICE_RESTART_SCAN_COMMAND)).toBe(true);
+    expect(reference.sudoers.some((entry) => entry.command === NEEDRESTART_COMMAND)).toBe(false);
 
     const preview = buildSudoersPreview({
       username: "updater",
@@ -218,6 +364,28 @@ describe("restart services script", () => {
     // rc-service is not on this host, and invalid names never become rules.
     expect(preview.content).not.toContain("rc-service");
     expect(preview.content).not.toContain("bad name");
+  });
+});
+
+describe("needrestart sudoers rule", () => {
+  test("is an active exact rule only while needrestart is turned on", () => {
+    const system = {
+      pkgManager: "apt",
+      detectedPkgManagers: JSON.stringify(["apt"]),
+      disabledPkgManagers: null,
+    };
+    expect(buildCommandReference({ ...system, serviceRestartNeedrestart: 1 }).sudoers
+      .some((entry) => entry.command === NEEDRESTART_COMMAND)).toBe(false);
+
+    const reference = buildCommandReference({ ...system, serviceRestartEnabled: 1, serviceRestartNeedrestart: 1 });
+    expect(reference.exact.some((entry) => entry.id === "service-restart-needrestart")).toBe(true);
+    const preview = buildSudoersPreview({
+      username: "updater",
+      commandReference: reference,
+      executablePaths: new Map([["find", "/usr/bin/find"]]),
+      restartServices: [],
+    });
+    expect(preview.content).toContain("\nupdater ALL=(root) NOPASSWD: /usr/sbin/needrestart -b -m a\n");
   });
 });
 
@@ -450,10 +618,155 @@ describe("restartServices", () => {
     systemService.updateSystem(systemId, { name: system.name, hostname: system.hostname, port: system.port, credentialId });
     expect(systemService.getSystem(systemId)?.serviceRestartCount).toBe(1);
 
-    systemService.updateSystem(systemId, { name: system.name, hostname: "other.local", port: system.port, credentialId });
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    // The form still carries the old value; a new host needs a fresh opt-in anyway.
+    systemService.updateSystem(systemId, {
+      name: system.name, hostname: "other.local", port: system.port, credentialId, serviceRestartNeedrestart: true,
+    });
     const updated = systemService.getSystem(systemId);
     expect(updated?.serviceRestartInfo).toBeNull();
     expect(updated?.serviceRestartCount).toBe(0);
+    expect(updated?.serviceRestartNeedrestart).toBe(0);
+  });
+
+  test("keeps needrestart when an edit leaves the SSH target alone", () => {
+    const systemId = createSystem([]);
+    const system = systemService.getSystem(systemId)!;
+    const credentialId = createCredential({
+      name: "Root", kind: "usernamePassword", payload: { username: "root", password: "secret" },
+    });
+    getDb().update(systems).set({ credentialId, serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+
+    systemService.updateSystem(systemId, { name: "Renamed", hostname: system.hostname, port: system.port, credentialId });
+
+    expect(systemService.getSystem(systemId)?.serviceRestartNeedrestart).toBe(1);
+  });
+
+  test("refuses built-in restarts on hosts with neither systemd nor OpenRC", async () => {
+    const systemId = createSystem([]);
+    const info = { ...mergeNeedrestartScan(scan([]), nrScan("ok", ["apache2"])), init: "other" as const };
+    getDb().update(systems)
+      .set({ serviceRestartNeedrestart: 1, serviceRestartInfo: JSON.stringify(info) })
+      .where(eq(systems.id, systemId))
+      .run();
+
+    await expect(restartServices(systemId, ["apache2"])).rejects.toThrow(/neither systemd nor OpenRC/);
+  });
+
+  test("lets a custom restart script restart services on other init systems", () => {
+    const systemId = createSystem([]);
+    expect(hasCustomRestartScript(systemId)).toBe(false);
+    const script = createScript({
+      name: "SysV restart",
+      type: "system",
+      operation: "restart_services",
+      steps: [{ label: "Restart", command: "sudo -S -p '' service {{service}} restart" }],
+    });
+    setSystemOverrides(systemId, { [buildOperationKey("restart_services", null)]: script.id });
+    expect(hasCustomRestartScript(systemId)).toBe(true);
+  });
+
+  test("keeps an unchanged copy of the built-in restart script blocked on other init systems", () => {
+    const systemId = createSystem([]);
+    const builtin = getBuiltinScripts().find((script) => script.operation === "restart_services")!;
+    const copy = createScript({
+      name: "Copy of restart services",
+      type: "system",
+      operation: "restart_services",
+      steps: builtin.steps.map((step) => ({ ...step, label: "Relabeled" })),
+    });
+    setSystemOverrides(systemId, { [buildOperationKey("restart_services", null)]: copy.id });
+
+    expect(hasCustomRestartScript(systemId)).toBe(false);
+  });
+
+  test("discards scans and needrestart behind a jump host that now points elsewhere", () => {
+    const credentialId = createCredential({
+      name: "Root", kind: "usernamePassword", payload: { username: "root", password: "secret" },
+    });
+    const insert = (name: string, proxyJumpSystemId: number | null) => getDb().insert(systems).values({
+      name,
+      hostname: `${name}.local`,
+      port: 22,
+      authType: "password",
+      username: "root",
+      credentialId,
+      proxyJumpSystemId,
+      serviceRestartEnabled: 1,
+      serviceRestartNeedrestart: 1,
+      serviceRestartInfo: JSON.stringify(
+        mergeNeedrestartScan(scan(["nginx.service"]), nrScan("ok", ["kometa-webui.service"])),
+      ),
+      serviceRestartCount: 2,
+    }).returning({ id: systems.id }).get().id;
+    const jump = insert("jump", null);
+    const target = insert("target", jump);
+    const behindTarget = insert("behind-target", target);
+    const unrelated = insert("unrelated", null);
+    const needrestart = (id: number) => systemService.getSystem(id)?.serviceRestartNeedrestart;
+
+    // Renaming the jump host leaves every target where it was.
+    systemService.updateSystem(jump, { name: "jump renamed", hostname: "jump.local", port: 22, credentialId });
+    expect([jump, target, behindTarget].map(needrestart)).toEqual([1, 1, 1]);
+
+    systemService.updateSystem(jump, { name: "jump", hostname: "new-jump.local", port: 22, credentialId });
+
+    expect([jump, target, behindTarget, unrelated].map(needrestart)).toEqual([0, 0, 0, 1]);
+    // Their scans may describe the machines the old jump host reached.
+    for (const id of [target, behindTarget]) {
+      expect(systemService.getSystem(id)).toMatchObject({ serviceRestartInfo: null, serviceRestartCount: 0 });
+    }
+    expect(systemService.getSystem(unrelated)?.serviceRestartCount).toBe(2);
+  });
+
+  test("drops a refresh that ran through a jump host that moved meanwhile", async () => {
+    const credentialId = createCredential({
+      name: "Root", kind: "usernamePassword", payload: { username: "root", password: "secret" },
+    });
+    const jump = getDb().insert(systems).values({
+      name: "jump", hostname: "jump.local", port: 22, authType: "password", username: "root", credentialId,
+    }).returning({ id: systems.id }).get().id;
+    const target = getDb().insert(systems).values({
+      name: "target", hostname: "target.local", port: 22, authType: "password", username: "root",
+      proxyJumpSystemId: jump, serviceRestartEnabled: 1,
+    }).returning({ id: systems.id }).get().id;
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) {
+        // The jump host is pointed elsewhere while the scan runs through it.
+        systemService.updateSystem(jump, { name: "jump", hostname: "new-jump.local", port: 22, credentialId });
+        return { stdout: restartSection(["SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libssl.so.3"]), stderr: "", exitCode: 0 };
+      }
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(target, sshManager, {} as never);
+
+    expect(systemService.getSystem(target)).toMatchObject({ serviceRestartInfo: null, serviceRestartCount: 0 });
+  });
+
+  test("turns needrestart off behind a jump host whose trusted key changes", () => {
+    const jump = createSystem([]);
+    const target = getDb().insert(systems).values({
+      name: "Target",
+      hostname: "target.local",
+      port: 22,
+      authType: "password",
+      username: "root",
+      proxyJumpSystemId: jump,
+      serviceRestartNeedrestart: 1,
+    }).returning({ id: systems.id }).get().id;
+
+    systemService.persistTrustedHostKey(jump, {
+      role: "jump",
+      host: "debian.local",
+      port: 22,
+      algorithm: "ssh-ed25519",
+      fingerprintSha256: "SHA256:new",
+      rawKey: "AAAA",
+    });
+
+    expect(systemService.getSystem(target)?.serviceRestartNeedrestart).toBe(0);
   });
 
   test("ignores a scan from a host the system no longer points at", async () => {
@@ -540,6 +853,122 @@ describe("restartServices", () => {
     expect(system?.serviceRestartCount).toBe(1);
     expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.services.map((service) => service.unit))
       .toEqual(["dbus.service", "nginx.service"]);
+  });
+
+  test("adds services from needrestart when it is turned on", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      if (command === NEEDRESTART_SCAN_SCRIPT) {
+        return { stdout: "===NEEDRESTART===\nSTATUS=ok\nkometa-webui.service\nnginx.service\n", stderr: "", exitCode: 0 };
+      }
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) {
+        return { stdout: restartSection(["SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libssl.so.3"]), stderr: "", exitCode: 0 };
+      }
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+
+    expect(commands).toEqual([SERVICE_RESTART_SCAN_SCRIPT, NEEDRESTART_SCAN_SCRIPT, SYSTEM_INFO_CMD]);
+    const system = systemService.getSystem(systemId);
+    const info = systemService.parseServiceRestartInfo(system?.serviceRestartInfo);
+    expect(info?.needrestart).toBe("ok");
+    expect(info?.services.map((service) => [service.unit, service.needrestartOnly === true])).toEqual([
+      ["kometa-webui.service", true],
+      ["nginx.service", false],
+    ]);
+    expect(system?.serviceRestartCount).toBe(2);
+  });
+
+  test("does not launch needrestart when it was turned off during the scan", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) {
+        // Turned off while the /proc scan runs.
+        getDb().update(systems).set({ serviceRestartNeedrestart: 0 }).where(eq(systems.id, systemId)).run();
+        return { stdout: restartSection([]), stderr: "", exitCode: 0 };
+      }
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+
+    expect(commands).toEqual([SERVICE_RESTART_SCAN_SCRIPT, SYSTEM_INFO_CMD]);
+  });
+
+  test("keeps the scan when needrestart fails, and does not ask it while turned off", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      if (command === NEEDRESTART_SCAN_SCRIPT) throw new Error("Command timed out");
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) {
+        return { stdout: restartSection(["SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libssl.so.3"]), stderr: "", exitCode: 0 };
+      }
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    let info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    expect(info).toMatchObject({ status: "ok", needrestart: "failed", services: [{ unit: "nginx.service" }] });
+
+    getDb().update(systems).set({ serviceRestartNeedrestart: 0 }).where(eq(systems.id, systemId)).run();
+    commands.length = 0;
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    expect(commands).not.toContain(NEEDRESTART_SCAN_SCRIPT);
+    info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    expect(info?.needrestart).toBeUndefined();
+  });
+
+  test("leaves needrestart off unless a system opts in", () => {
+    // It runs as root, and unpatched releases allow a local privilege escalation.
+    expect(systemService.getSystem(createSystem([]))?.serviceRestartNeedrestart).toBe(0);
+  });
+
+  test("drops needrestart's findings when it is turned off", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const info = mergeNeedrestartScan(scan(["nginx.service"]), nrScan("ok", ["kometa-webui.service"]));
+    getDb().update(systems)
+      .set({ serviceRestartNeedrestart: 1, serviceRestartInfo: JSON.stringify(info), serviceRestartCount: 2 })
+      .where(eq(systems.id, systemId))
+      .run();
+    const credentialId = createCredential({
+      name: "root", kind: "usernamePassword", payload: { username: "root", password: "secret" },
+    });
+    getDb().update(systems).set({ credentialId }).where(eq(systems.id, systemId)).run();
+    const system = systemService.getSystem(systemId)!;
+
+    systemService.updateSystem(systemId, {
+      name: system.name,
+      hostname: system.hostname,
+      port: system.port,
+      credentialId,
+      serviceRestartNeedrestart: false,
+    });
+
+    const updated = systemService.getSystem(systemId);
+    const kept = systemService.parseServiceRestartInfo(updated?.serviceRestartInfo);
+    expect(kept?.services.map((service) => service.unit)).toEqual(["nginx.service"]);
+    expect(kept?.needrestart).toBeUndefined();
+    expect(updated?.serviceRestartCount).toBe(1);
+  });
+
+  test("refuses services only needrestart reported while it is turned off", async () => {
+    const systemId = createSystem([]);
+    const info = mergeNeedrestartScan(scan([]), nrScan("ok", ["kometa-webui.service"]));
+    getDb().update(systems).set({ serviceRestartInfo: JSON.stringify(info) }).where(eq(systems.id, systemId)).run();
+
+    await expect(restartServices(systemId, ["kometa-webui.service"])).rejects.toThrow(/Not flagged for restart/);
   });
 
   test("runs no scan and ignores a scan section while detection is off", async () => {

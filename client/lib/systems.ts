@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
@@ -5,12 +6,13 @@ import type { HostKeyStatus } from "./host-key-status";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 
 export interface ActiveOperation {
-  type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "custom_action";
-  /** The custom action that runs, for `custom_action`. */
+  type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "group_pre_upgrade" | "group_post_upgrade" | "custom_action";
+  /** The custom action that runs, for `custom_action`, or the group script for a group script. */
   scriptId?: string;
   startedAt: string;
   phase?: "queued" | "reconnecting" | "rechecking";
   packageName?: string;
+  /** For a group script, the group's name. */
   packageNames?: string[];
   cancelRequested?: boolean;
 }
@@ -50,7 +52,7 @@ export interface System {
   osName: string | null;
   osVersion: string | null;
   osVersionCodename: string | null;
-  osLifecycleStatus: "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown";
+  osLifecycleStatus: "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown" | "disabled";
   osLifecycleEolDate: string | null;
   osLifecycleDaysUntilEol: number | null;
   osLifecycleSupportEndDate: string | null;
@@ -79,6 +81,8 @@ export interface System {
   updatePriority: number;
   hidden: number;
   repositorySourceEditingEnabled: number;
+  /** 1 when the dashboard only checks the system and never changes it. */
+  readOnly: number;
   needsReboot: number;
   /** Latest scan for services running replaced files; null when not collected. */
   serviceRestartInfo: ServiceRestartInfo | null;
@@ -88,6 +92,10 @@ export interface System {
   serviceRestartSkipPatterns: string[] | null;
   /** 1 when each refresh scans for services that need a restart. */
   serviceRestartEnabled: number;
+  /** 1 when the scan also asks needrestart, if installed. */
+  serviceRestartNeedrestart: number;
+  /** True when the system restarts services with a custom script instead of the built-in one. */
+  serviceRestartCustomScript?: boolean;
   /** 1 when the notice that offers the scan was dismissed for this system. */
   serviceRestartBannerDismissed: number;
   /** The scan problem whose warning was dismissed; null when none was. */
@@ -127,9 +135,43 @@ export interface DashboardGroup {
   name: string;
   sortOrder: number;
   updatePriority: number;
+  /** Runs once on `preUpgradeSystemId` before a batch upgrades the group's systems. */
+  preUpgradeScriptId?: string | null;
+  preUpgradeSystemId?: number | null;
+  /** 1 when the pre-upgrade script runs on each of the group's systems in the batch instead. */
+  preUpgradeAllSystems?: number;
+  /** Runs once on `postUpgradeSystemId` after the group's upgrades in a batch. */
+  postUpgradeScriptId?: string | null;
+  postUpgradeSystemId?: number | null;
+  /** 1 when the post-upgrade script runs on each of the group's systems in the batch instead. */
+  postUpgradeAllSystems?: number;
+  /** Set while the group's post-upgrade script still has to run. */
+  postUpgradePendingAt?: string | null;
+  /** The systems of the batches that still need it; running it from the dashboard covers only these. */
+  postUpgradePendingSystems?: string[];
+  /**
+   * Systems whose upgrade may still be running because the dashboard lost track of
+   * it. No batch runs the post-upgrade script until it runs from the dashboard or
+   * the warning is dismissed.
+   */
+  upgradeUnknownSystems?: DashboardGroupLostWork[];
   createdAt: string;
   updatedAt: string;
 }
+
+/** Work on a group's system that the dashboard lost track of, so it may still be running. */
+export interface DashboardGroupLostWork {
+  systemId: number;
+  name: string;
+  kind: "upgrade" | "script";
+  /** Sent back when the operator confirms that this work has ended. */
+  key: string;
+}
+
+/** A group script, run once on `systemId` or with `allSystems` on each of the group's systems in a batch. */
+export type DashboardGroupScriptAssignment =
+  | { scriptId: string; systemId: number; allSystems?: false }
+  | { scriptId: string; allSystems: true; systemId?: undefined };
 
 export interface DashboardGroupConfig {
   groups: DashboardGroup[];
@@ -532,6 +574,8 @@ export function useCreateSystem() {
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
       serviceRestartEnabled?: boolean;
+      serviceRestartNeedrestart?: boolean;
+      readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
       sourceSystemId?: number;
     }) => apiFetch<{ id: number }>("/systems", { method: "POST", body: JSON.stringify(data) }),
@@ -564,6 +608,8 @@ export function useUpdateSystem() {
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
       serviceRestartEnabled?: boolean;
+      serviceRestartNeedrestart?: boolean;
+      readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
     }) => apiFetch(`/systems/${id}`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {
@@ -593,10 +639,23 @@ export function useReorderSystems() {
   });
 }
 
-export function useDashboardGroups() {
+/**
+ * Polls like the dashboard's systems, so a warning a batch leaves on a group shows up
+ * without a reload, and fetches once more when the last operation ends.
+ */
+export function useDashboardGroups(hasActiveOps = false) {
+  const qc = useQueryClient();
+  const wasActive = useRef(hasActiveOps);
+  useEffect(() => {
+    if (wasActive.current && !hasActiveOps) {
+      void qc.invalidateQueries({ queryKey: ["dashboard-groups"] });
+    }
+    wasActive.current = hasActiveOps;
+  }, [hasActiveOps, qc]);
   return useQuery({
     queryKey: ["dashboard-groups"],
     queryFn: () => apiFetch<DashboardGroupConfig>("/systems/dashboard-groups"),
+    refetchInterval: hasActiveOps ? 3000 : 30_000,
   });
 }
 
@@ -663,6 +722,53 @@ export function useUpdateSystemPriority() {
         method: "PUT",
         body: JSON.stringify({ updatePriority }),
       }),
+    onSuccess: () => invalidateDashboardGroupQueries(qc),
+  });
+}
+
+export function useUpdateDashboardGroupScripts() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      groupId,
+      preUpgrade,
+      postUpgrade,
+    }: {
+      groupId: number;
+      preUpgrade: DashboardGroupScriptAssignment | null;
+      postUpgrade: DashboardGroupScriptAssignment | null;
+    }) =>
+      apiFetch(`/systems/dashboard-groups/${groupId}/scripts`, {
+        method: "PUT",
+        body: JSON.stringify({ preUpgrade, postUpgrade }),
+      }),
+    onSuccess: () => invalidateDashboardGroupQueries(qc),
+  });
+}
+
+export function useRunGroupPostUpgradeScript() {
+  const qc = useQueryClient();
+  return useMutation({
+    /**
+     * `confirmedLostWork` holds the keys of the lost work the operator confirmed as
+     * ended. The server refuses with 409 and the current list when anything else is lost.
+     */
+    mutationFn: async ({ groupId, confirmedLostWork }: { groupId: number; confirmedLostWork: string[] }) => {
+      const { jobId } = await apiFetch<{ status: string; jobId: string }>(
+        `/systems/dashboard-groups/${groupId}/post-upgrade-script/run`,
+        { method: "POST", body: JSON.stringify({ confirmedLostWork }) },
+      );
+      return pollJob<{ status: string; output: string }>(jobId, 3000);
+    },
+    onSettled: () => invalidateDashboardGroupQueries(qc),
+  });
+}
+
+export function useDismissGroupPostUpgradePending() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (groupId: number) =>
+      apiFetch(`/systems/dashboard-groups/${groupId}/dismiss-post-upgrade-pending`, { method: "POST" }),
     onSuccess: () => invalidateDashboardGroupQueries(qc),
   });
 }

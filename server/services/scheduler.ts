@@ -7,7 +7,9 @@ import * as hiddenUpdateService from "./hidden-update-service";
 import * as notificationService from "./notification-service";
 import * as scheduleService from "./schedule-service";
 import * as scriptService from "./script-service";
+import * as systemService from "./system-service";
 import * as updateService from "./update-service";
+import * as upgradeBatchService from "./upgrade-batch-service";
 import { logger } from "../logger";
 import type {
   AutoremoveScheduleConfig,
@@ -189,6 +191,10 @@ async function runRefreshSchedule(
   }
 }
 
+function formatReadOnlySkipped(count: number): string {
+  return count ? `, skipped ${count} read-only` : "";
+}
+
 async function runUpdateSchedule(
   schedule: SerializedSchedule,
   generation: number,
@@ -205,7 +211,9 @@ async function runUpdateSchedule(
     });
 
     const { checkedIds, failedIds } = await checkSystemsAndNotify(scopedIds);
+    // Read-only systems are checked like the others but never upgraded.
     const upgradeIds = checkedIds.filter((id) => {
+      if (systemService.isSystemReadOnly(id)) return false;
       const summary = hiddenUpdateService.getVisibleUpdateSummary(id);
       return summary.updateCount > 0;
     });
@@ -213,26 +221,56 @@ async function runUpdateSchedule(
     let upgraded = 0;
     let upgradeWarnings = 0;
     let upgradeFailures = 0;
-    for (const id of upgradeIds) {
-      const result = await updateService.applyUpgradeAll(id);
-      if (result.success) {
-        upgraded += 1;
-        if (result.warning) upgradeWarnings += 1;
-      } else {
-        upgradeFailures += 1;
+    let groupScriptFailures = 0;
+    let groupScriptWarnings = 0;
+    // Runs as a batch, so group and system priorities and group scripts apply
+    // as they do for Upgrade All. A system that a batch already upgrades is skipped.
+    const batchIds = upgradeIds.filter((id) => !upgradeBatchService.getQueuedOrRunningOperation(id));
+    if (batchIds.length > 0) {
+      const { batchId } = upgradeBatchService.createUpgradeBatch(
+        batchIds.map((systemId) => ({ systemId })),
+        { autoRun: false, scheduled: true },
+      );
+      await upgradeBatchService.waitForUpgradeBatch(batchId);
+      for (const result of upgradeBatchService.getUpgradeBatchResults(batchId)) {
+        if (result.status === "success" || result.status === "warning") {
+          upgraded += 1;
+          if (result.status === "warning") upgradeWarnings += 1;
+        } else {
+          upgradeFailures += 1;
+        }
       }
+      // A group script that did not pass can leave the group out of service even
+      // when every upgrade succeeded. Each group counts once, since a failed
+      // pre-upgrade script also cancels the group's post-upgrade script.
+      const failedGroups = new Set<number | null>();
+      const warnedGroups = new Set<number | null>();
+      for (const result of upgradeBatchService.getUpgradeBatchGroupScriptResults(batchId)) {
+        if (result.status === "warning") warnedGroups.add(result.groupId);
+        else if (result.status !== "success") failedGroups.add(result.groupId);
+      }
+      groupScriptFailures = failedGroups.size;
+      groupScriptWarnings = Array.from(warnedGroups).filter((groupId) => !failedGroups.has(groupId)).length;
     }
 
     const status =
-      failedIds.length === 0 && upgradeFailures === 0 && upgradeWarnings === 0
+      failedIds.length === 0 &&
+      upgradeFailures === 0 &&
+      upgradeWarnings === 0 &&
+      groupScriptFailures === 0 &&
+      groupScriptWarnings === 0
         ? "success"
         : upgraded > 0 || checkedIds.length > 0
           ? "warning"
           : "failed";
-    const skipped = Math.max(0, checkedIds.length - upgradeIds.length);
+    const skipped = Math.max(0, checkedIds.length - batchIds.length);
     const message = `Checked ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}, upgraded ${upgraded}, skipped ${skipped}${
       failedIds.length || upgradeFailures
         ? `, ${failedIds.length + upgradeFailures} failed`
+        : ""
+    }${
+      groupScriptFailures
+        ? `, group scripts failed in ${groupScriptFailures} group${groupScriptFailures === 1 ? "" : "s"}`
         : ""
     }`;
     scheduleService.markScheduleFinished(schedule.id, status, message);
@@ -253,11 +291,14 @@ async function runAutoremoveSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
-    const scopedIds = getScheduleSystemIds(schedule);
+    const scheduledIds = getScheduleSystemIds(schedule);
+    const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
+    const readOnlySkipped = scheduledIds.length - scopedIds.length;
     logger.info("Autoremove schedule running", {
       scheduleId: schedule.id,
       scheduleName: schedule.name,
       count: scopedIds.length,
+      readOnlySkipped,
     });
 
     let completed = 0;
@@ -293,7 +334,9 @@ async function runAutoremoveSchedule(
       status,
       `Ran autoremove on ${completed} system${completed === 1 ? "" : "s"}${
         failed ? `, ${failed} failed` : ""
-      }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}`,
+      }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}${
+        formatReadOnlySkipped(readOnlySkipped)
+      }`,
     );
   } catch (error) {
     logger.error("Autoremove schedule error", {
@@ -313,7 +356,9 @@ async function runRebootSchedule(
 
   try {
     const { onlyIfRequired } = schedule.config;
-    const scopedIds = getScheduleSystemIds(schedule);
+    const scheduledIds = getScheduleSystemIds(schedule);
+    const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
+    const readOnlySkipped = scheduledIds.length - scopedIds.length;
     logger.info("Reboot schedule running", {
       scheduleId: schedule.id,
       scheduleName: schedule.name,
@@ -362,7 +407,7 @@ async function runRebootSchedule(
         status,
         `Checked ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}, sent reboot to ${rebooted}, skipped ${skipped}${
           failed ? `, ${failed} failed` : ""
-        }`,
+        }${formatReadOnlySkipped(readOnlySkipped)}`,
       );
       return;
     }
@@ -373,7 +418,7 @@ async function runRebootSchedule(
       status,
       `Sent reboot to ${rebooted} system${rebooted === 1 ? "" : "s"}${
         failed ? `, ${failed} failed` : ""
-      }`,
+      }${formatReadOnlySkipped(readOnlySkipped)}`,
     );
   } catch (error) {
     logger.error("Reboot schedule error", {
@@ -398,7 +443,9 @@ async function runCustomActionSchedule(
       scheduleService.markScheduleFinished(schedule.id, "failed", "The custom action no longer exists");
       return;
     }
-    const scopedIds = getScheduleSystemIds(schedule);
+    const scheduledIds = getScheduleSystemIds(schedule);
+    const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
+    const readOnlySkipped = scheduledIds.length - scopedIds.length;
     // The schedule only runs an action where it is available, as on the system page.
     const actionIds = scopedIds.filter((id) => !!scriptService.getSystemCustomAction(id, scriptId));
     logger.info("Custom action schedule running", {
@@ -444,7 +491,7 @@ async function runCustomActionSchedule(
         failed ? `, ${failed} failed` : ""
       }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}${
         skipped ? `, skipped ${skipped} without the action` : ""
-      }`,
+      }${formatReadOnlySkipped(readOnlySkipped)}`,
     );
   } catch (error) {
     logger.error("Custom action schedule error", {
@@ -650,6 +697,8 @@ export function stop(): void {
 }
 
 export const schedulerTesting = {
+  runUpdateSchedule: (schedule: SerializedSchedule) =>
+    runUpdateSchedule(schedule, schedulerGeneration),
   runAutoremoveSchedule: (schedule: SerializedSchedule) =>
     runAutoremoveSchedule(schedule, schedulerGeneration),
   runRebootSchedule: (schedule: SerializedSchedule) =>

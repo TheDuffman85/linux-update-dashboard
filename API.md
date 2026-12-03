@@ -16,7 +16,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Limit: 25 tokens per user.
 - Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/credentials`, `/api/users`, or `/api/account`.
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
-- SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections.
+- SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
 
 Example:
@@ -148,7 +148,7 @@ update is available, and release/repository URLs when available.
 | POST   | `/api/systems/test-connection`                     | Test SSH connectivity, host-key trust, and package-manager detection for a proposed config. API tokens need `systems:add` for a new system or `systems:edit` for an existing one. |
 | POST   | `/api/systems/:id/reboot`                          | Reboot a system.                                                                                                              |
 | POST   | `/api/systems/:id/dismiss-needs-reboot`            | Dismiss a stale reboot-needed indicator.                                                                                      |
-| PUT    | `/api/systems/:id/service-restart`                 | Turn service restart detection on or off with `{ enabled: boolean }` (default off; also `serviceRestartEnabled` when creating or updating the system). Turning it off discards the last scan. API tokens need `systems:edit`. |
+| PUT    | `/api/systems/:id/service-restart`                 | Turn service restart detection on or off with `{ enabled: boolean }` (default off; also `serviceRestartEnabled` when creating or updating the system). Turning it off discards the last scan. Set `serviceRestartNeedrestart: true` when creating or updating the system to also run `needrestart -b -m a` as root on each scan (default off; only for hosts whose needrestart has all current vendor security updates); turning it off, or changing the system's SSH target, turns it off and removes the services only it reported; services only it reports carry `needrestartOnly: true`, and the scan's `needrestart` field reports `ok`, `partial`, `not_started` (sudo refused it, or it failed while starting), `missing`, or `failed`. API tokens need `systems:edit`. |
 | POST   | `/api/systems/:id/dismiss-service-restart-banner`  | Dismiss the notice that offers service restart detection on this system. The `show_service_restart_banner` setting hides it on every system. |
 | POST   | `/api/systems/:id/dismiss-service-restart-warning` | Dismiss the warning about an incomplete service-restart scan with `{ problem }`: `denied` (sudo refused it), `partial` (no root or sudo), or `unsupported` (the scan could not run). A scan that reports anything else shows warnings again. API tokens need `systems:organize`. |
 | POST   | `/api/systems/:id/restart-services`                | Restart services with `{ services: string[] }` (at most 50). Requires service restart detection on the system. Only services in the system's latest `serviceRestartInfo` scan are accepted; others return `400`. Returns `{ status, message, restarted, failed }`; `status` is `warning` when only some restarted. |
@@ -158,7 +158,7 @@ update is available, and release/repository URLs when available.
 | POST   | `/api/systems/:id/dismiss-os-lifecycle-warning`    | Dismiss the current OS lifecycle warning snapshot.                                                                            |
 | POST   | `/api/systems/:id/revoke-host-key`                 | Clear the stored trusted host key.                                                                                            |
 | PUT    | `/api/systems/:id/script-overrides`                | Update per-system script overrides. Set `system/pre_upgrade` or `system/post_upgrade` to `"none"` to opt out of a default script. API tokens cannot use this route. |
-| DELETE | `/api/systems/:id`                                 | Remove a system. API tokens need `systems:remove`.                                                                            |
+| DELETE | `/api/systems/:id`                                 | Remove a system. API tokens need `systems:remove`. Returns `409` while an upgrade or group script on it is queued or running, while its upgrade finished but its group's post-upgrade script in the same batch has not run yet, or while it runs a group post-upgrade script that has not finished, including one that runs on each system of its group and is still owed to it. |
 | GET    | `/api/systems/:id/sudoers-preview`                 | Generate least-privilege sudoers setup instructions.                                                                          |
 | GET    | `/api/systems/:id/repository-sources`              | Read the repository source files of the active package managers over SSH (credentials masked). Each file includes `sha256`, `editable`, and `editBlockedReason`; returns `502` when the host cannot be read. |
 | GET    | `/api/systems/:id/package-info?pkgManager=&package=` | Read one package's details live over SSH: `{ pkgManager, packageName, details: { summary, description, homepage, license, maintainer, version, architecture, installedSize, downloadSize, repository }, raw, fetchedAt }`. Runs the manager's `package_info` script: the built-in lookup, a per-system override, or a custom manager's script. The script never runs `sudo`, so it needs no sudoers rule; for custom managers `details` is empty and `raw` holds the output. Results are cached for 15 minutes (`refresh=1` reads again). Returns `400` for an invalid package name, `404` when the manager is not active or knows no such package, `422` for managers without a `package_info` script, `429` when too many lookups run for the system, and `502` when the host cannot be read. |
@@ -172,6 +172,16 @@ update is available, and release/repository URLs when available.
 API tokens get `403` when `POST /api/systems` or `PUT /api/systems/:id` includes
 `scriptOverrides`, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`. Omit
 these fields from the body, including when sending back a `GET` response.
+
+`POST /api/systems` and `PUT /api/systems/:id` accept `readOnly` (boolean, default
+`false`; returned as `readOnly: 0 | 1`). On a read-only system, every route that
+changes the host returns `409` with `{ "error": "...", "readOnly": true }` before
+starting a job: upgrade, full upgrade, selected-package upgrades, autoremove,
+reboot, service restarts, repository source edits, package-issue repairs,
+post-upgrade scripts, and custom actions. Upgrade All batches that include it are
+rejected with `400`. Checks, package details, and reading repository sources keep
+working. API tokens may set `readOnly: true`, but get `403` for `readOnly: false`
+on a system that is read-only.
 
 `POST /api/systems` and `PUT /api/systems/:id` accept `pkgManagerSecretRefs`, which
 assigns secret credentials to secret config entries:
@@ -190,8 +200,10 @@ credential IDs only.
 | PUT    | `/api/systems/dashboard-groups/reorder`  | Reorder with `{ groupKeys: [number..., "ungrouped"] }`; every group and Ungrouped must appear exactly once. |
 | PUT    | `/api/systems/dashboard-groups/systems`  | Assign systems to groups and persist their dashboard card order.  |
 | PUT    | `/api/systems/dashboard-groups/update-priority` | Set a saved group or Ungrouped upgrade priority (0–99) with `{ groupId: number | null, updatePriority: integer }`; lower priorities run first and equal priorities run in parallel. |
-| PUT    | `/api/systems/dashboard-groups/:id`      | Rename a dashboard organization group.                            |
-| DELETE | `/api/systems/dashboard-groups/:id`      | Delete a group and move its systems to Ungrouped.                 |
+| PUT    | `/api/systems/dashboard-groups/:id`      | Rename a dashboard organization group. Returns `409` while a batch still has work for the group or its post-upgrade script is pending, since its scripts get the group name as `LUDASH_GROUP_NAME`. |
+| DELETE | `/api/systems/dashboard-groups/:id`      | Delete a group and move its systems to Ungrouped. Returns `409` while a batch still has work for the group. |
+| PUT    | `/api/systems/dashboard-groups/:id/scripts` | Set the group's scripts with `{ preUpgrade, postUpgrade }`, each `null`, `{ scriptId, systemId }`, or `{ scriptId, allSystems: true }`: a custom **Pre-upgrade** or **Post-upgrade** script, and either the non-read-only system it runs on or, with `allSystems`, each of the group's systems that a batch upgrades, in parallel. Batches run them before and after the group's upgrades. Groups list the choice as `preUpgradeAllSystems` and `postUpgradeAllSystems` (`1` or `0`), with a `null` system ID when it is `1`. Switching the post-upgrade script to another script or target returns `400` while its warning is shown or a batch of the group is queued or running. Not available to API tokens. |
+| POST   | `/api/systems/dashboard-groups/:id/dismiss-post-upgrade-pending` | Clear the warning that the group's post-upgrade script did not finish. |
 
 ## Updates and Jobs
 
@@ -210,6 +222,7 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/systems/:id/autoremove`                    | Remove unused packages or runtimes on a supported system.           |
 | POST   | `/api/systems/:id/upgrade-packages`              | Upgrade one or more selected visible packages on a system. Returns 400 for packages pinned or held on an APK, Pacman, Flatpak, Snap, or deb-get host. |
 | POST   | `/api/systems/:id/post-upgrade-script/run`       | Run a post-upgrade script that did not finish. Returns `409` while an operation is queued or running. |
+| POST   | `/api/systems/dashboard-groups/:id/post-upgrade-script/run` | Run a group's post-upgrade script on its system, for example after it failed in a batch. A script that runs on each system runs on the systems it is still owed to, or on the group's non-read-only systems when none are recorded; the response lists them in `systemIds`. `LUDASH_GROUP_SYSTEMS` holds the group's `postUpgradePendingSystems`: the systems of the batches that left the script pending, under the names those batches started with. It runs as a batch of its own, so it resumes after a dashboard restart and later batches of the group wait for it. Success also clears `upgradeUnknownSystems` (`[{ systemId, name }]`), the systems whose upgrade may still be running, which hold back the post-upgrade script of later batches; confirm those upgrades have ended before calling it. Returns `409` while a batch still upgrades the group, the script is already running, an operation is queued or running on a system it runs on, or such a system is read-only. |
 | POST   | `/api/systems/:id/custom-actions/:actionId/run`  | Run a custom action the system offers. `:actionId` is the number of the custom script (`custom:<actionId>`); the system detail response lists the offered actions in `system.customActions`. Returns `404` when the system does not offer the action and `409` while an operation is queued or running. |
 | POST   | `/api/systems/:id/upgrade/:packageName`          | Compatibility alias for upgrading one selected package.             |
 | POST   | `/api/cache/refresh`                             | Invalidate cache and re-check all systems.                          |

@@ -8,9 +8,10 @@ import { getPackageManagerDetectionCommands } from "../../server/ssh/detector";
 import { SYSTEM_INFO_CMD } from "../../server/ssh/system-info";
 import { getRebootCommand } from "../../server/ssh/reboot";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { systems } from "../../server/db/schema";
+import { dashboardGroups, systems } from "../../server/db/schema";
 import { initEncryptor } from "../../server/security";
 import { buildOperationKey, createCustomPackageManager, createScript, setSystemOverrides } from "../../server/services/script-service";
+import { setDashboardGroupPostUpgradePending } from "../../server/services/system-service";
 
 function createSystem(overrides?: Partial<{
   id: number | null;
@@ -62,6 +63,122 @@ describe("buildCommandReference", () => {
       const sudoers = reference.sudoers.map((entry) => entry.command);
       expect(sudoers).toContain("systemctl stop pacemaker");
       expect(sudoers).toContain("systemctl start pacemaker");
+    } finally {
+      closeDatabase();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("includes the group scripts that run on the system, even when it is not in the group", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "ludash-command-reference-group-"));
+    initEncryptor(randomBytes(32).toString("base64"));
+    initDatabase(join(tempDir, "dashboard.db"));
+    try {
+      const [manager, other] = getDb().insert(systems).values([
+        { name: "Manager", hostname: "manager.local", username: "updater", pkgManager: "apt", detectedPkgManagers: '["apt"]' },
+        { name: "Other", hostname: "other.local", username: "updater", pkgManager: "apt", detectedPkgManagers: '["apt"]' },
+      ]).returning({ id: systems.id }).all();
+      const groupScript = (operation: "pre_upgrade" | "post_upgrade", command: string) => createScript({
+        name: `Cluster ${operation}`,
+        type: "system",
+        operation,
+        pkgManager: null,
+        steps: [{ label: "Maintenance", command }],
+      }).id;
+      getDb().insert(dashboardGroups).values({
+        name: "db",
+        preUpgradeScriptId: groupScript("pre_upgrade", "{{sudo:pcs property set maintenance-mode=true}}"),
+        preUpgradeSystemId: manager.id,
+        postUpgradeScriptId: groupScript("post_upgrade", "{{sudo:pcs property set maintenance-mode=false}}"),
+        postUpgradeSystemId: manager.id,
+      }).run();
+
+      const reference = buildCommandReference(createSystem({ id: manager.id }));
+
+      expect(reference.exact.filter((entry) => entry.id.startsWith("group-")).map((entry) => entry.label))
+        .toEqual(["Group db: Maintenance", "Group db: Maintenance"]);
+      const sudoers = reference.sudoers.map((entry) => entry.command);
+      expect(sudoers).toContain("pcs property set maintenance-mode=true");
+      expect(sudoers).toContain("pcs property set maintenance-mode=false");
+      expect(buildCommandReference(createSystem({ id: other.id })).sudoers.map((entry) => entry.command))
+        .not.toContain("pcs property set maintenance-mode=true");
+    } finally {
+      closeDatabase();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("includes a group script that runs on each system in the sudoers of the group's systems only", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "ludash-command-reference-group-all-"));
+    initEncryptor(randomBytes(32).toString("base64"));
+    initDatabase(join(tempDir, "dashboard.db"));
+    try {
+      const pre = createScript({
+        name: "Drain node",
+        type: "system",
+        operation: "pre_upgrade",
+        pkgManager: null,
+        steps: [{ label: "Drain", command: "{{sudo:pcs node standby}}" }],
+      }).id;
+      const group = getDb().insert(dashboardGroups).values({ name: "db", preUpgradeScriptId: pre, preUpgradeAllSystems: 1 })
+        .returning({ id: dashboardGroups.id }).get();
+      const [member, outsider] = getDb().insert(systems).values([
+        { name: "Node", hostname: "node.local", username: "updater", pkgManager: "apt", detectedPkgManagers: '["apt"]', dashboardGroupId: group.id },
+        { name: "Outsider", hostname: "outsider.local", username: "updater", pkgManager: "apt", detectedPkgManagers: '["apt"]' },
+      ]).returning({ id: systems.id }).all();
+
+      const reference = buildCommandReference(createSystem({ id: member.id }));
+
+      expect(reference.exact.find((entry) => entry.id === `group-${group.id}-pre_upgrade:0`)).toMatchObject({
+        label: "Group db: Drain",
+        purpose: "Runs on each system of group db before a batch upgrades them",
+      });
+      expect(reference.sudoers.map((entry) => entry.command)).toContain("pcs node standby");
+      expect(buildCommandReference(createSystem({ id: outsider.id })).sudoers.map((entry) => entry.command))
+        .not.toContain("pcs node standby");
+    } finally {
+      closeDatabase();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a per-system post script in the sudoers of a system that left the group while still owed it", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "ludash-command-reference-group-owed-"));
+    initEncryptor(randomBytes(32).toString("base64"));
+    initDatabase(join(tempDir, "dashboard.db"));
+    try {
+      const script = (operation: "pre_upgrade" | "post_upgrade", command: string) => createScript({
+        name: `Node ${operation}`,
+        type: "system",
+        operation,
+        pkgManager: null,
+        steps: [{ label: "Standby", command }],
+      }).id;
+      const group = getDb().insert(dashboardGroups).values({
+        name: "db",
+        preUpgradeScriptId: script("pre_upgrade", "{{sudo:pcs node standby}}"),
+        preUpgradeAllSystems: 1,
+        postUpgradeScriptId: script("post_upgrade", "{{sudo:pcs node unstandby}}"),
+        postUpgradeAllSystems: 1,
+      }).returning({ id: dashboardGroups.id }).get();
+      const [moved, other] = getDb().insert(systems).values([
+        { name: "Moved", hostname: "moved.local", username: "updater", pkgManager: "apt", detectedPkgManagers: '["apt"]' },
+        { name: "Other", hostname: "other.local", username: "updater", pkgManager: "apt", detectedPkgManagers: '["apt"]' },
+      ]).returning({ id: systems.id }).all();
+      // The system is no longer in the group, but its recovery is still owed.
+      setDashboardGroupPostUpgradePending(group.id, true, [{ systemId: moved.id, name: "Moved" }]);
+
+      const sudoers = buildCommandReference(createSystem({ id: moved.id })).sudoers.map((entry) => entry.command);
+
+      expect(sudoers).toContain("pcs node unstandby");
+      // Only the recovery: no batch runs the group's pre-upgrade script there anymore.
+      expect(sudoers).not.toContain("pcs node standby");
+      expect(buildCommandReference(createSystem({ id: other.id })).sudoers.map((entry) => entry.command))
+        .not.toContain("pcs node unstandby");
+
+      setDashboardGroupPostUpgradePending(group.id, false);
+      expect(buildCommandReference(createSystem({ id: moved.id })).sudoers.map((entry) => entry.command))
+        .not.toContain("pcs node unstandby");
     } finally {
       closeDatabase();
       rmSync(tempDir, { recursive: true, force: true });

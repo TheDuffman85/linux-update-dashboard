@@ -6,6 +6,7 @@ import { AgoLabel } from "../components/AgoLabel";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
+import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useDashboardStats, useDashboardSystems } from "../lib/dashboard";
 import { useRefreshCache, useUpgradeAllBatch } from "../lib/updates";
@@ -13,7 +14,9 @@ import {
   useCreateDashboardGroup,
   useDashboardGroups,
   useDeleteDashboardGroup,
+  useDismissGroupPostUpgradePending,
   useReorderDashboardGroups,
+  useRunGroupPostUpgradeScript,
   useUpdateSystemDashboardGroups,
   useUpdateDashboardGroup,
   useUpdateDashboardGroupPriority,
@@ -21,7 +24,8 @@ import {
   useUpdateSystemUpgradeAllExclusion,
   useUpdateSystemUpgradeMode,
 } from "../lib/systems";
-import type { DashboardGroup, System } from "../lib/systems";
+import type { DashboardGroup, DashboardGroupLostWork, System } from "../lib/systems";
+import { ApiError } from "../lib/client";
 import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
 import { useUpgrade } from "../context/UpgradeContext";
@@ -29,7 +33,7 @@ import { useI18n } from "../lib/i18n";
 import { isDashboardStatusFilterActive, parseDashboardSearch, toggleDashboardStatusFilter } from "../lib/dashboard-search";
 import type { DashboardStatusFilter } from "../lib/dashboard-search";
 import { getLifecycleBadge } from "../lib/system-search";
-import { deriveSystemUpdateState, getSystemStatusDotClass, isPostAutoremoveRecheck, isPostUpgradeRecheck, shouldClearLocalUpgrade } from "../lib/system-status";
+import { deriveSystemUpdateState, getSystemStatusDotClass, hasGroupRecoveryWarning, isPostAutoremoveRecheck, isPostUpgradeRecheck, shouldClearLocalUpgrade } from "../lib/system-status";
 
 function compareDashboardOrder(a: System, b: System): number {
   const orderDiff = (a.dashboardOrder ?? 0) - (b.dashboardOrder ?? 0);
@@ -154,7 +158,7 @@ export function UpgradeModalGroupHeading({
 }
 
 function isUpgradeAllEligible(system: System, locallyUpgrading: boolean): boolean {
-  return system.updateCount > 0 && !locallyUpgrading && !system.activeOperation;
+  return system.updateCount > 0 && system.readOnly !== 1 && !locallyUpgrading && !system.activeOperation;
 }
 
 export function isUpgradePresetSelected(
@@ -366,7 +370,7 @@ function getStatsGridClass(stats: { needsReboot: number; servicesNeedRestart: nu
   return STATS_GRID_CLASSES[optionalCards];
 }
 
-function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation">; upgrading: boolean; checking: boolean }) {
+function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly">; upgrading: boolean; checking: boolean }) {
   const { t } = useI18n();
   const updateState = deriveSystemUpdateState(system, { upgrading, checking });
   const maintaining = updateState === "maintaining";
@@ -430,6 +434,11 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
             {system.keptBackCount > 0 && (
               <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
             )}
+            {system.readOnly === 1 && (
+              <span title={t("pages.systemDetail.readOnlyDescription")}>
+                <Badge variant="muted" small>{t("pages.dashboard.readOnly")}</Badge>
+              </span>
+            )}
             {lifecycleBadge && (
               <Badge variant={lifecycleBadge.variant} small>{lifecycleBadge.label}</Badge>
             )}
@@ -480,7 +489,7 @@ export default function Dashboard() {
     groups: [],
     ungroupedSortOrder: 1_000_000,
     ungroupedUpdatePriority: 99,
-  } } = useDashboardGroups();
+  } } = useDashboardGroups(hasActiveOps);
   const ungroupedUpdatePriority =
     dashboardGroupConfig.ungroupedUpdatePriority ??
     Math.min(99, Math.max(1, dashboardGroupConfig.ungroupedSortOrder + 1));
@@ -496,6 +505,8 @@ export default function Dashboard() {
   const updateSystemDashboardGroups = useUpdateSystemDashboardGroups();
   const updateSystemUpgradeAllExclusion = useUpdateSystemUpgradeAllExclusion();
   const updateSystemUpgradeMode = useUpdateSystemUpgradeMode();
+  const runGroupPostUpgradeScript = useRunGroupPostUpgradeScript();
+  const dismissGroupPostUpgradePending = useDismissGroupPostUpgradePending();
   const { addToast } = useToast();
   const { t } = useI18n();
   const [systemSearch, setSystemSearch] = useState("");
@@ -513,6 +524,8 @@ export default function Dashboard() {
   const [dashboardGroupEditMode, setDashboardGroupEditMode] = useState(false);
   const [renameDashboardGroup, setRenameDashboardGroup] = useState<DashboardGroup | null>(null);
   const [deleteDashboardGroupTarget, setDeleteDashboardGroupTarget] = useState<DashboardGroup | null>(null);
+  const [groupScriptsTarget, setGroupScriptsTarget] = useState<DashboardGroup | null>(null);
+  const [confirmGroupPostTarget, setConfirmGroupPostTarget] = useState<DashboardGroup | null>(null);
 
   // Sync client-side upgrading state with server's activeOperation.
   // React Query only fires inline mutation callbacks for the last .mutate() call,
@@ -734,6 +747,51 @@ export default function Dashboard() {
     );
   };
 
+  const handleRunGroupPostUpgradeScript = (group: DashboardGroup) => {
+    // An upgrade the dashboard lost track of may still be running, so the operator
+    // confirms it has ended before the group is brought back into service.
+    if (group.upgradeUnknownSystems?.length) {
+      setConfirmGroupPostTarget(group);
+      return;
+    }
+    startGroupPostUpgradeScript(group);
+  };
+
+  /** Sends exactly the lost work shown to the operator, so the server can refuse a stale confirmation. */
+  const startGroupPostUpgradeScript = (group: DashboardGroup) => {
+    const confirmedLostWork = (group.upgradeUnknownSystems ?? []).map((entry) => entry.key);
+    runGroupPostUpgradeScript.mutate({ groupId: group.id, confirmedLostWork }, {
+      onSuccess: (result) => {
+        if (result.status === "success") {
+          addToast(t("pages.dashboard.groupPostUpgradeScriptFinished", { name: group.name }), "success");
+        } else if (result.status === "warning") {
+          addToast(t("pages.dashboard.groupPostUpgradeScriptWarning", { name: group.name }), "info");
+        } else {
+          addToast(result.output || t("pages.dashboard.groupPostUpgradeScriptFailed", { name: group.name }), "danger");
+        }
+      },
+      onError: (err) => {
+        const lost = err instanceof ApiError && err.status === 409 ? err.details.upgradeUnknownSystems : undefined;
+        if (Array.isArray(lost) && lost.length > 0) {
+          // More work was lost since the page loaded, so ask again with the current list.
+          const merged = new Map<string, DashboardGroupLostWork>();
+          for (const entry of [...(group.upgradeUnknownSystems ?? []), ...(lost as DashboardGroupLostWork[])]) {
+            merged.set(entry.key, entry);
+          }
+          setConfirmGroupPostTarget({ ...group, upgradeUnknownSystems: Array.from(merged.values()) });
+          return;
+        }
+        addToast(err.message, "danger");
+      },
+    });
+  };
+
+  const handleDismissGroupPostUpgradePending = (group: DashboardGroup) => {
+    dismissGroupPostUpgradePending.mutate(group.id, {
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
   const handleDeleteDashboardGroup = (group: DashboardGroup) => {
     setDeleteDashboardGroupTarget(group);
   };
@@ -835,8 +893,9 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* System cards grid */}
-      {systems && systems.length > 0 ? (
+      {/* System cards grid. A group's recovery warning is shown even when all its
+          systems are hidden, since batches upgrade hidden systems too. */}
+      {systems && (systems.length > 0 || dashboardGroups.some(hasGroupRecoveryWarning)) ? (
         <DashboardSystemGroups
           search={systemSearch}
           searchControl={
@@ -862,6 +921,12 @@ export default function Dashboard() {
             disableUpgradeLauncher || isReadOnly
               ? undefined
               : (groupId, name) => openUpgradeConfirm({ groupId, name })
+          }
+          onEditGroupScripts={isReadOnly ? undefined : setGroupScriptsTarget}
+          onRunGroupPostUpgradeScript={isReadOnly ? undefined : handleRunGroupPostUpgradeScript}
+          onDismissGroupPostUpgradePending={isReadOnly ? undefined : handleDismissGroupPostUpgradePending}
+          runningGroupPostUpgradeScriptId={
+            runGroupPostUpgradeScript.isPending ? runGroupPostUpgradeScript.variables?.groupId ?? null : null
           }
           saveGroupOrder={(groupKeys) => reorderDashboardGroups.mutateAsync(groupKeys).then(() => undefined)}
           saveGroupUpdatePriority={(groupId, updatePriority) =>
@@ -1054,6 +1119,9 @@ export default function Dashboard() {
           </button>
         </div>
       </Modal>
+      {groupScriptsTarget && (
+        <GroupScriptsDialog group={groupScriptsTarget} onClose={() => setGroupScriptsTarget(null)} />
+      )}
       <Modal
         open={!!renameDashboardGroup}
         onClose={() => setRenameDashboardGroup(null)}
@@ -1097,6 +1165,40 @@ export default function Dashboard() {
           </div>
         </div>
       </Modal>
+      <Modal
+        open={!!confirmGroupPostTarget}
+        onClose={() => setConfirmGroupPostTarget(null)}
+        title={t("pages.dashboard.confirmGroupPostUpgradeTitle")}
+      >
+        <div className="space-y-4" data-dashboard-confirm-group-post-upgrade>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {t("pages.dashboard.confirmGroupPostUpgradeUnknown", {
+              name: confirmGroupPostTarget?.name ?? "",
+              systems: Array.from(new Set((confirmGroupPostTarget?.upgradeUnknownSystems ?? []).map((entry) => entry.name))).join(", "),
+            })}
+          </p>
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              onClick={() => setConfirmGroupPostTarget(null)}
+              className="w-full rounded-lg border border-border px-4 py-2 text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 sm:w-auto"
+            >
+              {t("pages.dashboard.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (confirmGroupPostTarget) startGroupPostUpgradeScript(confirmGroupPostTarget);
+                setConfirmGroupPostTarget(null);
+              }}
+              className="w-full rounded-lg bg-amber-600 px-4 py-2 text-sm text-white transition-colors hover:bg-amber-700 sm:w-auto"
+            >
+              {t("pages.dashboard.confirmGroupPostUpgradeRun")}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       <Modal
         open={!!deleteDashboardGroupTarget}
         onClose={() => setDeleteDashboardGroupTarget(null)}

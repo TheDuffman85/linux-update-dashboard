@@ -6,11 +6,12 @@ import {
   type ReactNode,
 } from "react";
 import type { DashboardGroup, System } from "../../lib/systems";
+import { getDashboardGroupScript } from "../../lib/group-scripts";
 import { useI18n } from "../../lib/i18n";
 import { Badge } from "../Badge";
 import { filterSystems } from "../../lib/system-search";
 import { filterSystemsByStatus, parseDashboardSearch } from "../../lib/dashboard-search";
-import { hasCheckIssue, hasLifecycleWarning, isSystemUpToDate } from "../../lib/system-status";
+import { hasCheckIssue, hasGroupRecoveryWarning, hasLifecycleWarning, isSystemUpToDate } from "../../lib/system-status";
 
 const COLLAPSED_GROUPS_STORAGE_KEY = "ludash.dashboard.collapsed-groups";
 const GROUP_BADGES_STORAGE_KEY = "ludash.dashboard.group-badges";
@@ -193,6 +194,10 @@ export function DashboardSystemGroups({
   onRenameGroup,
   onDeleteGroup,
   onUpgradeGroup,
+  onEditGroupScripts,
+  onRunGroupPostUpgradeScript,
+  onDismissGroupPostUpgradePending,
+  runningGroupPostUpgradeScriptId = null,
   saveGroupOrder,
   saveGroupUpdatePriority,
   saveSystemUpdatePriority,
@@ -216,6 +221,12 @@ export function DashboardSystemGroups({
   onRenameGroup: (group: DashboardGroup) => void;
   onDeleteGroup: (group: DashboardGroup) => void;
   onUpgradeGroup?: (groupId: number | null, name: string) => void;
+  /** Opens the group's pre- and post-upgrade scripts. Absent for read-only users. */
+  onEditGroupScripts?: (group: DashboardGroup) => void;
+  onRunGroupPostUpgradeScript?: (group: DashboardGroup) => void;
+  onDismissGroupPostUpgradePending?: (group: DashboardGroup) => void;
+  /** The group whose post-upgrade script is being run again. */
+  runningGroupPostUpgradeScriptId?: number | null;
   saveGroupOrder: (groupKeys: Array<number | "ungrouped">) => Promise<void>;
   saveGroupUpdatePriority: (
     groupId: number | null,
@@ -323,9 +334,15 @@ export function DashboardSystemGroups({
         systems: section.systems.filter((system) => matchingSystemIds.has(system.id)),
       }))
     : sections;
+  // A group with a recovery warning stays shown without visible systems: batches
+  // also upgrade hidden systems, and its services may still be stopped.
   const displayedSections = editMode
     ? visibleSections
-    : visibleSections.filter((section) => section.systems.length > 0);
+    : visibleSections.filter(
+        (section) =>
+          section.systems.length > 0 ||
+          (!!section.group && hasGroupRecoveryWarning(section.group)),
+      );
   const allGroupsCollapsed =
     displayedSections.length > 0 &&
     displayedSections.every((section) => collapsedGroups.has(section.key));
@@ -718,6 +735,82 @@ export function DashboardSystemGroups({
     );
   };
 
+  const renderGroupScriptsBadge = (section: DashboardSection) => {
+    const group = section.group;
+    const pre = getDashboardGroupScript(group, "pre");
+    const post = getDashboardGroupScript(group, "post");
+    if (!pre && !post) return null;
+    const label = pre && post
+      ? t("pages.dashboard.groupScriptsPreAndPost")
+      : pre
+        ? t("pages.dashboard.groupScriptsPreOnly")
+        : t("pages.dashboard.groupScriptsPostOnly");
+    // The badge stays short; the tooltip says where the scripts run.
+    const title = [
+      pre && t(pre.allSystems ? "pages.dashboard.groupScriptsPreOnAllSystems" : "pages.dashboard.groupScriptsPreOnOneSystem"),
+      post && t(post.allSystems ? "pages.dashboard.groupScriptsPostOnAllSystems" : "pages.dashboard.groupScriptsPostOnOneSystem"),
+    ].filter(Boolean).join("\n");
+    return (
+      <span data-dashboard-group-scripts-badge title={title}>
+        <Badge variant="info" small>
+          {label}
+        </Badge>
+      </span>
+    );
+  };
+
+  const renderGroupPostUpgradePending = (section: DashboardSection) => {
+    const group = section.group;
+    if (!group) return null;
+    // Lost work holds back batches that run the group's scripts, so it stays visible
+    // even when no post-upgrade script is owed yet.
+    if (!hasGroupRecoveryWarning(group)) return null;
+    const hasPost = !!getDashboardGroupScript(group, "post");
+    const stillUpgrading = Array.from(new Set((group.upgradeUnknownSystems ?? []).map((entry) => entry.name)));
+    const postPending = !!group.postUpgradePendingAt && hasPost;
+    const running = runningGroupPostUpgradeScriptId === group.id;
+    return (
+      <div
+        data-dashboard-group-post-upgrade-pending
+        role="alert"
+        className="mb-3 flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-700/60 dark:bg-amber-900/20 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="space-y-1">
+          {postPending && <p>{t("pages.dashboard.groupPostUpgradePending")}</p>}
+          {stillUpgrading.length > 0 && (
+            <p data-dashboard-group-upgrade-unknown className="font-medium">
+              {t("pages.dashboard.groupPostUpgradeUpgradeUnknown", { systems: stillUpgrading.join(", ") })}
+            </p>
+          )}
+        </div>
+        {(onRunGroupPostUpgradeScript || onDismissGroupPostUpgradePending) && (
+          <div className="flex shrink-0 gap-2">
+            {onDismissGroupPostUpgradePending && (
+              <button
+                type="button"
+                onClick={() => onDismissGroupPostUpgradePending(group)}
+                disabled={running}
+                className="rounded-lg border border-amber-300 px-3 py-1 text-xs transition-colors hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700/60 dark:hover:bg-amber-900/40"
+              >
+                {t("pages.dashboard.dismiss")}
+              </button>
+            )}
+            {onRunGroupPostUpgradeScript && hasPost && (
+              <button
+                type="button"
+                onClick={() => onRunGroupPostUpgradeScript(group)}
+                disabled={running}
+                className="rounded-lg bg-amber-600 px-3 py-1 text-xs text-white transition-colors hover:bg-amber-700 disabled:opacity-50"
+              >
+                {running ? t("pages.dashboard.runningGroupPostUpgradeScript") : t("pages.dashboard.runGroupPostUpgradeScript")}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderUpdatePriorityControl = (section: DashboardSection) => (
     <div
       className="inline-flex h-7 items-center overflow-hidden rounded-md border border-border bg-white dark:bg-slate-900"
@@ -1004,6 +1097,7 @@ export function DashboardSystemGroups({
                 <Badge variant="muted" small>
                   {section.systems.length}
                 </Badge>
+                {renderGroupScriptsBadge(section)}
               </div>
             ) : (
               <button
@@ -1038,6 +1132,7 @@ export function DashboardSystemGroups({
                 <Badge variant="muted" small>
                   {section.systems.length}
                 </Badge>
+                {renderGroupScriptsBadge(section)}
               </button>
             )}
             {groupBadgesEnabled && statusBadges.length > 0 && (
@@ -1075,6 +1170,32 @@ export function DashboardSystemGroups({
                   A–Z
                 </span>
               </button>
+              {onEditGroupScripts && (
+                <button
+                  type="button"
+                  data-dashboard-group-scripts
+                  onClick={() => section.group && onEditGroupScripts(section.group)}
+                  disabled={busy || !section.group}
+                  className="rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
+                  title={t("pages.dashboard.groupScripts")}
+                  aria-label={t("pages.dashboard.groupScripts")}
+                >
+                  <svg
+                    className="h-4 w-4"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="m7 9 3 3-3 3m5 0h5M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"
+                    />
+                  </svg>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => section.group && onRenameGroup(section.group)}
@@ -1128,7 +1249,7 @@ export function DashboardSystemGroups({
             groupUpgradeEnabled &&
             onUpgradeGroup &&
             section.systems.some(
-              (system) => system.updateCount > 0 && !system.activeOperation,
+              (system) => system.updateCount > 0 && system.readOnly !== 1 && !system.activeOperation,
             ) && (
               <button
                 type="button"
@@ -1146,6 +1267,7 @@ export function DashboardSystemGroups({
               </button>
             )}
         </div>
+        {renderGroupPostUpgradePending(section)}
         {!isCollapsed && (
           <div
             id={`dashboard-group-content-${section.key}`}
@@ -1280,7 +1402,7 @@ export function DashboardSystemGroups({
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      {renderSystemUpgradeAllPreselectionControl(system)}
+                      {system.readOnly !== 1 && renderSystemUpgradeAllPreselectionControl(system)}
                       {renderSystemUpdatePriorityControl(system)}
                     </div>
                   </div>

@@ -37,7 +37,7 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Repository sources:** view each system's APT, DNF/YUM, Pacman, APK, and Flatpak repository files with credentials masked, and optionally edit them through `sudoedit` with a diff review and activity history.
 - **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, remote reboot, and [custom actions](#custom-actions) of your own in the system menu.
 - **Dashboard organization:** create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
-- **Per-system controls:** hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
+- **Per-system controls:** [read-only systems](#read-only-systems) that are only checked, hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
 - **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, run pre- and post-upgrade scripts around upgrades, and add custom actions to the system menu, on all systems or selected ones.
 - **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), custom action, and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
 - **Notifications:** Email/SMTP, Gotify, MQTT, ntfy.sh, Telegram, and Webhook channels with event filters, system scope, immediate or scheduled delivery, test sends, and encrypted secrets.
@@ -457,12 +457,26 @@ The **Group badges** toggle adds per-group summaries for up-to-date systems, ava
 
 The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
 
+## Read-only systems
+
+Turn on **Read-only system** in a system's settings to only monitor it. The dashboard still refreshes it, reads system info, package details, and repository sources, and keeps its activity history, but runs nothing that changes the host: no upgrades, full upgrades, autoremove, reboots, service restarts, repository source edits, package-manager repairs, post-upgrade scripts, or custom actions.
+
+This holds everywhere these actions can start:
+
+- The system page shows a read-only notice and hides the actions; dashboard cards and the systems list show a **Read-only** badge.
+- **Upgrade All**, group upgrades, and the Upgrade All modal leave the system out.
+- Update schedules still refresh it but do not upgrade it. Autoremove, reboot, and custom action schedules skip it and report `skipped N read-only`.
+- Telegram does not offer it for upgrades, and Home Assistant shows its update entity without an install button.
+- The API answers `409` with `{ "error": ..., "readOnly": true }`. API tokens can turn read-only mode on, but not off.
+
+An operation already running when the system is made read-only is not stopped; it can still be cancelled.
+
 ## Scheduling and Upgrade All priorities
 
 Schedules are managed from the **Schedules** page. Existing installs migrate to an enabled **Default refresh** schedule using the previous refresh interval and cache settings.
 
 - **Refresh schedules** re-check scoped systems when cached results are stale.
-- **Update schedules** refresh scoped systems first, then run the normal per-system Upgrade action where visible updates remain.
+- **Update schedules** refresh scoped systems first, then upgrade the systems where visible updates remain as one batch, so group and system priorities and [group scripts](#group-scripts) apply as in **Upgrade All Systems**. Systems already queued in another batch are skipped.
 - **Reboot schedules** reboot every scoped system. With **Only reboot if required** enabled, they refresh scoped systems first and only reboot those that report a pending reboot; systems with a dismissed reboot warning are skipped.
 - **Custom action schedules** run one [custom action](#custom-actions) on the scoped systems that offer it, one system at a time. Scoped systems without the action are skipped.
 - **Notification schedules** deliver pending event batches for assigned notification channels.
@@ -569,12 +583,35 @@ Each script runs once per upgrade, however many package managers the system has.
 | The dashboard restarts during any other upgrade | Continues on the host | Does not run; the system page offers to run it |
 | You cancel while the dashboard is reconnecting and the host cannot be reached | Unknown | Does not run, because the upgrade may still be running; the system page offers to run it |
 
-- **Failures:** a failed pre- or post-upgrade script fails the operation. In an **Upgrade All Systems** run, it also cancels the later priorities in the same dashboard group. Cancelling a pre-upgrade script does the same once it has started on the host, or when a post-upgrade script is already pending, because the node may still be out of service. Update schedules are different: they upgrade systems one at a time and continue with the next system. A post-upgrade script that did not finish leaves a warning on the system page, with buttons to run it or dismiss the warning. Before you run it, check that no upgrade is still running on the host.
+- **Failures:** a failed pre- or post-upgrade script fails the operation. In an **Upgrade All Systems** run or an update schedule, it also cancels the later priorities in the same dashboard group. Cancelling a pre-upgrade script does the same once it has started on the host, or when a post-upgrade script is already pending, because the node may still be out of service. A post-upgrade script that did not finish leaves a warning on the system page, with buttons to run it or dismiss the warning. Before you run it, check that no upgrade is still running on the host.
 - **Steps:** each step runs as its own command with its own shell state, and a failed step stops the script.
 - **Sudo:** when the system has a dashboard sudo password, use one `{{sudo:COMMAND}}` per step, because the password is delivered once per step. Scripts that apply to the system, including defaults, are included in the **Sudoers setup** output.
 - **Warnings:** a step that an [output rule](#output-rules) marks as a warning does not stop the script. The upgrade still runs, and its result becomes a warning.
 - **Environment:** `LUDASH_OPERATION` holds `upgrade_all`, `full_upgrade_all`, `upgrade_package`, or `manual`. Post-upgrade scripts also get `LUDASH_UPGRADE_RESULT` with `success`, `warning`, `failed`, `cancelled`, or `unknown`. `warning` means the upgrade finished but needs attention, for example because an output rule matched, a pre-upgrade script reported a warning, or SSH dropped and the dashboard reconnected. Scripts that check for `success` should also accept `warning`. `sudo` usually does not pass these variables on, so read them in the script itself.
 - **Write them to be safe to repeat:** running a pending script from the system page repeats it, and a step that was just starting when the dashboard restarted can run again.
+
+### Group scripts
+
+A dashboard group can also run one pre-upgrade and one post-upgrade script for the whole group, on a system you choose. Use this when a service elsewhere must be stopped while the group is patched, for example a cluster manager in front of several database nodes. The system can be in the group or outside it, and does not need updates of its own.
+
+In dashboard **Edit mode**, open **Group scripts** in the group's header, then pick a **Pre-upgrade** and/or **Post-upgrade** custom script and the system each runs on. Either can be left empty.
+
+Instead of a system, **Runs on** can also be **Each system of this group in the batch**. The script then runs at the same time on every system of the group that the batch upgrades, for example to put each node of a cluster into standby before any of them is patched, and to bring them all back afterwards. Group members without updates, and read-only ones, are left alone. Each phase chooses on its own, so a pre-upgrade script on each node can be paired with a post-upgrade script on a manager, or the other way around.
+
+Group scripts run when a batch upgrades systems of the group: **Upgrade All Systems**, the group's **Upgrade** button, and update schedules. Upgrading a single system from its page, MQTT, Telegram, or the per-system API does not run them.
+
+- **Order:** group pre-upgrade script, then the group's upgrades by system priority (each with its own pre- and post-upgrade scripts), then the group post-upgrade script. Each group script runs once per batch, or once on each of the group's systems in the batch.
+- **One batch at a time:** when two batches upgrade systems of the same group and either runs group scripts, the later batch waits until the earlier one has finished with the group, so one batch's post-upgrade script cannot bring the group back while the other is still upgrading it. A batch also waits while the group's post-upgrade script runs from the dashboard warning, including after a dashboard restart.
+- **Pre-upgrade fails:** the group's upgrades and its post-upgrade script are skipped. If it was cancelled or interrupted after it started on the host, the dashboard shows a warning on the group with buttons to run the post-upgrade script or dismiss the warning.
+- **Pre-upgrade fails on one of several systems:** when it runs on each system, a failure on any of them still skips all of the group's upgrades. The post-upgrade script still runs to bring back the systems where the pre-upgrade script succeeded: on each of those systems when it also runs on each system, or once when it runs on one system. When both run on each system, a system whose pre-upgrade script failed is skipped. If a pre-upgrade run was interrupted, the dashboard may have lost track of it, so no post-upgrade script runs until you check it, as described below.
+- **Post-upgrade:** runs even when upgrades failed or were held back. If it fails, the batch fails and the group shows the same warning. It does not run when the dashboard lost track of an upgrade in the group, for example because the host did not come back after SSH dropped, since that upgrade may still be running. The batch fails and the group shows the warning instead; run the script from there once the upgrade has finished. Until you do, or dismiss the warning, later batches do not run the group's post-upgrade script either, even when they upgrade the same host again, because the lost upgrade may use another package manager. The warning names the hosts, and **Run** asks you to confirm that their upgrades have ended.
+- **Running it from the warning:** `LUDASH_GROUP_SYSTEMS` holds the systems of the batches that left the script pending, not every system now in the group. A later batch whose post-upgrade script succeeds clears the warning only for its own systems. While the warning is shown, or a batch of the group is queued or running, the post-upgrade script cannot be switched to another script or system, or between one system and each system; removing it is allowed and clears the warning.
+- **On each system:** a post-upgrade script that runs on each system is owed only to the systems where it failed or did not run. Running it from the warning repeats it on just those systems, all at once, and clears each system where it succeeds. If the warning holds no systems, it runs on the group's systems that are not read-only. A system it is owed to cannot be deleted, and the run is refused while one of them is read-only.
+- **Update schedules:** a group script that does not pass makes the schedule's result a warning, even when every upgrade succeeded.
+- **Restarts:** a dashboard restart resumes the batch; a running group script attaches to its running step, and a pending post-upgrade script still runs. If the system it runs on was made read-only in the meantime, the step already running is followed to its end but no further step starts.
+- **Environment:** `LUDASH_OPERATION` (`upgrade_all`, or `manual` when run from the warning), `LUDASH_GROUP_NAME`, and `LUDASH_GROUP_SYSTEMS` with the names of the group's systems in the batch, one per line. The post-upgrade script also gets `LUDASH_UPGRADE_RESULT` with the group's worst result: `failed`, `cancelled`, `warning`, `success`, or `unknown`.
+- **Activity:** the runs appear in the activity history of the system they run on. A batch is refused while that system is read-only, and a script that a group uses cannot be deleted. A group cannot be deleted while a batch still has work for it, and the system a group script runs on cannot be deleted while that script is queued, running, or still owed.
+- **Sudo:** the **Sudoers setup** output of the system a group script runs on includes that script's commands. A script that runs on each system is included in the output of every system in the group. A system that leaves the group while the post-upgrade script is still owed to it keeps that script's commands until it has run or the warning is dismissed.
 
 ### Custom actions
 
@@ -654,18 +691,18 @@ The tool that receives the secret decides what happens next. A tool that passes 
 
 After an upgrade, running services can keep using the old version of a binary or library until they restart. Systems with service restart detection turned on check for this on each refresh, on every distribution, independent of the package manager and without tools such as `needrestart`:
 
-1. It lists the files each process has mapped that were deleted or replaced, from `/proc/<pid>/maps`. Only files under `/usr`, `/lib*`, `/bin`, `/sbin`, and `/opt` count.
+1. It lists the files each process has mapped that were deleted or replaced, from `/proc/<pid>/maps`. Only executable mappings of files under `/usr`, `/lib*`, `/bin`, `/sbin`, and `/opt` count, as in `needrestart`. A replaced binary or library always maps code; data files and IL-only .NET assemblies that an app compiles to disk, loads, and deletes do not.
 2. It maps each process to its systemd unit or OpenRC service through `/proc/<pid>/cgroup`. Processes in containers, LXC guests, and user sessions are left out.
 
 Detection is off by default, because without root it needs a sudoers rule (see below). Without that rule, sudo refuses the scan on every refresh and logs each refusal, and many distributions mail root about it. Turn it on with **Enable** in the notice on the system page, or with **Detect services that need a restart** in the system's settings. The notice can be dismissed for one system, or for all systems with **Dismiss for all systems**; **Settings > General > Offer service restart detection** shows it again. Turning detection off discards the system's list.
 
-The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. Dashboard cards and the systems list show the count, and `is:restart` filters for these systems.
+The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. The same change on a jump host discards the lists of every system that connects through it, and a refresh that was running through the old route is dropped. Dashboard cards and the systems list show the count, and `is:restart` filters for these systems.
 
 Some services are listed but not preselected or counted, because a restart can drop sessions, networking, containers, guests, or cluster membership: D-Bus, `systemd-logind`, gettys, `user@` units, display managers, network services, Docker, containerd, Podman, libvirt, LXC, Proxmox cluster and HA services, Corosync, and `unattended-upgrades`. Edit the **Skip list** on the system page to change this per system. Patterns accept `*` and `?`, and the `.service` suffix is optional. When systemd itself (PID 1) or a process outside a service uses replaced files, the page says so; reboot, or run `systemctl daemon-reexec` for systemd.
 
 Limits:
 
-- Only memory-mapped files are detected. Daemons written in interpreted languages such as Python or Perl are not flagged when only their scripts change.
+- Only memory-mapped files are detected. Daemons written in interpreted languages such as Python or Perl are not flagged when only their scripts change, unless needrestart is turned on (see below).
 - Updated container images are not detected. Restarting a container is outside this check.
 
 Listing other users' processes needs root. When the SSH user is not root, the scan runs this exact command through sudo:
@@ -682,6 +719,23 @@ updater ALL=(root) NOPASSWD: /usr/bin/find /proc -mindepth 2 -maxdepth 2 -name m
 ```
 
 Avoid the wildcard: it lets the account restart any running unit, such as `sshd` or networking, and so interrupt the host.
+
+### needrestart
+
+On hosts with [needrestart](https://github.com/liske/needrestart) installed, turn on **Also ask needrestart** under **Detect services that need a restart** in the system's settings. Each refresh then also runs `/usr/sbin/needrestart -b -m a` as root. Batch mode (`-b`) only reports and never restarts anything, whatever `needrestart.conf` says. Advanced mode (`-m a`) is set because in easy mode (`$nrconf{ui_mode} = 'e'`) even batch mode lists no services. needrestart also checks interpreted daemons: it flags a Python, Perl, or Ruby service when its scripts or modules are newer than the process, which `/proc/<pid>/maps` cannot show. Its check goes by file times, so it can flag services that do not need a restart.
+
+The services it reports join the list, the skip list applies to them, and they restart the same way. Services only needrestart reports show "Reported by needrestart" instead of processes and files. needrestart also names PID 1 (`systemd-manager`, or `sysv-init`) and `systemd --user` managers (`systemd-user`) as if they were services; they are not added to the list. PID 1 gets the same note as when the dashboard's own scan finds it, and user managers are left to the users who own them, like other processes in user sessions. If needrestart is missing, does not start, or exits with an error, the list notes it, drops whatever needrestart reported in that run, and keeps the dashboard's own scan. When it runs through sudo and prints nothing, the dashboard cannot tell a sudo refusal from a failed start, so the note names both; run `sudo /usr/sbin/needrestart -b -m a` on the host to see which. Turning the option off removes the services only needrestart reported, and they can no longer be restarted from the dashboard.
+
+The option is per host: changing a system's host, port, user, ProxyJump, or trusted host key turns it off, and so does such a change on any jump host it connects through. Duplicates start with it off, so it runs only where someone checked that the package is patched. needrestart can also report SysV init scripts. On hosts with neither systemd nor OpenRC they are listed but cannot be restarted with the built-in restart script, or with a copy whose commands are unchanged; assign a restart script with commands for that init system to restart them from the dashboard.
+
+> [!WARNING]
+> needrestart has had several flaws that let a local user gain root while it runs, including CVE-2022-30688, CVE-2024-48990, CVE-2024-48991, CVE-2024-48992, and CVE-2024-11003, fixed upstream in 3.6 and 3.8, and later issues such as Ubuntu's [USN-9151-1](https://osv.dev/vulnerability/USN-9151-1) for 3.11-based packages. No version number is safe on its own: distributions backport fixes without changing it. Turn the option on only where needrestart has all current security updates from your distribution, keep it updated, and check your vendor's advisories. The option is off by default for this reason, and because it adds one more sudo command to every refresh.
+
+When the SSH user is not root, add this rule; **Sudoers setup** includes it as an active rule while the option is on:
+
+```sudoers
+updater ALL=(root) NOPASSWD: /usr/sbin/needrestart -b -m a
+```
 
 ## Repository Sources
 
@@ -738,7 +792,9 @@ The dashboard records `/etc/os-release` fields during refreshes and compares the
 
 Lifecycle warnings are shown alongside patch status. A fully patched system still counts as up to date while its release receives updates, including during reduced support such as Debian LTS. Only a fully EOL release is excluded, because a system with no updates available may simply have no more patches coming.
 
-The warning window is configurable with **EOL Warning Window** under **Settings > General** and defaults to 180 days. Supported catalog keys are `ubuntu`, `debian`, `devuan`, `fedora`, `rhel`, `rocky`, `almalinux`, `centos`, `centos-stream`, `alpine`, and `proxmox`. Derivatives are matched only by their own `ID`; a distribution that is merely `ID_LIKE=debian` shows an unknown lifecycle status instead of being compared against unrelated Debian releases.
+For Red Hat Enterprise Linux, Rocky Linux, and AlmaLinux, the end of full support is shown for information only. These releases keep receiving security fixes in the maintenance phase, so they warn only before the final EOL date.
+
+The warning window is configurable with **EOL Warning Window** under **Settings > General** and defaults to 180 days. Lifecycle detection is on by default; turn off **Distribution lifecycle detection** in the same section to hide all lifecycle status and warnings. Supported catalog keys are `ubuntu`, `debian`, `devuan`, `fedora`, `rhel`, `rocky`, `almalinux`, `centos`, `centos-stream`, `alpine`, and `proxmox`. Derivatives are matched only by their own `ID`; a distribution that is merely `ID_LIKE=debian` shows an unknown lifecycle status instead of being compared against unrelated Debian releases.
 
 Lifecycle data is generated at build time by `scripts/generate-distro-lifecycle-data.mjs` from `https://endoflife.date/api`. The generated data lives in `server/generated/distro-lifecycle-data.json`, with `server/default-distro-lifecycle-catalog.json` as an offline fallback. `pnpm run build` runs the generator before compiling and keeps or falls back to local data if the remote API is unavailable.
 
@@ -750,7 +806,7 @@ LUDASH_EOL_CATALOG_FILE=/path/to/my-eol-catalog.json pnpm run generate:eol
 LUDASH_EOL_CATALOG_FILE=/path/to/my-eol-catalog.json pnpm run build
 ```
 
-Custom catalogs use the same shape as `server/default-distro-lifecycle-catalog.json`; each entry needs `cycle` and `eol`, with optional `supportEnd`, `supportLabel`, and `finalSupportLabel`.
+Custom catalogs use the same shape as `server/default-distro-lifecycle-catalog.json`; each entry needs `cycle` and `eol`, with optional `supportEnd`. A product can also set `supportLabel`, `finalSupportLabel`, and `supportEndWarning: false`, which shows `supportEnd` without warning about it.
 
 If you edit `server/generated/distro-lifecycle-data.json` directly, remember that `pnpm run build` regenerates it. Use `LUDASH_EOL_CATALOG_FILE` for repeatable custom data.
 

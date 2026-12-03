@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { dashboardGroups, settings, systems } from "../db/schema";
-import { resolveOsLifecycle } from "../distro-lifecycle";
+import { dashboardGroups, settings, systems, upgradeBatchItems, upgradeBatches } from "../db/schema";
+import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
 import { getEncryptor } from "../security";
 import { resolveSystemCredential } from "./credential-service";
 import * as cacheService from "./cache-service";
@@ -22,7 +22,7 @@ import {
   resolveRuntimeSteps,
   resolveScript,
 } from "./script-service";
-import { getDistroEolWarningDays } from "./settings-service";
+import { getDistroEolWarningDays, isDistroEolDetectionEnabled } from "./settings-service";
 import {
   listRestartableServices,
   normalizeServiceSkipPatterns,
@@ -31,7 +31,13 @@ import {
   type ServiceRestartInfo,
   type ServiceRestartScanProblem,
 } from "../../shared/service-restart";
-import { SERVICE_RESTART_SCAN_SCRIPT, parseServiceRestartScan } from "../ssh/system-info";
+import {
+  NEEDRESTART_SCAN_SCRIPT,
+  SERVICE_RESTART_SCAN_SCRIPT,
+  mergeNeedrestartScan,
+  parseNeedrestartScan,
+  parseServiceRestartScan,
+} from "../ssh/system-info";
 
 export { parseServiceRestartInfo };
 
@@ -56,6 +62,14 @@ export class InvalidProxyJumpConfigurationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "InvalidProxyJumpConfigurationError";
+  }
+}
+
+/** The system is still needed by an upgrade or by a group's unfinished post-upgrade script. */
+export class SystemInUseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SystemInUseError";
   }
 }
 
@@ -236,7 +250,15 @@ export function listDashboardGroups() {
     .select()
     .from(dashboardGroups)
     .orderBy(asc(dashboardGroups.sortOrder), asc(dashboardGroups.name), asc(dashboardGroups.id))
-    .all();
+    .all()
+    .map((group) => ({
+      ...group,
+      postUpgradePendingSystems: group.postUpgradePendingAt
+        ? parsePendingSystems(group.postUpgradePendingSystems).map((entry) => entry.name)
+        : [],
+      upgradeUnknownSystems: parseUpgradeUnknownSystems(group.upgradeUnknownSystems)
+        .map((entry) => ({ ...entry, key: upgradeUnknownKey(entry) })),
+    }));
 }
 
 export function createDashboardGroup(name: string): number {
@@ -308,12 +330,50 @@ export function createDashboardGroup(name: string): number {
   return inserted.id;
 }
 
+export class DashboardGroupInUseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DashboardGroupInUseError";
+  }
+}
+
 export function updateDashboardGroup(groupId: number, name: string): void {
   const trimmedName = name.trim();
   if (!trimmedName || trimmedName.length > 100) {
     throw new Error("Group name is required (max 100 chars)");
   }
-  const result = getDb()
+  const db = getDb();
+  const current = db
+    .select({ name: dashboardGroups.name, postUpgradePendingAt: dashboardGroups.postUpgradePendingAt })
+    .from(dashboardGroups)
+    .where(eq(dashboardGroups.id, groupId))
+    .get();
+  if (!current) throw new Error("Dashboard group not found");
+  if (current.name !== trimmedName) {
+    // The group's scripts get its name, so the post-upgrade script and its retries
+    // must see the one the pre-upgrade script took the group down under.
+    const active = db
+      .select({ id: upgradeBatchItems.id })
+      .from(upgradeBatchItems)
+      .innerJoin(upgradeBatches, eq(upgradeBatchItems.batchId, upgradeBatches.id))
+      .where(
+        and(
+          eq(upgradeBatchItems.groupId, groupId),
+          sql`${upgradeBatches.status} IN ('queued', 'running')`,
+          sql`${upgradeBatchItems.status} IN ('queued', 'running')`,
+        ),
+      )
+      .get();
+    if (active) {
+      throw new DashboardGroupInUseError("The group cannot be renamed while an upgrade of it is queued or running");
+    }
+    if (current.postUpgradePendingAt) {
+      throw new DashboardGroupInUseError(
+        "The group cannot be renamed while its post-upgrade script has not finished. Run it or dismiss the warning first.",
+      );
+    }
+  }
+  const result = db
     .update(dashboardGroups)
     .set({
       name: trimmedName,
@@ -324,6 +384,231 @@ export function updateDashboardGroup(groupId: number, name: string): void {
   if (result.changes === 0) throw new Error("Dashboard group not found");
 }
 
+/**
+ * Where a group script runs: once on `systemId`, or with `allSystems` on each of the
+ * group's systems that a batch upgrades.
+ */
+export type DashboardGroupScriptTarget =
+  | { scriptId: string; systemId: number; allSystems?: false }
+  | { scriptId: string; allSystems: true; systemId?: undefined };
+
+type GroupScriptColumns = Pick<
+  typeof dashboardGroups.$inferSelect,
+  | "preUpgradeScriptId"
+  | "preUpgradeSystemId"
+  | "preUpgradeAllSystems"
+  | "postUpgradeScriptId"
+  | "postUpgradeSystemId"
+  | "postUpgradeAllSystems"
+>;
+
+/**
+ * The group's pre- or post-upgrade script, or null when it has none. A script whose
+ * system was deleted has none either, since that clears `systemId`.
+ */
+export function getDashboardGroupScript(
+  group: GroupScriptColumns,
+  phase: "pre" | "post",
+): DashboardGroupScriptTarget | null {
+  const scriptId = phase === "pre" ? group.preUpgradeScriptId : group.postUpgradeScriptId;
+  const systemId = phase === "pre" ? group.preUpgradeSystemId : group.postUpgradeSystemId;
+  const allSystems = (phase === "pre" ? group.preUpgradeAllSystems : group.postUpgradeAllSystems) === 1;
+  if (!scriptId) return null;
+  if (allSystems) return { scriptId, allSystems: true };
+  return systemId ? { scriptId, systemId } : null;
+}
+
+/** Stores a group's scripts. Callers validate them first, see group-script-service. */
+export function storeDashboardGroupScripts(
+  groupId: number,
+  input: {
+    preUpgrade: DashboardGroupScriptTarget | null;
+    postUpgrade: DashboardGroupScriptTarget | null;
+  },
+): void {
+  const result = getDb()
+    .update(dashboardGroups)
+    .set({
+      preUpgradeScriptId: input.preUpgrade?.scriptId ?? null,
+      preUpgradeSystemId: input.preUpgrade?.allSystems ? null : input.preUpgrade?.systemId ?? null,
+      preUpgradeAllSystems: input.preUpgrade?.allSystems ? 1 : 0,
+      postUpgradeScriptId: input.postUpgrade?.scriptId ?? null,
+      postUpgradeSystemId: input.postUpgrade?.allSystems ? null : input.postUpgrade?.systemId ?? null,
+      postUpgradeAllSystems: input.postUpgrade?.allSystems ? 1 : 0,
+      // Without a post-upgrade script there is nothing left to run.
+      ...(input.postUpgrade
+        ? {}
+        : { postUpgradePendingAt: null, postUpgradePendingSystems: null, upgradeUnknownSystems: null }),
+      updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+    })
+    .where(eq(dashboardGroups.id, groupId))
+    .run();
+  if (result.changes === 0) throw new Error("Dashboard group not found");
+}
+
+export function getDashboardGroup(groupId: number) {
+  return getDb().select().from(dashboardGroups).where(eq(dashboardGroups.id, groupId)).get() ?? null;
+}
+
+/**
+ * A system whose batch still needs the group's post-upgrade script. Systems can share
+ * a name, so it is matched by ID; the name is what the script is given.
+ */
+export interface PostUpgradePendingSystem {
+  systemId: number;
+  name: string;
+}
+
+function parsePendingSystems(value: string | null | undefined): PostUpgradePendingSystem[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry): PostUpgradePendingSystem[] => {
+      const raw = entry as { systemId?: unknown; name?: unknown };
+      if (typeof entry === "object" && entry !== null && typeof raw.systemId === "number") {
+        return [{ systemId: raw.systemId, name: typeof raw.name === "string" ? raw.name : `#${raw.systemId}` }];
+      }
+      // An entry without an ID matches no system, so only a full clear removes it.
+      return typeof entry === "string" ? [{ systemId: 0, name: entry }] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function pendingSystemKey(entry: PostUpgradePendingSystem): string {
+  return `${entry.systemId}:${entry.name}`;
+}
+
+/** The systems whose batches still need the group's post-upgrade script. */
+export function getDashboardGroupPostUpgradePendingSystems(groupId: number): PostUpgradePendingSystem[] {
+  const row = getDb()
+    .select({ systems: dashboardGroups.postUpgradePendingSystems })
+    .from(dashboardGroups)
+    .where(eq(dashboardGroups.id, groupId))
+    .get();
+  return parsePendingSystems(row?.systems);
+}
+
+/**
+ * Work on a group's systems that the dashboard lost track of, so it may still be
+ * running: a member's upgrade, or a group script on the system it runs on.
+ */
+export interface UpgradeUnknownSystem {
+  systemId: number;
+  name: string;
+  kind: "upgrade" | "script";
+  /**
+   * The batch item whose run was lost. A retry that is lost on the same system is
+   * a new entry, so a confirmation of the earlier one does not cover it.
+   */
+  itemId?: number;
+}
+
+/** Identifies an entry, so the operator can confirm exactly the entries they checked. */
+export function upgradeUnknownKey(entry: UpgradeUnknownSystem): string {
+  const base = entry.systemId > 0 ? `${entry.kind}:${entry.systemId}` : `${entry.kind}:name:${entry.name}`;
+  return entry.itemId !== undefined ? `${base}:item:${entry.itemId}` : base;
+}
+
+function parseUpgradeUnknownSystems(value: string | null | undefined): UpgradeUnknownSystem[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    // An entry that cannot be read still holds the group, under a placeholder.
+    return parsed.map((entry): UpgradeUnknownSystem => {
+      const raw = entry as { systemId?: unknown; name?: unknown; kind?: unknown; itemId?: unknown };
+      return typeof entry === "object" && entry !== null && typeof raw.systemId === "number"
+        ? {
+            systemId: raw.systemId,
+            name: typeof raw.name === "string" ? raw.name : `#${raw.systemId}`,
+            kind: raw.kind === "script" ? "script" : "upgrade",
+            ...(typeof raw.itemId === "number" ? { itemId: raw.itemId } : {}),
+          }
+        : { systemId: 0, name: typeof entry === "string" ? entry : "unknown system", kind: "upgrade" };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Work on the group that may still be running. While there is any, batches that run
+ * the group's scripts leave the group alone, and its post-upgrade script does not run.
+ */
+export function getDashboardGroupUpgradeUnknownSystems(groupId: number): UpgradeUnknownSystem[] {
+  const row = getDb()
+    .select({ systems: dashboardGroups.upgradeUnknownSystems })
+    .from(dashboardGroups)
+    .where(eq(dashboardGroups.id, groupId))
+    .get();
+  return parseUpgradeUnknownSystems(row?.systems);
+}
+
+/** Adds systems whose upgrade may still be running. Only a full clear of the pending warning removes them. */
+export function addDashboardGroupUpgradeUnknownSystems(groupId: number, added: UpgradeUnknownSystem[]): void {
+  const merged = new Map<string, UpgradeUnknownSystem>();
+  for (const entry of [...getDashboardGroupUpgradeUnknownSystems(groupId), ...added]) {
+    merged.set(upgradeUnknownKey(entry), entry);
+  }
+  getDb()
+    .update(dashboardGroups)
+    .set({ upgradeUnknownSystems: merged.size > 0 ? JSON.stringify(Array.from(merged.values())) : null })
+    .where(eq(dashboardGroups.id, groupId))
+    .run();
+}
+
+/**
+ * Marks that the group's post-upgrade script still has to run for `pendingSystems`,
+ * so it stays visible across restarts. Clearing with systems only removes those, by
+ * ID, and keeps the warning while others remain. Clearing without systems, after the
+ * script ran from the dashboard or the warning was dismissed, removes all of it,
+ * including the systems whose upgrade may still be running.
+ */
+export function setDashboardGroupPostUpgradePending(
+  groupId: number,
+  pending: boolean,
+  pendingSystems?: PostUpgradePendingSystem[],
+): void {
+  const db = getDb();
+  const current = db
+    .select({ at: dashboardGroups.postUpgradePendingAt, systems: dashboardGroups.postUpgradePendingSystems })
+    .from(dashboardGroups)
+    .where(eq(dashboardGroups.id, groupId))
+    .get();
+  if (!current) return;
+  const stored = parsePendingSystems(current.systems);
+  let remaining: PostUpgradePendingSystem[];
+  if (pending) {
+    // Keyed by ID and name: a system renamed between batches keeps both names,
+    // since each pre-upgrade script took it out of service under the name it got.
+    const merged = new Map<string, PostUpgradePendingSystem>();
+    for (const entry of [...stored, ...(pendingSystems ?? [])]) {
+      merged.set(pendingSystemKey(entry), entry);
+    }
+    remaining = Array.from(merged.values());
+  } else if (pendingSystems && current.at) {
+    // A script that passed brought back only the names it got.
+    const covered = new Set(pendingSystems.map(pendingSystemKey));
+    remaining = stored.filter((entry) => entry.systemId <= 0 || !covered.has(pendingSystemKey(entry)));
+  } else {
+    remaining = [];
+  }
+  const stillPending = pending || remaining.length > 0;
+  db.update(dashboardGroups)
+    .set({
+      postUpgradePendingAt: stillPending
+        ? (pending ? new Date().toISOString().replace("T", " ").slice(0, 19) : current.at)
+        : null,
+      postUpgradePendingSystems: stillPending && remaining.length > 0 ? JSON.stringify(remaining) : null,
+      ...(!pending && !pendingSystems ? { upgradeUnknownSystems: null } : {}),
+    })
+    .where(eq(dashboardGroups.id, groupId))
+    .run();
+}
+
 export function deleteDashboardGroup(groupId: number): void {
   const db = getDb();
   const existing = db
@@ -332,6 +617,21 @@ export function deleteDashboardGroup(groupId: number): void {
     .where(eq(dashboardGroups.id, groupId))
     .get();
   if (!existing) throw new Error("Dashboard group not found");
+  // Queued items would lose their group and be taken for Ungrouped systems, so
+  // its scripts would reach systems that never belonged to it.
+  const active = db
+    .select({ id: upgradeBatchItems.id })
+    .from(upgradeBatchItems)
+    .innerJoin(upgradeBatches, eq(upgradeBatchItems.batchId, upgradeBatches.id))
+    .where(
+      and(
+        eq(upgradeBatchItems.groupId, groupId),
+        sql`${upgradeBatches.status} IN ('queued', 'running')`,
+        sql`${upgradeBatchItems.status} IN ('queued', 'running')`,
+      ),
+    )
+    .get();
+  if (active) throw new Error("The group cannot be deleted while an upgrade of it is queued or running");
 
   const members = db
     .select({ id: systems.id })
@@ -580,6 +880,27 @@ export function getSystem(systemId: number) {
     .get();
 }
 
+export const READ_ONLY_SYSTEM_MESSAGE =
+  "This system is read-only: updates can be checked, but nothing that changes the system runs on it";
+
+/** Thrown when an action that changes a system is requested for a read-only one. */
+export class ReadOnlySystemError extends Error {
+  constructor() {
+    super(READ_ONLY_SYSTEM_MESSAGE);
+    this.name = "ReadOnlySystemError";
+  }
+}
+
+/** True when the system is read-only; false for a missing system, so callers report that separately. */
+export function isSystemReadOnly(systemOrId: number | { readOnly?: number | null } | null | undefined): boolean {
+  const system = typeof systemOrId === "number" ? getSystem(systemOrId) : systemOrId;
+  return system?.readOnly === 1;
+}
+
+export function assertSystemWritable(systemOrId: number | { readOnly?: number | null } | null | undefined): void {
+  if (isSystemReadOnly(systemOrId)) throw new ReadOnlySystemError();
+}
+
 export function createSystem(data: {
   name: string;
   hostname: string;
@@ -597,6 +918,8 @@ export function createSystem(data: {
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
   serviceRestartEnabled?: boolean;
+  serviceRestartNeedrestart?: boolean;
+  readOnly?: boolean;
   sourceSystemId?: number;
   trustedHostKeyData?: ApprovedHostKeyInput;
 }): number {
@@ -674,8 +997,14 @@ export function createSystem(data: {
   if (data.repositorySourceEditingEnabled !== undefined) {
     values.repositorySourceEditingEnabled = data.repositorySourceEditingEnabled ? 1 : 0;
   }
+  if (data.readOnly !== undefined) {
+    values.readOnly = data.readOnly ? 1 : 0;
+  }
   if (data.serviceRestartEnabled !== undefined) {
     values.serviceRestartEnabled = data.serviceRestartEnabled ? 1 : 0;
+  }
+  if (data.serviceRestartNeedrestart !== undefined) {
+    values.serviceRestartNeedrestart = data.serviceRestartNeedrestart ? 1 : 0;
   }
   if (data.hostKeyVerificationEnabled !== false && data.trustedHostKeyData) {
     values.trustedHostKey = data.trustedHostKeyData.rawKey;
@@ -729,14 +1058,18 @@ const SERVICE_RESTART_CLEARED = {
   serviceRestartWarningDismissed: null,
 } as const;
 
-/** Columns that discard the service-restart scan when a write changes the SSH target. */
+/**
+ * Columns that discard the service-restart scan when a write changes the SSH
+ * target. needrestart is turned off too: it runs as root, and someone has to
+ * confirm that the new host's package is patched before it runs there.
+ */
 function serviceRestartResetFor(
   existing: ConnectionTargetFields,
   next: ConnectionTargetFields,
-): Partial<typeof SERVICE_RESTART_CLEARED> {
+): Partial<typeof SERVICE_RESTART_CLEARED & { serviceRestartNeedrestart: 0 }> {
   return connectionTargetKey(existing) === connectionTargetKey(next)
     ? {}
-    : { ...SERVICE_RESTART_CLEARED };
+    : { ...SERVICE_RESTART_CLEARED, serviceRestartNeedrestart: 0 };
 }
 
 export function updateSystem(
@@ -758,6 +1091,8 @@ export function updateSystem(
     hidden?: boolean;
     repositorySourceEditingEnabled?: boolean;
     serviceRestartEnabled?: boolean;
+    serviceRestartNeedrestart?: boolean;
+    readOnly?: boolean;
     trustedHostKeyData?: ApprovedHostKeyInput;
   }
 ): void {
@@ -828,6 +1163,9 @@ export function updateSystem(
   if (data.repositorySourceEditingEnabled !== undefined) {
     values.repositorySourceEditingEnabled = data.repositorySourceEditingEnabled ? 1 : 0;
   }
+  if (data.readOnly !== undefined) {
+    values.readOnly = data.readOnly ? 1 : 0;
+  }
   if (data.serviceRestartEnabled !== undefined) {
     values.serviceRestartEnabled = data.serviceRestartEnabled ? 1 : 0;
     // A disabled scan is not refreshed, so its last result would go stale silently.
@@ -836,6 +1174,9 @@ export function updateSystem(
     if (!data.serviceRestartEnabled && existing.serviceRestartEnabled === 1) {
       values.serviceRestartBannerDismissed = 1;
     }
+  }
+  if (data.serviceRestartNeedrestart !== undefined) {
+    values.serviceRestartNeedrestart = data.serviceRestartNeedrestart ? 1 : 0;
   }
   if (hostChanged) {
     values.trustedHostKey = null;
@@ -858,12 +1199,19 @@ export function updateSystem(
   }
   // A scan describes the old machine, so restarting from it would hit the wrong services.
   Object.assign(values, serviceRestartResetFor(existing, { ...existing, ...values } as ConnectionTargetFields));
+  // What needrestart reported must not stay restartable once it is turned off.
+  if (data.serviceRestartNeedrestart === false && !("serviceRestartInfo" in values)) {
+    Object.assign(values, needrestartOffValues(existing));
+  }
+  const targetChanged =
+    connectionTargetKey(existing) !== connectionTargetKey({ ...existing, ...values } as ConnectionTargetFields);
 
   try {
     db.update(systems)
       .set(values as Partial<typeof systems.$inferInsert>)
       .where(eq(systems.id, systemId))
       .run();
+    if (targetChanged) resetServiceRestartBehindJumpHost(systemId);
     if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
       cacheService.invalidateCache(systemId);
     }
@@ -880,6 +1228,84 @@ export function deleteSystem(systemId: number): void {
   const dependents = listSystemsUsingProxyJump(systemId);
   if (dependents.length > 0) {
     throw new ProxyJumpDependencyError(dependents);
+  }
+  // Deleting it would also delete its batch items, so a group's post-upgrade script
+  // could vanish after its pre-upgrade script ran, without any warning left behind.
+  const queued = db
+    .select({ id: upgradeBatchItems.id })
+    .from(upgradeBatchItems)
+    .innerJoin(upgradeBatches, eq(upgradeBatchItems.batchId, upgradeBatches.id))
+    .where(
+      and(
+        eq(upgradeBatchItems.systemId, systemId),
+        sql`${upgradeBatches.status} IN ('queued', 'running')`,
+        sql`${upgradeBatchItems.status} IN ('queued', 'running')`,
+      ),
+    )
+    .get();
+  if (queued) {
+    throw new SystemInUseError("This system cannot be deleted while an upgrade or group script on it is queued or running");
+  }
+  // A finished upgrade still belongs to its group's recovery: the post-upgrade script
+  // takes its systems from the batch, so deleting one would leave it out of the script.
+  const awaitingRecovery = db
+    .select({ batchId: upgradeBatchItems.batchId, groupId: upgradeBatchItems.groupId })
+    .from(upgradeBatchItems)
+    .innerJoin(upgradeBatches, eq(upgradeBatchItems.batchId, upgradeBatches.id))
+    .where(
+      and(
+        eq(upgradeBatchItems.systemId, systemId),
+        eq(upgradeBatchItems.kind, "upgrade"),
+        sql`${upgradeBatchItems.groupId} IS NOT NULL`,
+        sql`${upgradeBatches.status} IN ('queued', 'running')`,
+      ),
+    )
+    .all()
+    .find((row) =>
+      db
+        .select({ id: upgradeBatchItems.id })
+        .from(upgradeBatchItems)
+        .where(
+          and(
+            eq(upgradeBatchItems.batchId, row.batchId),
+            eq(upgradeBatchItems.groupId, row.groupId!),
+            eq(upgradeBatchItems.kind, "group_post"),
+            sql`${upgradeBatchItems.status} IN ('queued', 'running')`,
+          ),
+        )
+        .get(),
+    );
+  if (awaitingRecovery) {
+    const groupName = db
+      .select({ name: dashboardGroups.name })
+      .from(dashboardGroups)
+      .where(eq(dashboardGroups.id, awaitingRecovery.groupId!))
+      .get()?.name;
+    throw new SystemInUseError(
+      `This system cannot be deleted until the post-upgrade script of group ${groupName ?? `#${awaitingRecovery.groupId}`} has run for its upgrade`,
+    );
+  }
+  const pendingGroup = db
+    .select({ name: dashboardGroups.name })
+    .from(dashboardGroups)
+    .where(and(eq(dashboardGroups.postUpgradeSystemId, systemId), sql`${dashboardGroups.postUpgradePendingAt} IS NOT NULL`))
+    .get();
+  if (pendingGroup) {
+    throw new SystemInUseError(
+      `This system runs the post-upgrade script of group ${pendingGroup.name}, which has not finished. Run it or dismiss the warning before deleting the system.`,
+    );
+  }
+  // A post-upgrade script that runs on each system is owed to the system itself.
+  const owedGroup = db
+    .select({ name: dashboardGroups.name, systems: dashboardGroups.postUpgradePendingSystems })
+    .from(dashboardGroups)
+    .where(and(eq(dashboardGroups.postUpgradeAllSystems, 1), sql`${dashboardGroups.postUpgradePendingAt} IS NOT NULL`))
+    .all()
+    .find((group) => parsePendingSystems(group.systems).some((entry) => entry.systemId === systemId));
+  if (owedGroup) {
+    throw new SystemInUseError(
+      `The post-upgrade script of group ${owedGroup.name} has not finished on this system. Run it or dismiss the warning before deleting the system.`,
+    );
   }
   db.delete(systems).where(eq(systems.id, systemId)).run();
 }
@@ -924,6 +1350,75 @@ export function markServiceRestartScanStale(
     })
     .where(eq(systems.id, systemId))
     .run();
+}
+
+/** Columns that turn needrestart off and drop what it reported from the stored scan. */
+function needrestartOffValues(
+  system: { serviceRestartInfo?: string | null; serviceRestartSkipPatterns?: string | null },
+): Record<string, unknown> {
+  const values: Record<string, unknown> = { serviceRestartNeedrestart: 0 };
+  const info = parseServiceRestartInfo(system.serviceRestartInfo);
+  if (info && info.needrestart !== undefined) {
+    const next = withoutNeedrestart(info);
+    values.serviceRestartInfo = JSON.stringify(next);
+    values.serviceRestartCount = listRestartableServices(
+      next,
+      resolveServiceSkipPatterns(parseServiceRestartSkipPatterns(system.serviceRestartSkipPatterns ?? null)),
+    ).length;
+  }
+  return values;
+}
+
+/**
+ * Discards the service-restart scan and turns needrestart off on every system
+ * that connects through `systemId`, directly or further down the chain. Their
+ * own target fields name the jump host only by ID, so a new address for it can
+ * lead them to another machine: the scan may describe the old one, and
+ * needrestart needs a fresh opt-in before it runs as root on the new one.
+ */
+function resetServiceRestartBehindJumpHost(systemId: number): void {
+  const seen = new Set<number>([systemId]);
+  const queue = [systemId];
+  while (queue.length > 0) {
+    const jumpHostId = queue.shift()!;
+    for (const dependent of listSystemsUsingProxyJump(jumpHostId)) {
+      if (seen.has(dependent.id)) continue;
+      seen.add(dependent.id);
+      queue.push(dependent.id);
+      getDb().update(systems)
+        .set({ ...SERVICE_RESTART_CLEARED, serviceRestartNeedrestart: 0 })
+        .where(eq(systems.id, dependent.id))
+        .run();
+    }
+  }
+}
+
+/**
+ * Identifies the jump hosts a system connects through, by each hop's own
+ * target. A system's target key names its jump host only by ID, so this tells
+ * whether a hop now points elsewhere.
+ */
+function proxyJumpChainKey(system: { proxyJumpSystemId?: number | null }): string {
+  const hops: string[] = [];
+  const seen = new Set<number>();
+  let currentId = system.proxyJumpSystemId ?? null;
+  while (currentId && !seen.has(currentId) && hops.length < MAX_PROXY_JUMP_DEPTH) {
+    seen.add(currentId);
+    const hop = getSystem(currentId);
+    if (!hop) {
+      hops.push(`missing:${currentId}`);
+      break;
+    }
+    hops.push(connectionTargetKey(hop));
+    currentId = hop.proxyJumpSystemId ?? null;
+  }
+  return JSON.stringify(hops);
+}
+
+/** A scan without what needrestart added, for when needrestart is turned off. */
+function withoutNeedrestart(info: ServiceRestartInfo): ServiceRestartInfo {
+  const { needrestart: _needrestart, ...rest } = info;
+  return { ...rest, services: info.services.filter((service) => !service.needrestartOnly) };
 }
 
 /** Saves a system's skip list (null restores the defaults) and recounts its flagged services. */
@@ -1020,6 +1515,7 @@ export function getOsLifecycle(system: {
   osVersionCodename?: string | null;
   osLifecycleDismissedKey?: string | null;
 }) {
+  if (!isDistroEolDetectionEnabled()) return disabledOsLifecycle();
   return resolveOsLifecycle(system, {
     warningDays: getDistroEolWarningDays(),
   });
@@ -1167,9 +1663,13 @@ export async function updateSystemInfo(
   // The entry may have been pointed at another machine since `conn` was opened.
   // Check before every command, so nothing, not even the sudo password, is sent
   // over a connection that no longer belongs to this entry.
+  // A jump host that now points elsewhere also changes where `conn` leads; its
+  // edit discarded this system's scan, which a late write must not bring back.
+  const expectedChain = proxyJumpChainKey(connectedTarget);
   const targetUnchanged = () => {
     const current = getSystem(systemId);
-    return !!current && connectionTargetKey(current) === expectedTarget;
+    return !!current && connectionTargetKey(current) === expectedTarget &&
+      proxyJumpChainKey(current) === expectedChain;
   };
   if (!targetUnchanged()) return undefined;
   const script = resolveScript(systemId, "system_info", null);
@@ -1188,6 +1688,22 @@ export async function updateSystemInfo(
     } catch {
       // A failed scan must not cost the rest of system info; the list below is
       // kept and marked out of date, which blocks restarts until a scan succeeds.
+    }
+    // needrestart adds what /proc cannot show, such as changed Python scripts.
+    // Its failure only notes the gap: the scan above stands on its own.
+    // Read the setting again: it may have been turned off during the scan, and
+    // needrestart runs as root, so a stale setting must not launch it.
+    const latest = scanned ? getSystem(systemId) : undefined;
+    if (scanned && latest?.serviceRestartEnabled === 1 && latest.serviceRestartNeedrestart === 1) {
+      if (!targetUnchanged()) return undefined;
+      let needrestart: ReturnType<typeof parseNeedrestartScan> = null;
+      try {
+        const result = await sshManager.runCommand(conn, NEEDRESTART_SCAN_SCRIPT, undefined, sudoPassword);
+        needrestart = parseNeedrestartScan(result.stdout);
+      } catch {
+        // Reported as failed below.
+      }
+      scanned = mergeNeedrestartScan(scanned, needrestart);
     }
   }
   let stdout = "";
@@ -1208,7 +1724,9 @@ export async function updateSystemInfo(
   // follows before the write below, so another edit cannot slip in between.
   const current = getSystem(systemId);
   // The entry now points at another machine; this output describes the old one.
-  if (!current || connectionTargetKey(current) !== expectedTarget) return undefined;
+  if (!current || connectionTargetKey(current) !== expectedTarget || proxyJumpChainKey(current) !== expectedChain) {
+    return undefined;
+  }
   const skipPatterns = resolveServiceSkipPatterns(
     parseServiceRestartSkipPatterns(current.serviceRestartSkipPatterns ?? null),
   );
@@ -1218,7 +1736,9 @@ export async function updateSystemInfo(
   if (current.serviceRestartEnabled !== 1) {
     warningDismissed = null;
   } else if (scanned) {
-    serviceRestart = scanned;
+    serviceRestart = current.serviceRestartNeedrestart === 1 || scanned.needrestart === undefined
+      ? scanned
+      : withoutNeedrestart(scanned);
     // Only the dismissed problem stays hidden; anything else warns again later.
     if (scanned.status !== warningDismissed) warningDismissed = null;
   } else if (scanEnabled) {
@@ -1502,6 +2022,9 @@ export function persistTrustedHostKey(
     })
     .where(eq(systems.id, systemId))
     .run();
+  if (existing && existing.trustedHostKeyFingerprintSha256 !== approvedHostKey.fingerprintSha256) {
+    resetServiceRestartBehindJumpHost(systemId);
+  }
 }
 
 export function clearTrustedHostKey(systemId: number): void {
@@ -1519,4 +2042,5 @@ export function clearTrustedHostKey(systemId: number): void {
     })
     .where(eq(systems.id, systemId))
     .run();
+  if (existing?.trustedHostKeyFingerprintSha256) resetServiceRestartBehindJumpHost(systemId);
 }

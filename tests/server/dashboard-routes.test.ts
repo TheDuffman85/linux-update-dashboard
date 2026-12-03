@@ -5,9 +5,10 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { hiddenUpdates, systems, updateCache, updateHistory } from "../../server/db/schema";
+import { hiddenUpdates, settings, systems, updateCache, updateHistory } from "../../server/db/schema";
 import dashboardRoutes from "../../server/routes/dashboard";
 import { initEncryptor } from "../../server/security";
+import { eq } from "drizzle-orm";
 
 vi.mock("../../server/generated/distro-lifecycle-data.json", async () => ({
   default: { catalog: (await import("../fixtures/distro-lifecycle-catalog.json")).default },
@@ -282,6 +283,40 @@ describe("dashboard routes", () => {
       osLifecycleStatus: "support_ending",
       osLifecycleSupportEndDate: "2026-07-11",
       osLifecycleEolDate: "2028-06-30",
+    });
+  });
+
+  test("reports no lifecycle status or warnings while lifecycle detection is off", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-16T12:00:00Z"));
+
+    const db = getDb();
+    db.update(settings).set({ value: "false" }).where(eq(settings.key, "distro_eol_detection_enabled")).run();
+    db.insert(systems).values({
+      name: "Debian support ending",
+      hostname: "debian-support-ending.local",
+      port: 22,
+      authType: "password",
+      username: "root",
+      isReachable: 1,
+      hidden: 0,
+      osId: "debian",
+      osName: "Debian GNU/Linux 12 (bookworm)",
+      osVersion: "12",
+    }).run();
+
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const statsBody = await (await app.request("/api/dashboard/stats")).json();
+    expect(statsBody.stats.lifecycleWarnings).toBe(0);
+
+    const systemsBody = await (await app.request("/api/dashboard/systems")).json();
+    expect(systemsBody.systems[0]).toMatchObject({
+      osLifecycleStatus: "disabled",
+      osLifecycleEolDate: null,
+      osLifecycleSupportEndDate: null,
+      osLifecycleDismissedKey: null,
     });
   });
 

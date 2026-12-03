@@ -6,7 +6,8 @@ export type OsLifecycleStatus =
   | "support_ended"
   | "approaching_eol"
   | "eol"
-  | "unknown";
+  | "unknown"
+  | "disabled";
 
 export interface OsLifecycleInput {
   osId?: string | null;
@@ -38,6 +39,10 @@ interface ProductCatalog {
   label: string;
   supportLabel?: string;
   finalSupportLabel?: string;
+  // False when the release keeps receiving security fixes after supportEnd (RHEL-family
+  // full support ending, with maintenance updates continuing until eol). The date is then
+  // shown but does not raise a warning.
+  supportEndWarning?: boolean;
   entries: readonly LifecycleEntry[];
 }
 
@@ -109,17 +114,26 @@ function buildDismissedKey(productKey: string, cycle: string, eolDate: string | 
   return `${productKey}:${cycle}:${eolDate ?? "none"}:${status}`;
 }
 
-function unknownResult(): OsLifecycleInfo {
+function emptyResult(status: "unknown" | "disabled", label: string): OsLifecycleInfo {
   return {
-    osLifecycleStatus: "unknown",
+    osLifecycleStatus: status,
     osLifecycleEolDate: null,
     osLifecycleDaysUntilEol: null,
     osLifecycleSupportEndDate: null,
     osLifecycleDaysUntilSupportEnd: null,
-    osLifecycleLabel: "Unknown",
+    osLifecycleLabel: label,
     osLifecycleDismissedKey: null,
     osLifecycleBannerDismissed: false,
   };
+}
+
+function unknownResult(): OsLifecycleInfo {
+  return emptyResult("unknown", "Unknown");
+}
+
+/** Result for every system while lifecycle detection is turned off in the settings. */
+export function disabledOsLifecycle(): OsLifecycleInfo {
+  return emptyResult("disabled", "Lifecycle detection disabled");
 }
 
 function getSupportLabel(product: ProductCatalog): string {
@@ -162,16 +176,17 @@ export function resolveOsLifecycle(
   const daysUntilSupportEnd = entry.supportEnd
     ? Math.ceil((parseDateUtc(entry.supportEnd) - getTodayUtc(now)) / DAY_MS)
     : null;
+  const daysUntilWarnedSupportEnd = product.supportEndWarning === false ? null : daysUntilSupportEnd;
   const supportLabel = getSupportLabel(product);
   const finalSupportLabel = getFinalSupportLabel(product);
   const hasNamedFinalSupport = !!product.finalSupportLabel;
   const status: OsLifecycleStatus = daysUntilEol <= 0
     ? "eol"
-    : daysUntilSupportEnd !== null && daysUntilSupportEnd <= 0
+    : daysUntilWarnedSupportEnd !== null && daysUntilWarnedSupportEnd <= 0
       ? "support_ended"
       : daysUntilEol <= warningDays
         ? "approaching_eol"
-        : daysUntilSupportEnd !== null && daysUntilSupportEnd <= warningDays
+        : daysUntilWarnedSupportEnd !== null && daysUntilWarnedSupportEnd <= warningDays
           ? "support_ending"
           : "supported";
   const dismissedKey = buildDismissedKey(productKey, cycle, entry.eol, status);

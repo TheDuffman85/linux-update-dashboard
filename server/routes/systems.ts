@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import * as systemService from "../services/system-service";
+import * as groupScriptService from "../services/group-script-service";
 import * as cacheService from "../services/cache-service";
 import { buildCommandReference } from "../services/command-reference";
 import * as hiddenUpdateService from "../services/hidden-update-service";
@@ -156,6 +157,15 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
     typeof body.serviceRestartEnabled !== "boolean"
   ) {
     return "serviceRestartEnabled must be a boolean";
+  }
+  if (
+    body.serviceRestartNeedrestart !== undefined &&
+    typeof body.serviceRestartNeedrestart !== "boolean"
+  ) {
+    return "serviceRestartNeedrestart must be a boolean";
+  }
+  if (body.readOnly !== undefined && typeof body.readOnly !== "boolean") {
+    return "readOnly must be a boolean";
   }
   if (
     body.autoHideKeptBackUpdates !== undefined &&
@@ -331,6 +341,16 @@ function getSystemWriteErrorResponse(error: unknown): Response | null {
     );
   }
 
+  if (error instanceof systemService.SystemInUseError) {
+    return new Response(
+      JSON.stringify({ error: error.message }),
+      {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+  }
+
   if (error instanceof systemService.ProxyJumpDependencyError) {
     return new Response(
       JSON.stringify({
@@ -405,6 +425,9 @@ function serializeSystem(s: Record<string, unknown>) {
         : [],
     scriptOverrides:
       typeof s.id === "number" ? scriptService.getSystemOverrides(s.id) : {},
+    // The built-in restart script supports only systemd and OpenRC.
+    serviceRestartCustomScript:
+      typeof s.id === "number" ? scriptService.hasCustomRestartScript(s.id) : false,
   };
 }
 
@@ -612,9 +635,52 @@ systems.put("/dashboard-groups/:id", async (c) => {
   try {
     systemService.updateDashboardGroup(id, body.name);
   } catch (error) {
+    if (error instanceof systemService.DashboardGroupInUseError) return c.json({ error: error.message }, 409);
     const message = error instanceof Error ? error.message : "Failed to update dashboard group";
     return c.json({ error: message }, error instanceof Error && message.includes("not found") ? 404 : 400);
   }
+  return c.json({ status: "ok" });
+});
+
+function parseGroupScriptAssignment(
+  value: unknown,
+): groupScriptService.DashboardGroupScriptAssignment | null | undefined {
+  if (value === null) return null;
+  const raw = asObject(value);
+  if (!raw || typeof raw.scriptId !== "string" || !raw.scriptId) return undefined;
+  if (raw.allSystems === true) {
+    return raw.systemId === undefined || raw.systemId === null ? { scriptId: raw.scriptId, allSystems: true } : undefined;
+  }
+  if (raw.allSystems !== undefined && raw.allSystems !== false) return undefined;
+  const systemId = parseId(String(raw.systemId));
+  if (!systemId) return undefined;
+  return { scriptId: raw.scriptId, systemId };
+}
+
+systems.put("/dashboard-groups/:id/scripts", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid group ID" }, 400);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) return c.json({ error: "Invalid request body" }, 400);
+  const preUpgrade = parseGroupScriptAssignment(body.preUpgrade);
+  const postUpgrade = parseGroupScriptAssignment(body.postUpgrade);
+  if (preUpgrade === undefined || postUpgrade === undefined) {
+    return c.json({ error: "preUpgrade and postUpgrade must be null or include scriptId and either systemId or allSystems: true" }, 400);
+  }
+  try {
+    groupScriptService.setDashboardGroupScripts(id, { preUpgrade, postUpgrade });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to save group scripts";
+    return c.json({ error: message }, message.includes("Dashboard group not found") ? 404 : 400);
+  }
+  return c.json({ status: "ok" });
+});
+
+systems.post("/dashboard-groups/:id/dismiss-post-upgrade-pending", (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid group ID" }, 400);
+  if (!systemService.getDashboardGroup(id)) return c.json({ error: "Dashboard group not found" }, 404);
+  systemService.setDashboardGroupPostUpgradePending(id, false);
   return c.json({ status: "ok" });
 });
 
@@ -625,7 +691,8 @@ systems.delete("/dashboard-groups/:id", async (c) => {
     systemService.deleteDashboardGroup(id);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to delete dashboard group";
-    return c.json({ error: message }, error instanceof Error && message.includes("not found") ? 404 : 400);
+    const status = message.includes("not found") ? 404 : message.includes("queued or running") ? 409 : 400;
+    return c.json({ error: message }, status);
   }
   return c.json({ status: "ok" });
 });
@@ -740,6 +807,7 @@ systems.get("/:id", (c) => {
       disabledPkgManagers: (system.disabledPkgManagers as string | null) ?? null,
       pkgManagerConfigs: (system.pkgManagerConfigs as string | null) ?? null,
       serviceRestartEnabled: (system.serviceRestartEnabled as number | null) ?? 0,
+      serviceRestartNeedrestart: (system.serviceRestartNeedrestart as number | null) ?? 0,
     }),
     updates,
     installedPackages,
@@ -762,6 +830,7 @@ systems.get("/:id/sudoers-preview", async (c) => {
     disabledPkgManagers: system.disabledPkgManagers ?? null,
     pkgManagerConfigs: system.pkgManagerConfigs ?? null,
     serviceRestartEnabled: system.serviceRestartEnabled,
+    serviceRestartNeedrestart: system.serviceRestartNeedrestart,
   });
   const preview = await resolveSudoersPreview(
     system.username,
@@ -831,6 +900,9 @@ systems.put("/:id/repository-sources", async (c) => {
   }
   const system = systemService.getSystem(id);
   if (!system) return c.json({ error: "System not found" }, 404);
+  if (system.readOnly === 1) {
+    return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
+  }
 
   const body = asObject(await c.req.json().catch(() => null));
   if (
@@ -1012,6 +1084,9 @@ systems.post("/", async (c) => {
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
     const serviceRestartEnabled =
       typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
+    const serviceRestartNeedrestart =
+      typeof body.serviceRestartNeedrestart === "boolean" ? body.serviceRestartNeedrestart : undefined;
+    const readOnly = typeof body.readOnly === "boolean" ? body.readOnly : undefined;
 
     systemId = systemService.createSystem({
       name,
@@ -1030,6 +1105,8 @@ systems.post("/", async (c) => {
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      serviceRestartNeedrestart,
+      readOnly,
       sourceSystemId,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
@@ -1156,6 +1233,10 @@ systems.put("/:id", async (c) => {
   }
   const tokenFieldDenial = getApiTokenFieldDenial(c, body);
   if (tokenFieldDenial) return c.json({ error: tokenFieldDenial }, 403);
+  // A token may make a system read-only, but lifting that would let it change the host again.
+  if (isApiTokenRequest(c) && body.readOnly === false && systemService.isSystemReadOnly(id)) {
+    return c.json({ error: "API tokens cannot turn off read-only mode" }, 403);
+  }
   const validationError = validateSystemInput(body);
   if (validationError) return c.json({ error: validationError }, 400);
   const parsedConfig = parseConnectionConfig(body, id);
@@ -1208,6 +1289,9 @@ systems.put("/:id", async (c) => {
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
     const serviceRestartEnabled =
       typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
+    const serviceRestartNeedrestart =
+      typeof body.serviceRestartNeedrestart === "boolean" ? body.serviceRestartNeedrestart : undefined;
+    const readOnly = typeof body.readOnly === "boolean" ? body.readOnly : undefined;
 
     systemService.updateSystem(id, {
       name,
@@ -1226,6 +1310,8 @@ systems.put("/:id", async (c) => {
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      serviceRestartNeedrestart,
+      readOnly,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
     // The host, credential, or jump host may have changed, for this system or for
@@ -1256,6 +1342,9 @@ systems.put("/:id", async (c) => {
 systems.post("/:id/reboot", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (systemService.isSystemReadOnly(id)) {
+    return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
+  }
   const result = await updateService.rebootSystem(id);
   if (result.blocked) {
     return c.json({ error: result.message, success: false, message: result.message, blocked: true }, 409);
@@ -1271,6 +1360,9 @@ systems.post("/:id/restart-services", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  if (systemService.isSystemReadOnly(id)) {
+    return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
+  }
   const body = asObject(await c.req.json().catch(() => null));
   try {
     const result = await updateService.restartServices(id, body?.services);
@@ -1421,9 +1513,10 @@ systems.post("/:id/revoke-host-key", (c) => {
 systems.delete("/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
-  outputStream.removeStream(id);
   try {
     systemService.deleteSystem(id);
+    // Only once it is gone: a refused delete keeps the output of the operation that blocked it.
+    outputStream.removeStream(id);
     clearPackageInfoCache();
   } catch (error) {
     const response = getSystemWriteErrorResponse(error);

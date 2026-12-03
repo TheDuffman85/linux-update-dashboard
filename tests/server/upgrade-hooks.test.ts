@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { randomBytes } from "crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { credentials, systems, updateCache, updateHistory, upgradeBatchItems, upgradeBatches } from "../../server/db/schema";
+import { credentials, dashboardGroups, systems, updateCache, updateHistory, upgradeBatchItems, upgradeBatches } from "../../server/db/schema";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import { EXIT_CANCELLED, EXIT_FILES_GONE, EXIT_MONITORING_LOST, initSSHManager } from "../../server/ssh/connection";
 import { createSystem, getSystem } from "../../server/services/system-service";
@@ -520,7 +520,7 @@ describe("pre- and post-upgrade scripts", () => {
     await vi.advanceTimersByTimeAsync(6 * 60 * 1000);
     const result = await running;
 
-    expect(result).toMatchObject({ success: false, hookFailed: true });
+    expect(result).toMatchObject({ success: false, hookFailed: true, stateUnknown: true });
     expect(result.output).toContain("did not run");
     expect(harness.events).toEqual(["pre", "upgrade:apt"]);
     expect(isPending(systemId)).toBe(true);
@@ -1388,5 +1388,185 @@ describe("pre- and post-upgrade scripts", () => {
     initDatabase(join(tempDir, "dashboard.db"));
 
     expect(historyStatus(systemId, "post_upgrade")).toEqual(["warning"]);
+  });
+});
+
+describe("group scripts", () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "ludash-group-scripts-"));
+    initEncryptor(randomBytes(32).toString("base64"));
+    initDatabase(join(tempDir, "dashboard.db"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    closeDatabase();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  function seedGroup(name: string) {
+    const db = getDb();
+    const managerId = seedSystem({ pre: false, post: false });
+    const nodeIds = [seedSystem({ pre: false, post: false }), seedSystem({ pre: false, post: false })];
+    db.update(systems).set({ name: "cluster-manager" }).where(eq(systems.id, managerId)).run();
+    db.update(systems).set({ name: "db1 master" }).where(eq(systems.id, nodeIds[0])).run();
+    db.update(systems).set({ name: "db2's master" }).where(eq(systems.id, nodeIds[1])).run();
+    const groupId = db.insert(dashboardGroups).values({
+      name,
+      preUpgradeScriptId: hookScript("pre_upgrade", PRE_MARK),
+      preUpgradeSystemId: managerId,
+      postUpgradeScriptId: hookScript("post_upgrade", POST_MARK),
+      postUpgradeSystemId: managerId,
+    }).returning({ id: dashboardGroups.id }).get().id;
+    db.update(systems).set({ dashboardGroupId: groupId }).where(eq(systems.id, nodeIds[0])).run();
+    db.update(systems).set({ dashboardGroupId: groupId, updatePriority: 2 }).where(eq(systems.id, nodeIds[1])).run();
+    return { managerId, nodeIds, groupId };
+  }
+
+  test("runs once on the chosen system around the group's upgrades, with quoted names", async () => {
+    const harness = installSsh();
+    const { managerId, nodeIds } = seedGroup("db cluster");
+
+    const { batchId } = createUpgradeBatch(nodeIds.map((systemId) => ({ systemId })), { autoRun: false });
+    await runUpgradeBatches();
+
+    expect(harness.events.filter((event) => event !== "recheck")).toEqual(["pre", "upgrade:apt", "upgrade:apt", "post"]);
+    expect(harness.commands.pre[0]).toContain("LUDASH_OPERATION=upgrade_all; export LUDASH_OPERATION");
+    expect(harness.commands.pre[0]).toContain("LUDASH_GROUP_NAME='db cluster'; export LUDASH_GROUP_NAME");
+    expect(harness.commands.pre[0]).toContain("LUDASH_GROUP_SYSTEMS='db1 master\ndb2'\\''s master'; export LUDASH_GROUP_SYSTEMS");
+    expect(harness.commands.pre[0]).not.toContain("LUDASH_UPGRADE_RESULT");
+    expect(harness.commands.post[0]).toContain("LUDASH_UPGRADE_RESULT=success; export LUDASH_UPGRADE_RESULT");
+    expect(historyStatus(managerId, "group_pre_upgrade")).toEqual(["success"]);
+    expect(historyStatus(managerId, "group_post_upgrade")).toEqual(["success"]);
+    expect(historyStatus(managerId, "upgrade_all")).toEqual([]);
+    expect(batchItems(batchId).every((item) => item.status === "success")).toBe(true);
+  });
+
+  test("a group name cannot end its quotes", async () => {
+    const harness = installSsh();
+    const { nodeIds } = seedGroup("x'; touch /tmp/pwned; echo '");
+
+    createUpgradeBatch([{ systemId: nodeIds[0] }], { autoRun: false });
+    await runUpgradeBatches();
+
+    expect(harness.commands.pre[0]).toContain(
+      "LUDASH_GROUP_NAME='x'\\''; touch /tmp/pwned; echo '\\'''; export LUDASH_GROUP_NAME",
+    );
+  });
+
+  test("does not start on a system that became read-only after the batch was queued", async () => {
+    const harness = installSsh();
+    const { managerId, nodeIds } = seedGroup("db");
+
+    const { batchId } = createUpgradeBatch(nodeIds.map((systemId) => ({ systemId })), { autoRun: false });
+    getDb().update(systems).set({ readOnly: 1 }).where(eq(systems.id, managerId)).run();
+    await runUpgradeBatches();
+
+    expect(harness.events).toEqual([]);
+    const items = batchItems(batchId);
+    expect(items.find((item) => item.kind === "group_pre")?.error).toContain("read-only");
+    expect(items.filter((item) => item.kind === "upgrade").map((item) => item.status)).toEqual(["cancelled", "cancelled"]);
+  });
+
+  function markGroupScriptRunning(batchId: number, kind: "group_pre" | "group_post", progress: unknown) {
+    getDb().update(upgradeBatches).set({ status: "running" }).where(eq(upgradeBatches.id, batchId)).run();
+    getDb().update(upgradeBatchItems)
+      .set({ status: "running", hookProgress: JSON.stringify(progress) })
+      .where(and(eq(upgradeBatchItems.batchId, batchId), eq(upgradeBatchItems.kind, kind)))
+      .run();
+  }
+
+  test("after a restart, a checkpoint saved before the first step started does not launch it on a read-only system", async () => {
+    const harness = installSsh();
+    const { managerId, nodeIds, groupId } = seedGroup("db");
+    const { batchId } = createUpgradeBatch(nodeIds.map((systemId) => ({ systemId })), { autoRun: false });
+    markGroupScriptRunning(batchId, "group_pre", {
+      steps: [{ label: "Run", command: PRE_MARK }],
+      stepIndex: 0,
+      persistentInfo: null,
+    });
+    getDb().update(systems).set({ readOnly: 1 }).where(eq(systems.id, managerId)).run();
+
+    await runUpgradeBatches();
+
+    expect(harness.events).toEqual([]);
+    const pre = batchItems(batchId).find((item) => item.kind === "group_pre");
+    expect(pre).toMatchObject({ status: "failed" });
+    expect(pre?.error).toContain("read-only");
+    // Nothing ran on the host, so there is nothing for the post script to undo.
+    expect(getDb().select().from(dashboardGroups).where(eq(dashboardGroups.id, groupId)).get()?.postUpgradePendingAt).toBeNull();
+  });
+
+  test("after a restart, a running step is followed to its end but no later step starts on a read-only system", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const harness = installSsh();
+    const { managerId, nodeIds, groupId } = seedGroup("db");
+    const { batchId } = createUpgradeBatch(nodeIds.map((systemId) => ({ systemId })), { autoRun: false });
+    markGroupScriptRunning(batchId, "group_pre", {
+      steps: [{ label: "Stop", command: PRE_MARK }, { label: "Drain", command: `${PRE_MARK} drain` }],
+      stepIndex: 0,
+      persistentInfo: PERSISTENT_INFO,
+    });
+    getDb().update(systems).set({ readOnly: 1 }).where(eq(systems.id, managerId)).run();
+    let resumed = 0;
+    harness.resume = () => {
+      resumed += 1;
+      return { stdout: "stopped", stderr: "", exitCode: 0 };
+    };
+
+    const running = runUpgradeBatches();
+    await vi.advanceTimersByTimeAsync(60 * 1000);
+    await running;
+
+    expect(resumed).toBe(1);
+    expect(harness.events).toEqual([]);
+    const pre = batchItems(batchId).find((item) => item.kind === "group_pre");
+    expect(pre).toMatchObject({ status: "failed" });
+    expect(pre?.error).toContain("read-only");
+    // The first step ran, so the group may be half out of service.
+    expect(getDb().select().from(dashboardGroups).where(eq(dashboardGroups.id, groupId)).get()?.postUpgradePendingAt).not.toBeNull();
+  });
+
+  test("a step does not start when its system became read-only while connecting", async () => {
+    const harness = installSsh();
+    const { managerId, nodeIds } = seedGroup("db");
+    harness.connect = () => {
+      getDb().update(systems).set({ readOnly: 1 }).where(eq(systems.id, managerId)).run();
+    };
+
+    const { batchId } = createUpgradeBatch([{ systemId: nodeIds[0] }], { autoRun: false });
+    await runUpgradeBatches();
+
+    expect(harness.commands.pre).toEqual([]);
+    const pre = batchItems(batchId).find((item) => item.kind === "group_pre");
+    expect(pre?.status).toBe("failed");
+    expect(pre?.error).toContain("read-only");
+  });
+
+  test("the group post script does not run when the dashboard lost track of a member's upgrade", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const harness = installSsh();
+    const { nodeIds, groupId } = seedGroup("db");
+    harness.respond.upgrade = () => LOST;
+    harness.connect = (attempt) => {
+      // The pre script and the upgrade connect; the node then stays away.
+      if (attempt > 2) throw new Error("host down");
+    };
+
+    const { batchId } = createUpgradeBatch([{ systemId: nodeIds[0] }], { autoRun: false });
+    const running = runUpgradeBatches();
+    await vi.advanceTimersByTimeAsync(6 * 60 * 1000);
+    await running;
+
+    expect(harness.events).toEqual(["pre", "upgrade:apt"]);
+    const post = batchItems(batchId).find((item) => item.kind === "group_post");
+    expect(post?.status).toBe("failed");
+    expect(post?.error).toContain("may still be running");
+    const group = getDb().select().from(dashboardGroups).where(eq(dashboardGroups.id, groupId)).get();
+    expect(group?.postUpgradePendingAt).not.toBeNull();
+    expect(JSON.parse(group?.postUpgradePendingSystems ?? "null")).toEqual([{ systemId: nodeIds[0], name: "db1 master" }]);
   });
 });

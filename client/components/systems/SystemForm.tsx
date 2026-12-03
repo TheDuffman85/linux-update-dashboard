@@ -54,6 +54,8 @@ interface SystemFormData {
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
   serviceRestartEnabled?: boolean;
+  serviceRestartNeedrestart?: boolean;
+  readOnly?: boolean;
   scriptOverrides?: Record<string, string | null | undefined>;
   sourceSystemId?: number;
 }
@@ -184,11 +186,30 @@ export function SystemForm({
     initial?.pkgManagerSecretRefs ?? {}
   );
   const [hidden, setHidden] = useState(initial?.hidden === true);
+  const [readOnly, setReadOnly] = useState(initial?.readOnly === true);
   const [repositorySourceEditingEnabled, setRepositorySourceEditingEnabled] = useState(
     initial?.repositorySourceEditingEnabled === true
   );
   const [serviceRestartEnabled, setServiceRestartEnabled] = useState(
     initial?.serviceRestartEnabled === true
+  );
+  const [serviceRestartNeedrestart, setServiceRestartNeedrestart] = useState(
+    initial?.serviceRestartNeedrestart === true
+  );
+  // Set once this form approved or revoked a host key. The server stores that
+  // at once and turns needrestart off, here and behind a changed jump host, so
+  // saving the checkbox as it was loaded would turn it back on for a new host.
+  const [hostKeyTrustChanged, setHostKeyTrustChanged] = useState(false);
+  // needrestart runs as root, so a new SSH target needs a fresh opt-in once its
+  // package is confirmed patched; the server turns it off on a target change too.
+  // The trusted host key is part of the target: a new key can mean a new machine.
+  const sshTargetChanged = systemId !== undefined && (
+    hostname !== (initial?.hostname || "") ||
+    port !== (initial?.port || 22) ||
+    credentialId !== (initial?.credentialId || 0) ||
+    proxyJumpSystemId !== (initial?.proxyJumpSystemId ?? null) ||
+    hostKeyVerificationEnabled !== (initial?.hostKeyVerificationEnabled !== false) ||
+    hostKeyTrustChanged
   );
   const [scriptOverrides, setScriptOverrides] = useState<Record<string, string>>(
     initial?.scriptOverrides ?? {}
@@ -420,6 +441,8 @@ export function SystemForm({
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      serviceRestartNeedrestart: serviceRestartNeedrestart && !sshTargetChanged,
+      readOnly,
       scriptOverrides: activeScriptOverrides,
       sourceSystemId,
     });
@@ -567,6 +590,8 @@ export function SystemForm({
             setValidatedConfigToken(data.validatedConfigToken);
           }
           if (extra?.approvedHostKeys?.length) {
+            // Approving a key for this system or a jump host turned needrestart off.
+            setHostKeyTrustChanged(true);
             const targetApproval = extra.approvedHostKeys.find(
               (approval) => approval.role === "target"
             );
@@ -824,6 +849,7 @@ export function SystemForm({
                   onClick={() => {
                     revokeHostKey.mutate(systemId, {
                       onSuccess: () => {
+                        setHostKeyTrustChanged(true);
                         setApprovedHostKey(null);
                         setApprovedHostKeyFingerprint(null);
                         setHostKeyStatus("needs_approval");
@@ -987,6 +1013,23 @@ export function SystemForm({
         <label className="flex items-start gap-3 text-sm cursor-pointer">
           <input
             type="checkbox"
+            checked={readOnly}
+            onChange={(e) => setReadOnly(e.target.checked)}
+            className="rounded mt-0.5"
+          />
+          <span className="min-w-0">
+            <span className="block text-slate-700 dark:text-slate-200">
+              {t("components.systemForm.readOnly")}
+            </span>
+            <span className="block text-xs text-slate-400 mt-0.5">
+              {t("components.systemForm.readOnlyDescription")}
+            </span>
+          </span>
+        </label>
+
+        <label className="flex items-start gap-3 text-sm cursor-pointer">
+          <input
+            type="checkbox"
             checked={hidden}
             onChange={(e) => setHidden(e.target.checked)}
             className="rounded mt-0.5"
@@ -1036,6 +1079,31 @@ export function SystemForm({
             </span>
           </span>
         </label>
+
+        {serviceRestartEnabled && (
+          <label className="flex items-start gap-3 text-sm cursor-pointer ml-7">
+            <input
+              type="checkbox"
+              checked={serviceRestartNeedrestart && !sshTargetChanged}
+              disabled={sshTargetChanged}
+              onChange={(e) => setServiceRestartNeedrestart(e.target.checked)}
+              className="rounded mt-0.5"
+            />
+            <span className="min-w-0">
+              <span className="block text-slate-700 dark:text-slate-200">
+                {t("components.systemForm.serviceRestartNeedrestart")}
+              </span>
+              <span className="block text-xs text-slate-400 mt-0.5">
+                {t("components.systemForm.serviceRestartNeedrestartDescription")}
+              </span>
+              {sshTargetChanged && (
+                <span className="block text-xs text-amber-700 dark:text-amber-300 mt-0.5">
+                  {t("components.systemForm.serviceRestartNeedrestartRetarget")}
+                </span>
+              )}
+            </span>
+          </label>
+        )}
 
         {visiblePackageManagers.length > 0 && (
           <div className="space-y-4">

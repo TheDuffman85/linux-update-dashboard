@@ -1,6 +1,15 @@
-import { and, asc, eq, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { customPackageManagers, customScripts, schedules, systemScriptOverrides, systems } from "../db/schema";
+import {
+  customPackageManagers,
+  customScripts,
+  dashboardGroups,
+  schedules,
+  systemScriptOverrides,
+  systems,
+  upgradeBatchItems,
+  upgradeBatches,
+} from "../db/schema";
 import {
   getBuiltinConfigEntries,
   getLegacyCustomConfigKey,
@@ -1846,6 +1855,12 @@ export function updateScript(scriptId: string, input: Partial<ScriptDefinition>)
   if (scopeChanged && listSchedulesUsingScript(scriptId).length > 0) {
     throw new Error("Script operation cannot be changed while a schedule runs it");
   }
+  if (scopeChanged && isScriptInActiveBatch(scriptId)) {
+    throw new Error("Script operation cannot be changed while a queued or running upgrade still runs it");
+  }
+  if (scopeChanged && listGroupsUsingScript(scriptId).length > 0) {
+    throw new Error("Script operation cannot be changed while a group runs it");
+  }
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   if (next.isDefault) clearOtherDefaults(next, parsed.id);
   if (existing.operation === "custom_action" && next.operation !== "custom_action") {
@@ -2120,6 +2135,13 @@ export function deleteScript(scriptId: string): void {
   const scheduleNames = listSchedulesUsingScript(scriptId).map((schedule) => schedule.name);
   if (scheduleNames.length > 0) {
     throw new Error(`Script is run by ${scheduleNames.length === 1 ? "schedule" : "schedules"} ${scheduleNames.join(", ")}`);
+  }
+  const groupNames = listGroupsUsingScript(scriptId).map((group) => group.name);
+  if (groupNames.length > 0) {
+    throw new Error(`Script is run by ${groupNames.length === 1 ? "group" : "groups"} ${groupNames.join(", ")}`);
+  }
+  if (isScriptInActiveBatch(scriptId)) {
+    throw new Error("Script is still run by a queued or running upgrade");
   }
   getDb()
     .delete(systemScriptOverrides)
@@ -2557,6 +2579,65 @@ export function listSchedulesUsingScript(scriptId: string): Array<{ id: number; 
     .map(({ id, name }) => ({ id, name }));
 }
 
+/** Dashboard groups that run the script before or after their upgrades. */
+/**
+ * True while a batch that is queued or running still has to run the script. A batch
+ * keeps the script it was created with, even after the group stops using it.
+ */
+export function isScriptInActiveBatch(scriptId: string): boolean {
+  return !!getDb()
+    .select({ id: upgradeBatchItems.id })
+    .from(upgradeBatchItems)
+    .innerJoin(upgradeBatches, eq(upgradeBatchItems.batchId, upgradeBatches.id))
+    .where(
+      and(
+        eq(upgradeBatchItems.scriptId, scriptId),
+        sql`${upgradeBatches.status} IN ('queued', 'running')`,
+        sql`${upgradeBatchItems.status} IN ('queued', 'running')`,
+      ),
+    )
+    .get();
+}
+
+export function listGroupsUsingScript(scriptId: string): Array<{ id: number; name: string }> {
+  return getDb()
+    .select({
+      id: dashboardGroups.id,
+      name: dashboardGroups.name,
+      preUpgradeScriptId: dashboardGroups.preUpgradeScriptId,
+      postUpgradeScriptId: dashboardGroups.postUpgradeScriptId,
+    })
+    .from(dashboardGroups)
+    .orderBy(asc(dashboardGroups.name), asc(dashboardGroups.id))
+    .all()
+    .filter((group) => group.preUpgradeScriptId === scriptId || group.postUpgradeScriptId === scriptId)
+    .map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * A group's pre- or post-upgrade script, rendered for running on the system it
+ * targets. Throws when the script is gone or no longer fits the phase.
+ */
+export function resolveGroupUpgradeScript(
+  scriptId: string,
+  operation: "pre_upgrade" | "post_upgrade",
+): { script: ScriptDefinition; steps: RuntimeScriptStep[] } {
+  const script = getScriptById(scriptId);
+  if (!script) throw new Error("The group's script no longer exists");
+  if (script.type !== "system" || script.operation !== operation) {
+    throw new Error(`Script ${script.name} is not a ${operation === "pre_upgrade" ? "pre" : "post"}-upgrade script`);
+  }
+  const outputRules = getOutputRuleScope(script.operation) ? script.outputRules : [];
+  return {
+    script,
+    steps: script.steps.map((step) => ({
+      label: step.label,
+      command: renderCommandTemplate(step.command, {}),
+      ...(outputRules.length ? { outputRules: outputRules.map((rule) => ({ ...rule })) } : {}),
+    })),
+  };
+}
+
 /**
  * Custom actions a system offers, by name: the ones assigned to it and the ones on
  * every system that it did not opt out of.
@@ -2591,6 +2672,23 @@ export function resolveCustomActionSteps(script: ScriptDefinition): RuntimeScrip
     command: renderCommandTemplate(step.command, {}),
     ...(script.outputRules.length ? { outputRules: script.outputRules.map((rule) => ({ ...rule })) } : {}),
   }));
+}
+
+/**
+ * True when the system restarts services with commands of its own. The
+ * built-in script supports only systemd and OpenRC; other commands may support
+ * more. A copy of the built-in script whose commands are unchanged (relabeled
+ * or pasted by hand included) fails the same way, so it does not count.
+ */
+export function hasCustomRestartScript(systemId: number): boolean {
+  const script = resolveScript(systemId, "restart_services", null);
+  if (!script || script.readonly) return false;
+  const builtin = getBuiltinScripts().find((candidate) =>
+    candidate.operation === "restart_services" && candidate.pkgManager === null
+  );
+  if (!builtin) return true;
+  return script.steps.length !== builtin.steps.length ||
+    script.steps.some((step, index) => step.command.trim() !== builtin.steps[index].command.trim());
 }
 
 export function resolveScript(

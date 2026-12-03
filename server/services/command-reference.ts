@@ -9,6 +9,7 @@ import {
   renderCommandTemplate,
   listSystemCustomActions,
   resolveCustomActionSteps,
+  resolveGroupUpgradeScript,
   resolveRuntimeSteps,
   type ScriptOperation,
   type ScriptStep,
@@ -16,7 +17,7 @@ import {
 import * as systemService from "./system-service";
 import { listSudoEnvKeepEntries, type SudoEnvKeepEntry } from "./package-manager-secret-service";
 import { DEB_GET_SHOW_COMMAND } from "../ssh/parsers/deb-get";
-import { SERVICE_RESTART_SCAN_SCRIPT } from "../ssh/system-info";
+import { NEEDRESTART_SCAN_SCRIPT, SERVICE_RESTART_SCAN_SCRIPT } from "../ssh/system-info";
 
 export type PotentialCommandCategory =
   | "detection"
@@ -74,6 +75,8 @@ interface CommandReferenceSystem {
   pkgManagerConfigs?: string | null;
   /** 1 when the system scans for services that need a restart. */
   serviceRestartEnabled?: number | null;
+  /** 1 when the scan also asks needrestart. */
+  serviceRestartNeedrestart?: number | null;
 }
 
 const SINGLE_PACKAGE_PLACEHOLDER = "codex-package-placeholder";
@@ -337,6 +340,16 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
       pkgManager: null,
       command: SERVICE_RESTART_SCAN_SCRIPT,
     });
+    if (system.serviceRestartNeedrestart === 1) {
+      exact.push({
+        id: "service-restart-needrestart",
+        category: "system_info",
+        label: "Ask needrestart which services need a restart",
+        purpose: "Runs needrestart in batch mode, which only reports, and advanced mode, which lists services even where easy mode is configured; it also checks interpreted daemons such as Python",
+        pkgManager: null,
+        command: NEEDRESTART_SCAN_SCRIPT,
+      });
+    }
   }
 
   const systemInfoSteps = systemId > 0
@@ -658,6 +671,45 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
           pkgManager: null,
           command: step.command,
         });
+      }
+    }
+
+    // Group scripts run on the system the group names, which need not be a member,
+    // or on each of the group's systems.
+    const ownGroupId = systemService.getSystem(systemId)?.dashboardGroupId ?? null;
+    for (const group of systemService.listDashboardGroups()) {
+      // A system that left the group while it was still owed the post-upgrade script
+      // is where running it from the warning restores service, so it keeps the rights.
+      const owesRecovery = systemService.getDashboardGroupPostUpgradePendingSystems(group.id)
+        .some((entry) => entry.systemId === systemId);
+      for (const [operation, phase, when] of [
+        ["pre_upgrade", "pre", "before"],
+        ["post_upgrade", "post", "after"],
+      ] as const) {
+        const target = systemService.getDashboardGroupScript(group, phase);
+        if (!target) continue;
+        const runsHere = target.allSystems
+          ? group.id === ownGroupId || (phase === "post" && owesRecovery)
+          : target.systemId === systemId;
+        if (!runsHere) continue;
+        let steps: ReturnType<typeof resolveGroupUpgradeScript>["steps"];
+        try {
+          steps = resolveGroupUpgradeScript(target.scriptId, operation).steps;
+        } catch {
+          continue;
+        }
+        for (const [index, step] of steps.entries()) {
+          exact.push({
+            id: `group-${group.id}-${operation}:${index}`,
+            category: operation,
+            label: `Group ${group.name}: ${step.label}`,
+            purpose: target.allSystems
+              ? `Runs on each system of group ${group.name} ${when} a batch upgrades them`
+              : `Runs once ${when} a batch upgrades the systems of group ${group.name}`,
+            pkgManager: null,
+            command: step.command,
+          });
+        }
       }
     }
 
