@@ -311,6 +311,9 @@ export default function SystemsList() {
                       {s.hidden === 1 && (
                         <Badge variant="muted" small>{t("pages.systemsList.hidden")}</Badge>
                       )}
+                      {s.readOnly === 1 && (
+                        <Badge variant="muted" small>{t("pages.dashboard.readOnly")}</Badge>
+                      )}
                       {lifecycleBadge && (
                         <Badge variant={lifecycleBadge.variant} small>{lifecycleBadge.label}</Badge>
                       )}
@@ -458,6 +461,7 @@ export default function SystemsList() {
             autoHideKeptBackUpdates: duplicateSource.autoHideKeptBackUpdates,
             hidden: duplicateSource.hidden === 1,
             repositorySourceEditingEnabled: duplicateSource.repositorySourceEditingEnabled === 1,
+            readOnly: duplicateSource.readOnly === 1,
             serviceRestartEnabled: duplicateSource.serviceRestartEnabled === 1,
             hostKeyStatus: duplicateSource.hostKeyStatus,
             scriptOverrides: duplicateSource.scriptOverrides,
@@ -495,6 +499,7 @@ export default function SystemsList() {
               autoHideKeptBackUpdates: editSystem.autoHideKeptBackUpdates,
               hidden: editSystem.hidden === 1,
               repositorySourceEditingEnabled: editSystem.repositorySourceEditingEnabled === 1,
+              readOnly: editSystem.readOnly === 1,
               serviceRestartEnabled: editSystem.serviceRestartEnabled === 1,
               hostKeyStatus: editSystem.hostKeyStatus,
               scriptOverrides: editSystem.scriptOverrides,
@@ -544,7 +549,8 @@ export default function SystemsList() {
           <RepositorySourcesPanel
             key={repositorySourcesSystem.id}
             systemId={repositorySourcesSystem.id}
-            readOnly={isReadOnly}
+            // A read-only system's sources can be viewed, but never edited.
+            readOnly={isReadOnly || repositorySourcesSystem.readOnly === 1}
             onEditingChange={setEditingRepositorySource}
             onOpenSystemSettings={isReadOnly ? undefined : () => {
               setEditSystem(repositorySourcesSystem);

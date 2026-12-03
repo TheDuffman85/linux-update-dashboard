@@ -7,6 +7,7 @@ import * as hiddenUpdateService from "./hidden-update-service";
 import * as notificationService from "./notification-service";
 import * as scheduleService from "./schedule-service";
 import * as scriptService from "./script-service";
+import * as systemService from "./system-service";
 import * as updateService from "./update-service";
 import { logger } from "../logger";
 import type {
@@ -189,6 +190,10 @@ async function runRefreshSchedule(
   }
 }
 
+function formatReadOnlySkipped(count: number): string {
+  return count ? `, skipped ${count} read-only` : "";
+}
+
 async function runUpdateSchedule(
   schedule: SerializedSchedule,
   generation: number,
@@ -205,7 +210,9 @@ async function runUpdateSchedule(
     });
 
     const { checkedIds, failedIds } = await checkSystemsAndNotify(scopedIds);
+    // Read-only systems are checked like the others but never upgraded.
     const upgradeIds = checkedIds.filter((id) => {
+      if (systemService.isSystemReadOnly(id)) return false;
       const summary = hiddenUpdateService.getVisibleUpdateSummary(id);
       return summary.updateCount > 0;
     });
@@ -253,11 +260,14 @@ async function runAutoremoveSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
-    const scopedIds = getScheduleSystemIds(schedule);
+    const scheduledIds = getScheduleSystemIds(schedule);
+    const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
+    const readOnlySkipped = scheduledIds.length - scopedIds.length;
     logger.info("Autoremove schedule running", {
       scheduleId: schedule.id,
       scheduleName: schedule.name,
       count: scopedIds.length,
+      readOnlySkipped,
     });
 
     let completed = 0;
@@ -293,7 +303,9 @@ async function runAutoremoveSchedule(
       status,
       `Ran autoremove on ${completed} system${completed === 1 ? "" : "s"}${
         failed ? `, ${failed} failed` : ""
-      }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}`,
+      }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}${
+        formatReadOnlySkipped(readOnlySkipped)
+      }`,
     );
   } catch (error) {
     logger.error("Autoremove schedule error", {
@@ -313,7 +325,9 @@ async function runRebootSchedule(
 
   try {
     const { onlyIfRequired } = schedule.config;
-    const scopedIds = getScheduleSystemIds(schedule);
+    const scheduledIds = getScheduleSystemIds(schedule);
+    const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
+    const readOnlySkipped = scheduledIds.length - scopedIds.length;
     logger.info("Reboot schedule running", {
       scheduleId: schedule.id,
       scheduleName: schedule.name,
@@ -362,7 +376,7 @@ async function runRebootSchedule(
         status,
         `Checked ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}, sent reboot to ${rebooted}, skipped ${skipped}${
           failed ? `, ${failed} failed` : ""
-        }`,
+        }${formatReadOnlySkipped(readOnlySkipped)}`,
       );
       return;
     }
@@ -373,7 +387,7 @@ async function runRebootSchedule(
       status,
       `Sent reboot to ${rebooted} system${rebooted === 1 ? "" : "s"}${
         failed ? `, ${failed} failed` : ""
-      }`,
+      }${formatReadOnlySkipped(readOnlySkipped)}`,
     );
   } catch (error) {
     logger.error("Reboot schedule error", {
@@ -398,7 +412,9 @@ async function runCustomActionSchedule(
       scheduleService.markScheduleFinished(schedule.id, "failed", "The custom action no longer exists");
       return;
     }
-    const scopedIds = getScheduleSystemIds(schedule);
+    const scheduledIds = getScheduleSystemIds(schedule);
+    const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
+    const readOnlySkipped = scheduledIds.length - scopedIds.length;
     // The schedule only runs an action where it is available, as on the system page.
     const actionIds = scopedIds.filter((id) => !!scriptService.getSystemCustomAction(id, scriptId));
     logger.info("Custom action schedule running", {
@@ -444,7 +460,7 @@ async function runCustomActionSchedule(
         failed ? `, ${failed} failed` : ""
       }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}${
         skipped ? `, skipped ${skipped} without the action` : ""
-      }`,
+      }${formatReadOnlySkipped(readOnlySkipped)}`,
     );
   } catch (error) {
     logger.error("Custom action schedule error", {
@@ -650,6 +666,8 @@ export function stop(): void {
 }
 
 export const schedulerTesting = {
+  runUpdateSchedule: (schedule: SerializedSchedule) =>
+    runUpdateSchedule(schedule, schedulerGeneration),
   runAutoremoveSchedule: (schedule: SerializedSchedule) =>
     runAutoremoveSchedule(schedule, schedulerGeneration),
   runRebootSchedule: (schedule: SerializedSchedule) =>

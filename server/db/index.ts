@@ -1328,6 +1328,12 @@ export function initDatabase(
   } catch {
     // Column already exists
   }
+  // Read-only systems are only checked: nothing that changes the host runs on them.
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
 
   // Cleanup: if the dashboard restarted mid-operation, SSH-safe maintenance is
   // expected to continue remotely and should show a warning instead of failure.

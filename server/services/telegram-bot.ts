@@ -115,6 +115,7 @@ interface AllowedSystem {
   isReachable?: number;
   supportsFullUpgrade?: boolean;
   excludeFromUpgradeAll?: number;
+  readOnly?: number;
 }
 
 interface SystemUpdate {
@@ -687,12 +688,20 @@ function buildRefreshFailureMessage(system: Pick<AllowedSystem, "id" | "name">):
   return `Refresh failed for ${system.name} (#${system.id}). Check the dashboard history for details.`;
 }
 
+function readOnlyMessage(system: Pick<AllowedSystem, "id" | "name">): string {
+  return `${system.name} (#${system.id}) is read-only. Updates can be checked, but not installed.`;
+}
+
 function filterSystemsForAction(
   systemsList: AllowedSystem[],
   action: SystemAction | BulkAction,
 ): AllowedSystem[] {
+  // Read-only systems are only listed for actions that do not change them.
+  const changesSystem = action === "upgrade" || action === "fullupgrade" || action === "pkgsys";
   return systemsList.filter((system) =>
-    action === "fullupgrade"
+    changesSystem && system.readOnly === 1
+      ? false
+      : action === "fullupgrade"
       ? system.supportsFullUpgrade === true && (system.updateCount ?? 0) > 0
       : action === "upgrade" || action === "pkgsys" || action === "pkglist"
         ? (system.updateCount ?? 0) > 0
@@ -740,12 +749,16 @@ async function revalidatePendingConfirmation(
     if (!system) {
       return { ok: false, message: "This system is no longer allowed for this Telegram command channel." };
     }
+    if (system.readOnly === 1) {
+      return { ok: false, message: readOnlyMessage(system) };
+    }
     return { ok: true, systemId: system.id, systemName: system.name };
   }
 
   const targetSystems = (pending.targetSystems ?? [])
     .map((system) => allowedById.get(system.id))
     .filter((system): system is AllowedSystem => !!system)
+    .filter((system) => system.readOnly !== 1)
     .filter((system) =>
       pending.command === "upgrade-all" || pending.command === "full-upgrade-all"
         ? system.excludeFromUpgradeAll !== 1
@@ -1035,6 +1048,11 @@ async function executeCommandForSystem(
     } catch {
       await sendTelegramText(botToken, chatId, buildRefreshFailureMessage(system));
     }
+    return;
+  }
+
+  if (system.readOnly === 1) {
+    await sendTelegramText(botToken, chatId, readOnlyMessage(system));
     return;
   }
 
@@ -1436,6 +1454,14 @@ async function handleCommandMessage(
 
     if (requestedCommand === "check") {
       await executeCommandForSystem(botToken, chatId, channel, "check", system);
+      return;
+    }
+
+    if (
+      system.readOnly === 1 &&
+      (requestedCommand === "upgrade" || requestedCommand === "fullupgrade" || requestedCommand === "upgradepkg")
+    ) {
+      await sendTelegramText(botToken, chatId, readOnlyMessage(system));
       return;
     }
 

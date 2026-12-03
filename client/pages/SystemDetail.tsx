@@ -216,6 +216,7 @@ function UpdatesTable({
   hideBusy,
   searchActive = false,
   readOnly = false,
+  selectionHidden = false,
   packageSummaries,
   packageInfoManagers,
   onShowPackageInfo,
@@ -229,6 +230,8 @@ function UpdatesTable({
   hideBusy?: boolean;
   searchActive?: boolean;
   readOnly?: boolean;
+  /** Hides the checkboxes that pick packages to upgrade, as on a read-only system. */
+  selectionHidden?: boolean;
   /** Inventory summaries keyed by packageSummaryKey(). */
   packageSummaries?: Map<string, string>;
   packageInfoManagers?: readonly string[];
@@ -237,6 +240,7 @@ function UpdatesTable({
   const { t } = useI18n();
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionDisabled);
   const selectAllRef = useRef<HTMLInputElement>(null);
+  const showSelection = !readOnly && !selectionHidden;
 
   useBrowserLayoutEffect(() => {
     if (selectAllRef.current) {
@@ -257,7 +261,7 @@ function UpdatesTable({
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border text-left text-xs text-slate-500 uppercase tracking-wide">
-            {!readOnly && (
+            {showSelection && (
             <th className="px-2 sm:px-4 py-2 w-10">
               <input
                 ref={selectAllRef}
@@ -283,7 +287,7 @@ function UpdatesTable({
         <tbody>
           {updates.map((u) => (
             <tr key={u.id} className="border-b border-border last:border-0">
-              {!readOnly && (
+              {showSelection && (
               <td className="px-2 sm:px-4 py-2 align-top">
                 <input
                   type="checkbox"
@@ -2796,10 +2800,15 @@ export default function SystemDetail() {
   ].join(" ");
   const autoremoveSupport = system.autoremoveSupport ?? { supportedManagers: [], skippedManagers: [] };
   const hasAutoremoveAction = shouldShowAutoremoveAction(autoremoveSupport);
-  const hasRebootAction = true;
-  const showUpgradeAllButton = system.updateCount > 0 || upgrading;
-  const showUpgradeActions = showUpgradeAllButton || hasAutoremoveAction || hasRebootAction || autoremoving;
-  const showUpgradeDropdownActions = system.supportsFullUpgrade || hasAutoremoveAction || hasRebootAction;
+  // A read-only system keeps only what reads from it; a running operation can still be cancelled.
+  const systemReadOnly = system.readOnly === 1;
+  const hasRebootAction = !systemReadOnly;
+  const showUpgradeAllButton = systemReadOnly ? upgrading : system.updateCount > 0 || upgrading;
+  const showUpgradeActions = systemReadOnly
+    ? upgrading || autoremoving || runningCustomAction
+    : showUpgradeAllButton || hasAutoremoveAction || hasRebootAction || autoremoving;
+  const showUpgradeDropdownActions =
+    !systemReadOnly && (system.supportsFullUpgrade || hasAutoremoveAction || hasRebootAction);
   const upgradeActionsBusy = upgrading || autoremoving || checking || rebooting || restartingServices || repairingPackageIssue || runningPostUpgradeScript || runningCustomAction;
   const customActions = system.customActions ?? [];
   const showPostUpgradePendingBanner = !!system.postUpgradePendingAt && !activeOp;
@@ -3363,6 +3372,21 @@ export default function SystemDetail() {
         />
       </div>
 
+      {systemReadOnly && (
+        <div
+          role="note"
+          className="flex items-start gap-2 px-4 py-3 mb-6 rounded-xl border border-border bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 text-sm"
+        >
+          <svg className="w-5 h-5 shrink-0 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+          </svg>
+          <span>
+            <span className="font-medium text-slate-700 dark:text-slate-200">{t("pages.systemDetail.readOnlySystem")}</span>{" "}
+            {t("pages.systemDetail.readOnlyDescription")}
+          </span>
+        </div>
+      )}
+
       {showRootUserBanner && !isReadOnly && (
         <RootUserInfoBanner
           systemName={system.name}
@@ -3404,7 +3428,7 @@ export default function SystemDetail() {
         busy={upgrading || autoremoving || checking || rebooting || repairingPackageIssue}
         solvingIssueId={solvePackageIssue.isPending ? solvePackageIssue.variables?.issueId ?? null : null}
         dismissingIssueId={dismissPackageIssue.isPending ? dismissPackageIssue.variables?.issueId ?? null : null}
-        onSolve={isReadOnly ? undefined : setPendingSolveIssue}
+        onSolve={isReadOnly || systemReadOnly ? undefined : setPendingSolveIssue}
         onDismiss={isReadOnly ? undefined : setPendingDismissIssue}
       />
 
@@ -3423,7 +3447,7 @@ export default function SystemDetail() {
           <span className="text-amber-600 dark:text-amber-500 flex-1">{t("pages.systemDetail.postUpgradePendingDescription")}</span>
           {!isReadOnly && (
           <>
-          {system.upgradeScripts?.post && (
+          {system.upgradeScripts?.post && !systemReadOnly && (
             <button
               onClick={handleRunPostUpgradeScript}
               disabled={upgradeActionsBusy || dismissPostUpgradePending.isPending}
@@ -3454,6 +3478,7 @@ export default function SystemDetail() {
           <span className="text-amber-600 dark:text-amber-500 flex-1">{t("pages.systemDetail.rebootRequiredDescription")}</span>
           {!isReadOnly && (
           <>
+          {!systemReadOnly && (
           <button
             onClick={() => setShowRebootConfirm(true)}
             disabled={rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue || dismissingNeedsReboot}
@@ -3466,6 +3491,7 @@ export default function SystemDetail() {
               </span>
             ) : t("pages.systemDetail.reboot")}
           </button>
+          )}
           <button
             onClick={() => setShowDismissNeedsRebootConfirm(true)}
             disabled={dismissingNeedsReboot || rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue}
@@ -3506,6 +3532,7 @@ export default function SystemDetail() {
       <ServiceRestartPanel
         system={system}
         readOnly={isReadOnly}
+        restartAllowed={!systemReadOnly}
         busy={rebooting || upgrading || autoremoving || checking || repairingPackageIssue || runningPostUpgradeScript}
       />
 
@@ -3522,6 +3549,7 @@ export default function SystemDetail() {
         hideBusy={hideUpdate.isPending}
         onHide={setPendingHideUpdate}
         readOnly={isReadOnly}
+        selectionHidden={systemReadOnly}
         packageSummaries={packageSummaries}
         packageInfoManagers={system.packageInfoManagers}
         onShowPackageInfo={setPackageInfoTarget}
@@ -3740,6 +3768,7 @@ export default function SystemDetail() {
             autoHideKeptBackUpdates: system.autoHideKeptBackUpdates,
             hidden: system.hidden === 1,
             repositorySourceEditingEnabled: system.repositorySourceEditingEnabled === 1,
+            readOnly: system.readOnly === 1,
             serviceRestartEnabled: system.serviceRestartEnabled === 1,
             hostKeyStatus: system.hostKeyStatus,
             scriptOverrides: system.scriptOverrides,

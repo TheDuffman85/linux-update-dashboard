@@ -1128,7 +1128,7 @@ export function DashboardSystemGroups({
             groupUpgradeEnabled &&
             onUpgradeGroup &&
             section.systems.some(
-              (system) => system.updateCount > 0 && !system.activeOperation,
+              (system) => system.updateCount > 0 && system.readOnly !== 1 && !system.activeOperation,
             ) && (
               <button
                 type="button"
@@ -1280,7 +1280,7 @@ export function DashboardSystemGroups({
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      {renderSystemUpgradeAllPreselectionControl(system)}
+                      {system.readOnly !== 1 && renderSystemUpgradeAllPreselectionControl(system)}
                       {renderSystemUpdatePriorityControl(system)}
                     </div>
                   </div>

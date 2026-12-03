@@ -79,6 +79,8 @@ export interface System {
   updatePriority: number;
   hidden: number;
   repositorySourceEditingEnabled: number;
+  /** 1 when the dashboard only checks the system and never changes it. */
+  readOnly: number;
   needsReboot: number;
   /** Latest scan for services running replaced files; null when not collected. */
   serviceRestartInfo: ServiceRestartInfo | null;
@@ -532,6 +534,7 @@ export function useCreateSystem() {
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
       serviceRestartEnabled?: boolean;
+      readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
       sourceSystemId?: number;
     }) => apiFetch<{ id: number }>("/systems", { method: "POST", body: JSON.stringify(data) }),
@@ -564,6 +567,7 @@ export function useUpdateSystem() {
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
       serviceRestartEnabled?: boolean;
+      readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
     }) => apiFetch(`/systems/${id}`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {

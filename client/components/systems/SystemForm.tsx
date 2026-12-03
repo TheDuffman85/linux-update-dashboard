@@ -54,6 +54,7 @@ interface SystemFormData {
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
   serviceRestartEnabled?: boolean;
+  readOnly?: boolean;
   scriptOverrides?: Record<string, string | null | undefined>;
   sourceSystemId?: number;
 }
@@ -184,6 +185,7 @@ export function SystemForm({
     initial?.pkgManagerSecretRefs ?? {}
   );
   const [hidden, setHidden] = useState(initial?.hidden === true);
+  const [readOnly, setReadOnly] = useState(initial?.readOnly === true);
   const [repositorySourceEditingEnabled, setRepositorySourceEditingEnabled] = useState(
     initial?.repositorySourceEditingEnabled === true
   );
@@ -420,6 +422,7 @@ export function SystemForm({
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      readOnly,
       scriptOverrides: activeScriptOverrides,
       sourceSystemId,
     });
@@ -983,6 +986,23 @@ export function SystemForm({
           />
           <p className="text-xs text-slate-400 mt-1">{t("components.systemForm.sudoPasswordHelp")}</p>
         </div>
+
+        <label className="flex items-start gap-3 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            checked={readOnly}
+            onChange={(e) => setReadOnly(e.target.checked)}
+            className="rounded mt-0.5"
+          />
+          <span className="min-w-0">
+            <span className="block text-slate-700 dark:text-slate-200">
+              {t("components.systemForm.readOnly")}
+            </span>
+            <span className="block text-xs text-slate-400 mt-0.5">
+              {t("components.systemForm.readOnlyDescription")}
+            </span>
+          </span>
+        </label>
 
         <label className="flex items-start gap-3 text-sm cursor-pointer">
           <input

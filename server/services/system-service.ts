@@ -580,6 +580,27 @@ export function getSystem(systemId: number) {
     .get();
 }
 
+export const READ_ONLY_SYSTEM_MESSAGE =
+  "This system is read-only: updates can be checked, but nothing that changes the system runs on it";
+
+/** Thrown when an action that changes a system is requested for a read-only one. */
+export class ReadOnlySystemError extends Error {
+  constructor() {
+    super(READ_ONLY_SYSTEM_MESSAGE);
+    this.name = "ReadOnlySystemError";
+  }
+}
+
+/** True when the system is read-only; false for a missing system, so callers report that separately. */
+export function isSystemReadOnly(systemOrId: number | { readOnly?: number | null } | null | undefined): boolean {
+  const system = typeof systemOrId === "number" ? getSystem(systemOrId) : systemOrId;
+  return system?.readOnly === 1;
+}
+
+export function assertSystemWritable(systemOrId: number | { readOnly?: number | null } | null | undefined): void {
+  if (isSystemReadOnly(systemOrId)) throw new ReadOnlySystemError();
+}
+
 export function createSystem(data: {
   name: string;
   hostname: string;
@@ -597,6 +618,7 @@ export function createSystem(data: {
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
   serviceRestartEnabled?: boolean;
+  readOnly?: boolean;
   sourceSystemId?: number;
   trustedHostKeyData?: ApprovedHostKeyInput;
 }): number {
@@ -673,6 +695,9 @@ export function createSystem(data: {
   }
   if (data.repositorySourceEditingEnabled !== undefined) {
     values.repositorySourceEditingEnabled = data.repositorySourceEditingEnabled ? 1 : 0;
+  }
+  if (data.readOnly !== undefined) {
+    values.readOnly = data.readOnly ? 1 : 0;
   }
   if (data.serviceRestartEnabled !== undefined) {
     values.serviceRestartEnabled = data.serviceRestartEnabled ? 1 : 0;
@@ -758,6 +783,7 @@ export function updateSystem(
     hidden?: boolean;
     repositorySourceEditingEnabled?: boolean;
     serviceRestartEnabled?: boolean;
+    readOnly?: boolean;
     trustedHostKeyData?: ApprovedHostKeyInput;
   }
 ): void {
@@ -827,6 +853,9 @@ export function updateSystem(
   }
   if (data.repositorySourceEditingEnabled !== undefined) {
     values.repositorySourceEditingEnabled = data.repositorySourceEditingEnabled ? 1 : 0;
+  }
+  if (data.readOnly !== undefined) {
+    values.readOnly = data.readOnly ? 1 : 0;
   }
   if (data.serviceRestartEnabled !== undefined) {
     values.serviceRestartEnabled = data.serviceRestartEnabled ? 1 : 0;

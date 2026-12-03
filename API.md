@@ -16,7 +16,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Limit: 25 tokens per user.
 - Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/credentials`, `/api/users`, or `/api/account`.
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
-- SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections.
+- SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
 
 Example:
@@ -172,6 +172,16 @@ update is available, and release/repository URLs when available.
 API tokens get `403` when `POST /api/systems` or `PUT /api/systems/:id` includes
 `scriptOverrides`, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`. Omit
 these fields from the body, including when sending back a `GET` response.
+
+`POST /api/systems` and `PUT /api/systems/:id` accept `readOnly` (boolean, default
+`false`; returned as `readOnly: 0 | 1`). On a read-only system, every route that
+changes the host returns `409` with `{ "error": "...", "readOnly": true }` before
+starting a job: upgrade, full upgrade, selected-package upgrades, autoremove,
+reboot, service restarts, repository source edits, package-issue repairs,
+post-upgrade scripts, and custom actions. Upgrade All batches that include it are
+rejected with `400`. Checks, package details, and reading repository sources keep
+working. API tokens may set `readOnly: true`, but get `403` for `readOnly: false`
+on a system that is read-only.
 
 `POST /api/systems` and `PUT /api/systems/:id` accept `pkgManagerSecretRefs`, which
 assigns secret credentials to secret config entries:

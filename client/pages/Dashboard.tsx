@@ -154,7 +154,7 @@ export function UpgradeModalGroupHeading({
 }
 
 function isUpgradeAllEligible(system: System, locallyUpgrading: boolean): boolean {
-  return system.updateCount > 0 && !locallyUpgrading && !system.activeOperation;
+  return system.updateCount > 0 && system.readOnly !== 1 && !locallyUpgrading && !system.activeOperation;
 }
 
 export function isUpgradePresetSelected(
@@ -366,7 +366,7 @@ function getStatsGridClass(stats: { needsReboot: number; servicesNeedRestart: nu
   return STATS_GRID_CLASSES[optionalCards];
 }
 
-function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation">; upgrading: boolean; checking: boolean }) {
+function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly">; upgrading: boolean; checking: boolean }) {
   const { t } = useI18n();
   const updateState = deriveSystemUpdateState(system, { upgrading, checking });
   const maintaining = updateState === "maintaining";
@@ -429,6 +429,11 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
             )}
             {system.keptBackCount > 0 && (
               <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
+            )}
+            {system.readOnly === 1 && (
+              <span title={t("pages.systemDetail.readOnlyDescription")}>
+                <Badge variant="muted" small>{t("pages.dashboard.readOnly")}</Badge>
+              </span>
             )}
             {lifecycleBadge && (
               <Badge variant={lifecycleBadge.variant} small>{lifecycleBadge.label}</Badge>

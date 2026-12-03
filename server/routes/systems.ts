@@ -157,6 +157,9 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
   ) {
     return "serviceRestartEnabled must be a boolean";
   }
+  if (body.readOnly !== undefined && typeof body.readOnly !== "boolean") {
+    return "readOnly must be a boolean";
+  }
   if (
     body.autoHideKeptBackUpdates !== undefined &&
     typeof body.autoHideKeptBackUpdates !== "boolean"
@@ -831,6 +834,9 @@ systems.put("/:id/repository-sources", async (c) => {
   }
   const system = systemService.getSystem(id);
   if (!system) return c.json({ error: "System not found" }, 404);
+  if (system.readOnly === 1) {
+    return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
+  }
 
   const body = asObject(await c.req.json().catch(() => null));
   if (
@@ -1012,6 +1018,7 @@ systems.post("/", async (c) => {
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
     const serviceRestartEnabled =
       typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
+    const readOnly = typeof body.readOnly === "boolean" ? body.readOnly : undefined;
 
     systemId = systemService.createSystem({
       name,
@@ -1030,6 +1037,7 @@ systems.post("/", async (c) => {
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      readOnly,
       sourceSystemId,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
@@ -1156,6 +1164,10 @@ systems.put("/:id", async (c) => {
   }
   const tokenFieldDenial = getApiTokenFieldDenial(c, body);
   if (tokenFieldDenial) return c.json({ error: tokenFieldDenial }, 403);
+  // A token may make a system read-only, but lifting that would let it change the host again.
+  if (isApiTokenRequest(c) && body.readOnly === false && systemService.isSystemReadOnly(id)) {
+    return c.json({ error: "API tokens cannot turn off read-only mode" }, 403);
+  }
   const validationError = validateSystemInput(body);
   if (validationError) return c.json({ error: validationError }, 400);
   const parsedConfig = parseConnectionConfig(body, id);
@@ -1208,6 +1220,7 @@ systems.put("/:id", async (c) => {
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
     const serviceRestartEnabled =
       typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
+    const readOnly = typeof body.readOnly === "boolean" ? body.readOnly : undefined;
 
     systemService.updateSystem(id, {
       name,
@@ -1226,6 +1239,7 @@ systems.put("/:id", async (c) => {
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      readOnly,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
     // The host, credential, or jump host may have changed, for this system or for
@@ -1256,6 +1270,9 @@ systems.put("/:id", async (c) => {
 systems.post("/:id/reboot", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (systemService.isSystemReadOnly(id)) {
+    return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
+  }
   const result = await updateService.rebootSystem(id);
   if (result.blocked) {
     return c.json({ error: result.message, success: false, message: result.message, blocked: true }, 409);
@@ -1271,6 +1288,9 @@ systems.post("/:id/restart-services", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  if (systemService.isSystemReadOnly(id)) {
+    return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
+  }
   const body = asObject(await c.req.json().catch(() => null));
   try {
     const result = await updateService.restartServices(id, body?.services);

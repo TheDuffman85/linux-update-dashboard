@@ -66,6 +66,9 @@ function validateBatchItems(items: BatchItemInput[]): BatchItemInput[] {
     if ((updateCounts.get(item.systemId) ?? 0) <= 0) {
       throw new Error("Only systems with updates can be queued");
     }
+    if (systemService.isSystemReadOnly(item.systemId)) {
+      throw new Error(`System ${item.systemId} is read-only and cannot be upgraded`);
+    }
     if (
       updateService.getActiveOperation(item.systemId) ||
       getQueuedOrRunningOperation(item.systemId)

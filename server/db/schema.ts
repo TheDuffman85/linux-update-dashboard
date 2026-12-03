@@ -183,6 +183,11 @@ export const systems = sqliteTable("systems", {
   excludeFromUpgradeAll: integer("exclude_from_upgrade_all")
     .notNull()
     .default(0),
+  /**
+   * 1 when the dashboard may only read from the system: checks and info still
+   * run, but nothing that changes the host (upgrades, reboot, scripts, ...).
+   */
+  readOnly: integer("read_only").notNull().default(0),
   dashboardGroupId: integer("dashboard_group_id").references(
     (): AnySQLiteColumn => dashboardGroups.id,
     { onDelete: "set null" },

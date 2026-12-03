@@ -1,9 +1,10 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import * as updateService from "../services/update-service";
 import * as cacheService from "../services/cache-service";
 import * as hiddenUpdateService from "../services/hidden-update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
 import * as scriptService from "../services/script-service";
+import * as systemService from "../services/system-service";
 import { validatePackageName } from "../ssh/parsers/types";
 import { logger } from "../logger";
 
@@ -54,6 +55,12 @@ updates.get("/jobs/:id", (c) => {
 
 // --------------- endpoints ---------------
 
+/** Answers a request to change a read-only system before any job starts. */
+function rejectReadOnly(c: Context, systemId: number) {
+  if (!systemService.isSystemReadOnly(systemId)) return null;
+  return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
+}
+
 // Check single system (async)
 updates.post("/systems/:id/check", async (c) => {
   const id = parseId(c.req.param("id"));
@@ -93,6 +100,8 @@ updates.post("/systems/:id/package-issues/:issueId/solve", async (c) => {
   if (!id || !issueId) {
     return c.json({ error: "Invalid package manager issue ID" }, 400);
   }
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
   const jobId = startJob(async () => {
     const result = await updateService.solvePackageManagerIssue(id, issueId);
     return {
@@ -154,6 +163,8 @@ updates.post("/systems/upgrade-all", async (c) => {
 updates.post("/systems/:id/upgrade", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
   const body = await c.req.json().catch(() => null) as { defaultUpgradeModeOverride?: unknown } | null;
   const defaultUpgradeModeOverride = body?.defaultUpgradeModeOverride;
   if (
@@ -179,6 +190,8 @@ updates.post("/systems/:id/upgrade", async (c) => {
 updates.post("/systems/:id/post-upgrade-script/run", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
   if (updateService.getActiveOperation(id) || upgradeBatchService.getQueuedOrRunningOperation(id)) {
     return c.json({ error: "An operation is already queued or running on this system" }, 409);
   }
@@ -198,6 +211,8 @@ updates.post("/systems/:id/custom-actions/:actionId/run", async (c) => {
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const actionId = parseId(c.req.param("actionId"));
   if (!actionId) return c.json({ error: "Invalid custom action ID" }, 400);
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
   const scriptId = `custom:${actionId}`;
   if (!scriptService.getSystemCustomAction(id, scriptId)) {
     return c.json({ error: "This custom action is not available on this system" }, 404);
@@ -219,6 +234,8 @@ updates.post("/systems/:id/custom-actions/:actionId/run", async (c) => {
 updates.post("/systems/:id/autoremove", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
   if (updateService.getAutoremoveSupport(id).supportedManagers.length === 0) {
     return c.json({ error: "Autoremove is not supported for this system" }, 400);
   }
@@ -236,6 +253,8 @@ updates.post("/systems/:id/autoremove", async (c) => {
 updates.post("/systems/:id/full-upgrade", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
   if (!updateService.supportsFullUpgrade(id)) {
     return c.json({ error: "Full upgrade is not supported for this system" }, 400);
   }
@@ -253,6 +272,8 @@ updates.post("/systems/:id/full-upgrade", async (c) => {
 updates.post("/systems/:id/upgrade/:packageName", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
   const packageName = c.req.param("packageName");
   try {
     validatePackageName(packageName);
@@ -279,6 +300,8 @@ updates.post("/systems/:id/upgrade/:packageName", async (c) => {
 updates.post("/systems/:id/upgrade-packages", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const readOnly = rejectReadOnly(c, id);
+  if (readOnly) return readOnly;
 
   const body = asObject(await c.req.json().catch(() => null));
   if (!body) {

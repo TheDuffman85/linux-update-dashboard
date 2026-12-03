@@ -19,7 +19,7 @@ import {
 } from "../ssh/repository-sources";
 import { buildUnifiedDiff } from "../utils/line-diff";
 import { sanitizeOutput } from "../utils/sanitize";
-import { getActivePkgManagers, getSudoPassword } from "./system-service";
+import { getActivePkgManagers, getSudoPassword, READ_ONLY_SYSTEM_MESSAGE } from "./system-service";
 import { recordRepositorySourceEdit } from "./update-service";
 
 export interface RepositorySourcesResult {
@@ -38,6 +38,7 @@ type RepositorySourceSystem = Record<string, unknown> & {
   disabledPkgManagers: string | null;
   pkgManager: string | null;
   repositorySourceEditingEnabled?: number | null;
+  readOnly?: number | null;
 };
 
 /** An error with the HTTP status the route should answer with. */
@@ -51,8 +52,9 @@ export class RepositorySourceError extends Error {
   }
 }
 
+/** Editing needs the per-system opt-in, and a read-only system is never written to. */
 function isEditingEnabled(system: RepositorySourceSystem): boolean {
-  return system.repositorySourceEditingEnabled === 1;
+  return system.repositorySourceEditingEnabled === 1 && system.readOnly !== 1;
 }
 
 function currentTimestamp(): string {
@@ -141,6 +143,9 @@ export async function saveRepositorySource(
   sshManager: SSHConnectionManager,
   context: { systemId: number },
 ): Promise<SaveRepositorySourceResult> {
+  if (system.readOnly === 1) {
+    throw new RepositorySourceError(READ_ONLY_SYSTEM_MESSAGE, 403);
+  }
   if (!isEditingEnabled(system)) {
     throw new RepositorySourceError("Repository source editing is disabled for this system", 403);
   }

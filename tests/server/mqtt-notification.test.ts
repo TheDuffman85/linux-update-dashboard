@@ -501,6 +501,79 @@ describe("mqtt notifications", () => {
     expect(runtimeClient.subscriptions.some((entry) => entry.topics.some((topic) => topic.endsWith(`/system_${hiddenSystem.id}/command`)))).toBe(false);
   });
 
+  test("runtime offers no install command for read-only systems", async () => {
+    const writableSystem = getDb().insert(systems).values({
+      name: "writable-web",
+      hostname: "writable-web.local",
+      port: 22,
+      credentialId: null,
+      authType: "password",
+      username: "root",
+      isReachable: 1,
+    }).returning({ id: systems.id }).get();
+    const readOnlySystem = getDb().insert(systems).values({
+      name: "locked-web",
+      hostname: "locked-web.local",
+      port: 22,
+      credentialId: null,
+      authType: "password",
+      username: "root",
+      isReachable: 1,
+      readOnly: 1,
+    }).returning({ id: systems.id }).get();
+
+    getDb().insert(updateCache).values([
+      { systemId: writableSystem.id, pkgManager: "apt", packageName: "bash", newVersion: "1", isSecurity: 0 },
+      { systemId: readOnlySystem.id, pkgManager: "apt", packageName: "curl", newVersion: "1", isSecurity: 0 },
+    ]).run();
+
+    getDb().insert(notifications).values({
+      name: "HA MQTT",
+      type: "mqtt",
+      enabled: 1,
+      notifyOn: '["updates"]',
+      systemIds: null,
+      config: JSON.stringify({
+        brokerUrl: "mqtt://broker.example.com:1883",
+        topic: "ludash/events",
+        publishEvents: false,
+        homeAssistantEnabled: true,
+        discoveryPrefix: "homeassistant",
+        baseTopic: "ludash",
+        publishAppEntity: false,
+        commandsEnabled: true,
+        payloadInstall: "install",
+        qos: 1,
+      }),
+    }).run();
+
+    const commandSystemIds: number[] = [];
+    mqttRuntimeTesting.setCommandExecutor(async (systemId: number) => {
+      commandSystemIds.push(systemId);
+      return { success: true, output: "ok" };
+    });
+
+    await notificationRuntime.start();
+    await flush();
+    await flush();
+
+    const runtimeClient = clients[0];
+    const discoveryFor = (systemId: number) => JSON.parse(
+      runtimeClient.publishes.find((entry) => entry.topic === `homeassistant/update/ludash_1_system_${systemId}/config`)!.payload,
+    );
+    expect(discoveryFor(writableSystem.id).command_topic).toContain("/command");
+    // Still listed in Home Assistant, but without an install button.
+    expect(discoveryFor(readOnlySystem.id).command_topic).toBeUndefined();
+    expect(runtimeClient.subscriptions.some((entry) => entry.topics.some((topic) => topic.endsWith(`/system_${readOnlySystem.id}/command`)))).toBe(false);
+
+    const attributes = runtimeClient.publishes.find((entry) => entry.topic.endsWith(`/system_${readOnlySystem.id}/attributes`));
+    expect(JSON.parse(attributes!.payload)).toMatchObject({ read_only: true, system: { read_only: true } });
+
+    runtimeClient.emit("message", `ludash/channels/1/system_${readOnlySystem.id}/command`, Buffer.from("install"));
+    await flush();
+    expect(commandSystemIds).toEqual([]);
+  });
+
   test("runtime publishes app entity state with current and latest versions", async () => {
     process.env.LUDASH_APP_REPOSITORY = "TheDuffman85/linux-update-dashboard";
     process.env.LUDASH_APP_BRANCH = "main";

@@ -39,15 +39,19 @@ function describeProcesses(service: ServiceRestartService): string {
 export function ServiceRestartPanel({
   system,
   readOnly,
+  restartAllowed = true,
   busy,
 }: {
   system: System;
   readOnly: boolean;
+  /** False on a read-only system: services are listed, but cannot be restarted from here. */
+  restartAllowed?: boolean;
   /** Another operation is running on this system. */
   busy: boolean;
 }) {
   const { t } = useI18n();
   const { addToast } = useToast();
+  const canRestart = !readOnly && restartAllowed;
   const restartServices = useRestartServices();
   const updateSkipPatterns = useUpdateServiceRestartSkipPatterns();
   const info = system.serviceRestartInfo;
@@ -112,7 +116,7 @@ export function ServiceRestartPanel({
 
   const renderService = (service: ServiceRestartService, skipped: boolean) => (
     <li key={service.unit} className="flex items-start gap-3 px-4 py-2">
-      {!readOnly && (
+      {canRestart && (
         <input
           type="checkbox"
           className="mt-0.5 shrink-0"
@@ -203,7 +207,7 @@ export function ServiceRestartPanel({
             >
               {t("pages.systemDetail.serviceRestart.editSkipList")}
             </button>
-            {services.length > 0 && (
+            {canRestart && services.length > 0 && (
               <button
                 onClick={() => setConfirmOpen(true)}
                 disabled={restarting || busy || stale || selectedUnits.length === 0}
@@ -257,10 +261,10 @@ export function ServiceRestartPanel({
       )}
 
       {(info.managerNeedsReexec || info.otherProcesses.length > 0 || stale
-        || (!readOnly && services.length > MAX_SERVICES_PER_RESTART)) && (
+        || (canRestart && services.length > MAX_SERVICES_PER_RESTART)) && (
         <div className="border-t border-current/15 px-4 py-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
           {stale && <p className="font-medium">{t("pages.systemDetail.serviceRestart.staleList")}</p>}
-          {!readOnly && services.length > MAX_SERVICES_PER_RESTART && (
+          {canRestart && services.length > MAX_SERVICES_PER_RESTART && (
             <p>{t("pages.systemDetail.serviceRestart.selectionLimit", { max: MAX_SERVICES_PER_RESTART })}</p>
           )}
           {info.managerNeedsReexec && (

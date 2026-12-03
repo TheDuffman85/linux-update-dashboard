@@ -313,6 +313,15 @@ async function withLock<T>(
   }
 }
 
+/**
+ * The result an action that changes a system gives on a read-only one. Checked
+ * under the lock, so a system made read-only while the action waited stays untouched.
+ */
+function readOnlyResult(systemId: number): OperationResult | null {
+  if (!systemService.isSystemReadOnly(systemId)) return null;
+  return { success: false, output: systemService.READ_ONLY_SYSTEM_MESSAGE };
+}
+
 // Reconnection settings for when SSH drops during an upgrade
 const RECONNECT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const RECONNECT_INTERVAL_MS = 15 * 1000;     // retry every 15 seconds
@@ -1635,6 +1644,8 @@ export async function solvePackageManagerIssue(
   issueId: number,
 ): Promise<OperationResult> {
   return withLock(systemId, async () => {
+    const readOnly = readOnlyResult(systemId);
+    if (readOnly) return readOnly;
     const now = getCurrentTimestamp();
     setActiveOperation(systemId, { type: "package_manager_repair", startedAt: now });
     outputStream.resetStream(systemId);
@@ -2307,6 +2318,8 @@ async function finalizeUpgrade(
 /** Re-runs a post-upgrade script that did not finish, from the system page. */
 export async function runPendingPostUpgradeScript(systemId: number): Promise<OperationResult> {
   return withLock(systemId, async () => {
+    const readOnly = readOnlyResult(systemId);
+    if (readOnly) return readOnly;
     const system = systemService.getSystem(systemId);
     if (!system) return { success: false, output: "System not found" };
     setActiveOperation(systemId, { type: "post_upgrade", startedAt: getCurrentTimestamp() });
@@ -2358,6 +2371,8 @@ export async function runCustomAction(
   return withLock(systemId, async () => {
     const system = systemService.getSystem(systemId);
     if (!system) return { success: false, output: "System not found" };
+    const readOnly = readOnlyResult(systemId);
+    if (readOnly) return readOnly;
     // Checked under the lock, since the action may have been removed while waiting.
     const script = getSystemCustomAction(systemId, scriptId);
     if (!script) return { success: false, output: "This custom action is not available on this system" };
@@ -2411,6 +2426,16 @@ export async function applyUpgradeAll(
   options?: UpgradeAllExecutionOptions,
 ): Promise<OperationResult> {
   return withLock(systemId, async () => {
+    // Resuming only follows an upgrade that started before the system became read-only.
+    if (!options?.resume && !options?.resumeHook) {
+      const readOnly = readOnlyResult(systemId);
+      if (readOnly) {
+        if (options?.queuedHistoryId) {
+          finishEntry(options.queuedHistoryId, "failed", { error: readOnly.output });
+        }
+        return readOnly;
+      }
+    }
     let unfinishedHistoryId = options?.resume?.historyId ?? options?.queuedHistoryId;
     const now = getCurrentTimestamp();
     setActiveOperation(systemId, { type: "upgrade_all", startedAt: now });
@@ -2766,6 +2791,8 @@ export function getAutoremoveSupport(systemId: number): AutoremoveSupport {
 
 export async function applyAutoremove(systemId: number): Promise<OperationResult> {
   return withLock(systemId, async () => {
+    const readOnly = readOnlyResult(systemId);
+    if (readOnly) return readOnly;
     const now = getCurrentTimestamp();
     setActiveOperation(systemId, { type: "autoremove", startedAt: now });
     await requestNotificationRuntimeSystemSync(systemId);
@@ -2962,6 +2989,8 @@ export async function applyFullUpgradeAll(
   systemId: number
 ): Promise<OperationResult> {
   return withLock(systemId, async () => {
+    const readOnly = readOnlyResult(systemId);
+    if (readOnly) return readOnly;
     const now = getCurrentTimestamp();
     setActiveOperation(systemId, { type: "full_upgrade_all", startedAt: now });
     await requestNotificationRuntimeSystemSync(systemId);
@@ -3218,6 +3247,8 @@ export async function applyUpgradePackages(
     if (!system) {
       return { success: false, output: "System not found" };
     }
+    const readOnly = readOnlyResult(systemId);
+    if (readOnly) return readOnly;
     const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
 
     let selected: SelectedPackageUpgradeResolution;
@@ -3488,6 +3519,9 @@ function normalizeProxmoxBackupGuardMessage(output: string): string {
 
 export async function rebootSystem(systemId: number): Promise<RebootResult> {
   return withLock(systemId, async () => {
+    if (systemService.isSystemReadOnly(systemId)) {
+      return { success: false, message: systemService.READ_ONLY_SYSTEM_MESSAGE };
+    }
     const now = getCurrentTimestamp();
     setActiveOperation(systemId, { type: "reboot", startedAt: now });
     await requestNotificationRuntimeSystemSync(systemId);
@@ -3829,6 +3863,9 @@ function validateRestartRequest(
   }
   const system = systemService.getSystem(systemId);
   if (!system) throw new RestartServicesRequestError("System not found");
+  if (system.readOnly === 1) {
+    throw new RestartServicesRequestError(systemService.READ_ONLY_SYSTEM_MESSAGE);
+  }
   if (system.serviceRestartEnabled !== 1) {
     throw new RestartServicesRequestError("Service restart detection is turned off for this system");
   }

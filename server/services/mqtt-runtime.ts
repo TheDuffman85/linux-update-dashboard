@@ -227,6 +227,7 @@ function buildSafeSystemAttributes(
     needs_reboot: system.needsReboot === 1,
     services_needing_restart: system.serviceRestartCount ?? 0,
     reachable: system.isReachable === 1,
+    read_only: system.readOnly === 1,
     active_operation: activeOperation
       ? {
           type: activeOperation.type,
@@ -256,6 +257,7 @@ function buildSafeSystemAttributes(
       disk: system.disk,
       boot_id: system.bootId,
       exclude_from_upgrade_all: system.excludeFromUpgradeAll === 1,
+      read_only: system.readOnly === 1,
       hidden: system.hidden === 1,
       needs_reboot: system.needsReboot === 1,
       is_reachable: system.isReachable === 1,
@@ -363,6 +365,8 @@ function buildSystemEntity(
     .slice(0, 3);
   const activeOperation = getActiveOperation(system.id);
   const logoUrl = getLogoUrl();
+  // A read-only system gets no install button, and its command topic is not subscribed.
+  const commandsAllowed = config.commandsEnabled && system.readOnly !== 1;
 
   return {
     componentId,
@@ -382,7 +386,7 @@ function buildSystemEntity(
       payload_not_available: "offline",
       qos: config.qos,
       device_class: "firmware",
-      ...(config.commandsEnabled
+      ...(commandsAllowed
         ? {
             command_topic: `${topicBase}/command`,
             payload_install: config.payloadInstall,
@@ -406,7 +410,7 @@ function buildSystemEntity(
     }),
     availabilityTopic: `${topicBase}/availability`,
     availabilityPayload: availabilityForSystem(system),
-    commandTopic: config.commandsEnabled ? `${topicBase}/command` : undefined,
+    commandTopic: commandsAllowed ? `${topicBase}/command` : undefined,
   };
 }
 
@@ -688,6 +692,10 @@ async function handleInstallCommand(
   }
   if (!systemService.isSystemVisible(systemId)) {
     logger.warn("Ignoring MQTT install command for hidden system", { channelId, systemId });
+    return;
+  }
+  if (system.readOnly === 1) {
+    logger.warn("Ignoring MQTT install command for read-only system", { channelId, systemId });
     return;
   }
 

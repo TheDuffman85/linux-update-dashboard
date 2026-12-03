@@ -37,7 +37,7 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Repository sources:** view each system's APT, DNF/YUM, Pacman, APK, and Flatpak repository files with credentials masked, and optionally edit them through `sudoedit` with a diff review and activity history.
 - **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, remote reboot, and [custom actions](#custom-actions) of your own in the system menu.
 - **Dashboard organization:** create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
-- **Per-system controls:** hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
+- **Per-system controls:** [read-only systems](#read-only-systems) that are only checked, hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
 - **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, run pre- and post-upgrade scripts around upgrades, and add custom actions to the system menu, on all systems or selected ones.
 - **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), custom action, and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
 - **Notifications:** Email/SMTP, Gotify, MQTT, ntfy.sh, Telegram, and Webhook channels with event filters, system scope, immediate or scheduled delivery, test sends, and encrypted secrets.
@@ -456,6 +456,20 @@ Each system has an **Upgrade All** switch in dashboard Edit mode. Turning it off
 The **Group badges** toggle adds per-group summaries for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. The **Group upgrade** toggle adds an **Upgrade** button to each group that has systems with updates. Both preferences are stored in the browser and are disabled by default. Groups can be collapsed individually or all at once outside Edit mode without changing their display or upgrade priority.
 
 The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
+
+## Read-only systems
+
+Turn on **Read-only system** in a system's settings to only monitor it. The dashboard still refreshes it, reads system info, package details, and repository sources, and keeps its activity history, but runs nothing that changes the host: no upgrades, full upgrades, autoremove, reboots, service restarts, repository source edits, package-manager repairs, post-upgrade scripts, or custom actions.
+
+This holds everywhere these actions can start:
+
+- The system page shows a read-only notice and hides the actions; dashboard cards and the systems list show a **Read-only** badge.
+- **Upgrade All**, group upgrades, and the Upgrade All modal leave the system out.
+- Update schedules still refresh it but do not upgrade it. Autoremove, reboot, and custom action schedules skip it and report `skipped N read-only`.
+- Telegram does not offer it for upgrades, and Home Assistant shows its update entity without an install button.
+- The API answers `409` with `{ "error": ..., "readOnly": true }`. API tokens can turn read-only mode on, but not off.
+
+An operation already running when the system is made read-only is not stopped; it can still be cancelled.
 
 ## Scheduling and Upgrade All priorities
 
