@@ -13,9 +13,11 @@ const PRODUCTS = [
   // Devuan's lts field is the date security support ends and LTS begins.
   { key: "devuan", product: "devuan", label: "Devuan", cycle: "major", supportField: "lts", supportLabel: "security support", finalSupportLabel: "LTS" },
   { key: "fedora", product: "fedora", label: "Fedora", cycle: "major" },
-  { key: "rhel", product: "rhel", label: "Red Hat Enterprise Linux", cycle: "major", supportField: "support" },
-  { key: "rocky", product: "rocky-linux", label: "Rocky Linux", cycle: "major", supportField: "support" },
-  { key: "almalinux", product: "almalinux", label: "AlmaLinux", cycle: "major", supportField: "support" },
+  // RHEL-family support is the end of full support; maintenance with security fixes runs
+  // until eol, so the support date is informational and does not raise a warning.
+  { key: "rhel", product: "rhel", label: "Red Hat Enterprise Linux", cycle: "major", supportField: "support", supportEndWarning: false },
+  { key: "rocky", product: "rocky-linux", label: "Rocky Linux", cycle: "major", supportField: "support", supportEndWarning: false },
+  { key: "almalinux", product: "almalinux", label: "AlmaLinux", cycle: "major", supportField: "support", supportEndWarning: false },
   { key: "centos", product: "centos", label: "CentOS", cycle: "major" },
   { key: "centos-stream", product: "centos-stream", label: "CentOS Stream", cycle: "major" },
   { key: "alpine", product: "alpine", label: "Alpine Linux", cycle: "majorMinor" },
@@ -100,6 +102,7 @@ function buildProductCatalog(product, rows) {
     label: product.label,
     ...(product.supportLabel ? { supportLabel: product.supportLabel } : {}),
     ...(product.finalSupportLabel ? { finalSupportLabel: product.finalSupportLabel } : {}),
+    ...(product.supportEndWarning === false ? { supportEndWarning: false } : {}),
     entries,
   };
 }

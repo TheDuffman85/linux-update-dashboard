@@ -1007,6 +1007,8 @@
   "pages.settings.done": "Hecho",
   "pages.settings.eGHomepageWidget": "p. ej. widget de Homepage",
   "pages.settings.eolWarningWindowDays": "Ventana de advertencia EOL (días)",
+  "pages.settings.eolDetection": "Detección del ciclo de vida de la distribución",
+  "pages.settings.eolDetectionDescription": "Compara la versión de la distribución de cada sistema con el catálogo de ciclo de vida incluido y avisa antes del fin de vida. Desactívala para ocultar todo el estado y las advertencias del ciclo de vida.",
   "pages.settings.expired": "Caducado",
   "pages.settings.expires": "Caduca",
   "pages.settings.failedToChangePassword": "Error al cambiar la contraseña",

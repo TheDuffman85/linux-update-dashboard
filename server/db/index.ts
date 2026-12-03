@@ -45,6 +45,12 @@ const DEFAULT_SETTINGS = [
       "How many recent activity history entries to keep per system; older entries are deleted and the same limit is shown in the UI",
   },
   {
+    key: "distro_eol_detection_enabled",
+    value: "true",
+    description:
+      "Compare each system's distribution release with the lifecycle catalog and warn before end of life",
+  },
+  {
     key: "distro_eol_warning_days",
     value: "180",
     description:

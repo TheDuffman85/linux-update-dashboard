@@ -1007,6 +1007,8 @@
   "pages.settings.done": "完成",
   "pages.settings.eGHomepageWidget": "例如 Homepage 小组件",
   "pages.settings.eolWarningWindowDays": "EOL 警告窗口（天）",
+  "pages.settings.eolDetection": "发行版生命周期检测",
+  "pages.settings.eolDetectionDescription": "将每个系统的发行版版本与内置的生命周期目录进行比较，并在生命周期结束前发出警告。关闭后将隐藏所有生命周期状态和警告。",
   "pages.settings.expired": "已过期",
   "pages.settings.expires": "到期",
   "pages.settings.failedToChangePassword": "更改密码失败",

@@ -1007,6 +1007,8 @@
   "pages.settings.done": "Fertig",
   "pages.settings.eGHomepageWidget": "z. B. Homepage-Widget",
   "pages.settings.eolWarningWindowDays": "EOL-Warnfenster (Tage)",
+  "pages.settings.eolDetection": "Lebenszykluserkennung für Distributionen",
+  "pages.settings.eolDetectionDescription": "Vergleicht die Distributionsversion jedes Systems mit dem mitgelieferten Lebenszyklus-Katalog und warnt vor dem Supportende. Deaktivieren blendet alle Lebenszyklusangaben und -warnungen aus.",
   "pages.settings.expired": "Abgelaufen",
   "pages.settings.expires": "Läuft ab",
   "pages.settings.failedToChangePassword": "Passwort konnte nicht geändert werden",

@@ -101,6 +101,16 @@ export function getDistroEolWarningDays(): number {
   return getNumericSettingValue("distro_eol_warning_days");
 }
 
+/** Lifecycle detection is on unless the setting is explicitly "false". */
+export function isDistroEolDetectionEnabled(): boolean {
+  const row = getDb()
+    .select({ value: settings.value })
+    .from(settings)
+    .where(eq(settings.key, "distro_eol_detection_enabled"))
+    .get();
+  return row?.value !== "false";
+}
+
 export function syncSSHManagerWithSettings(): SSHConnectionManager {
   const maxConcurrent = getNumericSettingValue("concurrent_connections");
   const defaultTimeout = getNumericSettingValue("ssh_timeout_seconds");

@@ -3346,7 +3346,10 @@ export default function SystemDetail() {
           items={[
             { label: t("pages.systemDetail.os"), value: system.osName },
             { label: t("pages.systemDetail.version"), value: system.osVersion },
-            { label: t("pages.systemDetail.lifecycle"), value: formatOsLifecycleField(system, t) },
+            // Hidden while lifecycle detection is turned off in the settings.
+            ...(system.osLifecycleStatus === "disabled"
+              ? []
+              : [{ label: t("pages.systemDetail.lifecycle"), value: formatOsLifecycleField(system, t) }]),
             { label: t("pages.systemDetail.kernel"), value: system.kernel },
             { label: t("pages.systemDetail.architecture"), value: system.arch },
             {

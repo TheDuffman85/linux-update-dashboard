@@ -1007,6 +1007,8 @@
   "pages.settings.done": "हो गया",
   "pages.settings.eGHomepageWidget": "जैसे Homepage widget",
   "pages.settings.eolWarningWindowDays": "EOL चेतावनी विंडो (दिन)",
+  "pages.settings.eolDetection": "वितरण जीवनचक्र पहचान",
+  "pages.settings.eolDetectionDescription": "हर सिस्टम के वितरण रिलीज़ की तुलना शामिल जीवनचक्र कैटलॉग से करता है और जीवन-समाप्ति से पहले चेतावनी देता है. सभी जीवनचक्र स्थिति और चेतावनियां छिपाने के लिए बंद करें.",
   "pages.settings.expired": "समाप्त",
   "pages.settings.expires": "समाप्ति",
   "pages.settings.failedToChangePassword": "पासवर्ड बदलने में विफल",

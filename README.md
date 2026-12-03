@@ -769,7 +769,9 @@ The dashboard records `/etc/os-release` fields during refreshes and compares the
 
 Lifecycle warnings are shown alongside patch status. A fully patched system still counts as up to date while its release receives updates, including during reduced support such as Debian LTS. Only a fully EOL release is excluded, because a system with no updates available may simply have no more patches coming.
 
-The warning window is configurable with **EOL Warning Window** under **Settings > General** and defaults to 180 days. Supported catalog keys are `ubuntu`, `debian`, `devuan`, `fedora`, `rhel`, `rocky`, `almalinux`, `centos`, `centos-stream`, `alpine`, and `proxmox`. Derivatives are matched only by their own `ID`; a distribution that is merely `ID_LIKE=debian` shows an unknown lifecycle status instead of being compared against unrelated Debian releases.
+For Red Hat Enterprise Linux, Rocky Linux, and AlmaLinux, the end of full support is shown for information only. These releases keep receiving security fixes in the maintenance phase, so they warn only before the final EOL date.
+
+The warning window is configurable with **EOL Warning Window** under **Settings > General** and defaults to 180 days. Lifecycle detection is on by default; turn off **Distribution lifecycle detection** in the same section to hide all lifecycle status and warnings. Supported catalog keys are `ubuntu`, `debian`, `devuan`, `fedora`, `rhel`, `rocky`, `almalinux`, `centos`, `centos-stream`, `alpine`, and `proxmox`. Derivatives are matched only by their own `ID`; a distribution that is merely `ID_LIKE=debian` shows an unknown lifecycle status instead of being compared against unrelated Debian releases.
 
 Lifecycle data is generated at build time by `scripts/generate-distro-lifecycle-data.mjs` from `https://endoflife.date/api`. The generated data lives in `server/generated/distro-lifecycle-data.json`, with `server/default-distro-lifecycle-catalog.json` as an offline fallback. `pnpm run build` runs the generator before compiling and keeps or falls back to local data if the remote API is unavailable.
 
@@ -781,7 +783,7 @@ LUDASH_EOL_CATALOG_FILE=/path/to/my-eol-catalog.json pnpm run generate:eol
 LUDASH_EOL_CATALOG_FILE=/path/to/my-eol-catalog.json pnpm run build
 ```
 
-Custom catalogs use the same shape as `server/default-distro-lifecycle-catalog.json`; each entry needs `cycle` and `eol`, with optional `supportEnd`, `supportLabel`, and `finalSupportLabel`.
+Custom catalogs use the same shape as `server/default-distro-lifecycle-catalog.json`; each entry needs `cycle` and `eol`, with optional `supportEnd`. A product can also set `supportLabel`, `finalSupportLabel`, and `supportEndWarning: false`, which shows `supportEnd` without warning about it.
 
 If you edit `server/generated/distro-lifecycle-data.json` directly, remember that `pnpm run build` regenerates it. Use `LUDASH_EOL_CATALOG_FILE` for repeatable custom data.
 

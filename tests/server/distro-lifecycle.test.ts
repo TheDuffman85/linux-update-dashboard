@@ -68,6 +68,33 @@ describe("resolveOsLifecycle", () => {
     expect(lifecycle.osLifecycleDismissedKey).toBeNull();
   });
 
+  test("does not warn when RHEL-family full support ends, only before EOL", () => {
+    // Issue #342: AlmaLinux 9 full support ends 2027-05-31, but security fixes continue until 2032-05-31.
+    const beforeSupportEnd = resolveOsLifecycle(
+      { osId: "almalinux", osName: "AlmaLinux 9.7 (Moss Jungle Cat)", osVersion: "9.7" },
+      { now: new Date("2026-12-02T12:00:00Z"), warningDays: 180 },
+    );
+
+    expect(beforeSupportEnd.osLifecycleStatus).toBe("supported");
+    expect(beforeSupportEnd.osLifecycleSupportEndDate).toBe("2027-05-31");
+    expect(beforeSupportEnd.osLifecycleDaysUntilSupportEnd).toBe(180);
+    expect(beforeSupportEnd.osLifecycleEolDate).toBe("2032-05-31");
+    expect(beforeSupportEnd.osLifecycleDismissedKey).toBeNull();
+
+    const afterSupportEnd = resolveOsLifecycle(
+      { osId: "almalinux", osVersion: "8.10" },
+      { now: new Date("2026-12-02T12:00:00Z"), warningDays: 180 },
+    );
+    expect(afterSupportEnd.osLifecycleStatus).toBe("supported");
+
+    const nearEol = resolveOsLifecycle(
+      { osId: "almalinux", osVersion: "9.7" },
+      { now: new Date("2032-01-01T12:00:00Z"), warningDays: 180 },
+    );
+    expect(nearEol.osLifecycleStatus).toBe("approaching_eol");
+    expect(nearEol.osLifecycleDaysUntilEol).toBe(151);
+  });
+
   test("tracks dismissal by exact warning key", () => {
     const lifecycle = resolveOsLifecycle(
       {

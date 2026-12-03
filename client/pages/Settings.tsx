@@ -156,6 +156,7 @@ const OIDC_SETTING_KEYS = [
 
 const GENERAL_SETTING_KEYS = [
   "activity_history_limit",
+  "distro_eol_detection_enabled",
   "distro_eol_warning_days",
   LANGUAGE_SETTING_KEY,
   TIME_FORMAT_SETTING_KEY,
@@ -968,11 +969,33 @@ export default function Settings() {
                     setNumericField("distro_eol_warning_days", e.target.value)
                   }
                   onBlur={() => normalizeNumericField("distro_eol_warning_days")}
+                  disabled={form.distro_eol_detection_enabled === "false"}
                   className={inputClass}
                 />
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                   {t("pages.settings.showsDashboardAndSystemWarningsThisManyDays")}
                 </p>
+                <label className="flex items-start gap-2 cursor-pointer mt-3">
+                  <input
+                    type="checkbox"
+                    checked={form.distro_eol_detection_enabled !== "false"}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        distro_eol_detection_enabled: e.target.checked ? "true" : "false",
+                      })
+                    }
+                    className="mt-0.5 rounded border-border"
+                  />
+                  <span>
+                    <span className="block text-sm">
+                      {t("pages.settings.eolDetection")}
+                    </span>
+                    <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      {t("pages.settings.eolDetectionDescription")}
+                    </span>
+                  </span>
+                </label>
               </div>
               <div>
                 <label className={labelClass}>{t("pages.settings.defaultLanguage")}</label>

@@ -1007,6 +1007,8 @@
   "pages.settings.done": "تم",
   "pages.settings.eGHomepageWidget": "مثال: ودجت الصفحة الرئيسية",
   "pages.settings.eolWarningWindowDays": "نافذة تحذير نهاية العمر (أيام)",
+  "pages.settings.eolDetection": "اكتشاف دورة حياة التوزيعة",
+  "pages.settings.eolDetectionDescription": "يقارن إصدار التوزيعة لكل نظام بكتالوج دورة الحياة المضمّن ويحذّر قبل وصولها إلى نهاية عمرها. أوقفه لإخفاء جميع حالات وتحذيرات دورة الحياة.",
   "pages.settings.expired": "منتهي",
   "pages.settings.expires": "ينتهي",
   "pages.settings.failedToChangePassword": "فشل تغيير كلمة المرور",

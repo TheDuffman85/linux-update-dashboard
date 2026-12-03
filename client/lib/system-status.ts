@@ -1,6 +1,6 @@
 import type { ActiveOperation, LastCheckSummary } from "./systems";
 
-type OsLifecycleStatus = "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown";
+type OsLifecycleStatus = "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown" | "disabled";
 
 export type SystemUpdateState =
   | "upgrading"

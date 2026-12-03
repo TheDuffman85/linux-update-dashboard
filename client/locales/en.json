@@ -1007,6 +1007,8 @@
   "pages.settings.done": "Done",
   "pages.settings.eGHomepageWidget": "e.g. Homepage widget",
   "pages.settings.eolWarningWindowDays": "EOL Warning Window (days)",
+  "pages.settings.eolDetection": "Distribution lifecycle detection",
+  "pages.settings.eolDetectionDescription": "Compare each system's distribution release with the bundled lifecycle catalog and warn before it reaches end of life. Turn off to hide all lifecycle status and warnings.",
   "pages.settings.expired": "Expired",
   "pages.settings.expires": "Expires",
   "pages.settings.failedToChangePassword": "Failed to change password",

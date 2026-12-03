@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { dashboardGroups, settings, systems } from "../db/schema";
-import { resolveOsLifecycle } from "../distro-lifecycle";
+import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
 import { getEncryptor } from "../security";
 import { resolveSystemCredential } from "./credential-service";
 import * as cacheService from "./cache-service";
@@ -22,7 +22,7 @@ import {
   resolveRuntimeSteps,
   resolveScript,
 } from "./script-service";
-import { getDistroEolWarningDays } from "./settings-service";
+import { getDistroEolWarningDays, isDistroEolDetectionEnabled } from "./settings-service";
 import {
   listRestartableServices,
   normalizeServiceSkipPatterns,
@@ -1143,6 +1143,7 @@ export function getOsLifecycle(system: {
   osVersionCodename?: string | null;
   osLifecycleDismissedKey?: string | null;
 }) {
+  if (!isDistroEolDetectionEnabled()) return disabledOsLifecycle();
   return resolveOsLifecycle(system, {
     warningDays: getDistroEolWarningDays(),
   });

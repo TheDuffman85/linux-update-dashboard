@@ -478,6 +478,7 @@
     },
     "rhel": {
       "label": "Red Hat Enterprise Linux",
+      "supportEndWarning": false,
       "entries": [
         {
           "cycle": "10",
@@ -518,6 +519,7 @@
     },
     "rocky": {
       "label": "Rocky Linux",
+      "supportEndWarning": false,
       "entries": [
         {
           "cycle": "10",
@@ -538,6 +540,7 @@
     },
     "almalinux": {
       "label": "AlmaLinux",
+      "supportEndWarning": false,
       "entries": [
         {
           "cycle": "10",

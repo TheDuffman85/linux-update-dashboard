@@ -53,6 +53,7 @@
   },
   "rhel": {
     "label": "Red Hat Enterprise Linux",
+    "supportEndWarning": false,
     "entries": [
       { "cycle": "10", "eol": "2035-05-31", "supportEnd": "2030-05-31" },
       { "cycle": "9", "eol": "2032-05-31", "supportEnd": "2027-05-31" },
@@ -63,6 +64,7 @@
   },
   "rocky": {
     "label": "Rocky Linux",
+    "supportEndWarning": false,
     "entries": [
       { "cycle": "10", "eol": "2035-05-31", "supportEnd": "2030-05-31" },
       { "cycle": "9", "eol": "2032-05-31", "supportEnd": "2027-05-31" },
@@ -71,6 +73,7 @@
   },
   "almalinux": {
     "label": "AlmaLinux",
+    "supportEndWarning": false,
     "entries": [
       { "cycle": "10", "eol": "2035-05-31", "supportEnd": "2030-05-31" },
       { "cycle": "9", "eol": "2032-05-31", "supportEnd": "2027-05-31" },

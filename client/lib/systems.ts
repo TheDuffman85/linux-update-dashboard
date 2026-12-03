@@ -50,7 +50,7 @@ export interface System {
   osName: string | null;
   osVersion: string | null;
   osVersionCodename: string | null;
-  osLifecycleStatus: "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown";
+  osLifecycleStatus: "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown" | "disabled";
   osLifecycleEolDate: string | null;
   osLifecycleDaysUntilEol: number | null;
   osLifecycleSupportEndDate: string | null;
