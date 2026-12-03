@@ -1318,6 +1318,13 @@ export function initDatabase(
   } catch {
     // Column already exists
   }
+  // needrestart runs as root on every refresh, and releases without current
+  // vendor security updates allow local privilege escalation, so it is opt-in.
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_needrestart INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
   try {
     _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_banner_dismissed INTEGER NOT NULL DEFAULT 0`);
   } catch {

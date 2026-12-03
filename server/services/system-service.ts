@@ -31,7 +31,13 @@ import {
   type ServiceRestartInfo,
   type ServiceRestartScanProblem,
 } from "../../shared/service-restart";
-import { SERVICE_RESTART_SCAN_SCRIPT, parseServiceRestartScan } from "../ssh/system-info";
+import {
+  NEEDRESTART_SCAN_SCRIPT,
+  SERVICE_RESTART_SCAN_SCRIPT,
+  mergeNeedrestartScan,
+  parseNeedrestartScan,
+  parseServiceRestartScan,
+} from "../ssh/system-info";
 
 export { parseServiceRestartInfo };
 
@@ -618,6 +624,7 @@ export function createSystem(data: {
   hidden?: boolean;
   repositorySourceEditingEnabled?: boolean;
   serviceRestartEnabled?: boolean;
+  serviceRestartNeedrestart?: boolean;
   readOnly?: boolean;
   sourceSystemId?: number;
   trustedHostKeyData?: ApprovedHostKeyInput;
@@ -702,6 +709,9 @@ export function createSystem(data: {
   if (data.serviceRestartEnabled !== undefined) {
     values.serviceRestartEnabled = data.serviceRestartEnabled ? 1 : 0;
   }
+  if (data.serviceRestartNeedrestart !== undefined) {
+    values.serviceRestartNeedrestart = data.serviceRestartNeedrestart ? 1 : 0;
+  }
   if (data.hostKeyVerificationEnabled !== false && data.trustedHostKeyData) {
     values.trustedHostKey = data.trustedHostKeyData.rawKey;
     values.trustedHostKeyAlgorithm = data.trustedHostKeyData.algorithm;
@@ -754,14 +764,18 @@ const SERVICE_RESTART_CLEARED = {
   serviceRestartWarningDismissed: null,
 } as const;
 
-/** Columns that discard the service-restart scan when a write changes the SSH target. */
+/**
+ * Columns that discard the service-restart scan when a write changes the SSH
+ * target. needrestart is turned off too: it runs as root, and someone has to
+ * confirm that the new host's package is patched before it runs there.
+ */
 function serviceRestartResetFor(
   existing: ConnectionTargetFields,
   next: ConnectionTargetFields,
-): Partial<typeof SERVICE_RESTART_CLEARED> {
+): Partial<typeof SERVICE_RESTART_CLEARED & { serviceRestartNeedrestart: 0 }> {
   return connectionTargetKey(existing) === connectionTargetKey(next)
     ? {}
-    : { ...SERVICE_RESTART_CLEARED };
+    : { ...SERVICE_RESTART_CLEARED, serviceRestartNeedrestart: 0 };
 }
 
 export function updateSystem(
@@ -783,6 +797,7 @@ export function updateSystem(
     hidden?: boolean;
     repositorySourceEditingEnabled?: boolean;
     serviceRestartEnabled?: boolean;
+    serviceRestartNeedrestart?: boolean;
     readOnly?: boolean;
     trustedHostKeyData?: ApprovedHostKeyInput;
   }
@@ -866,6 +881,9 @@ export function updateSystem(
       values.serviceRestartBannerDismissed = 1;
     }
   }
+  if (data.serviceRestartNeedrestart !== undefined) {
+    values.serviceRestartNeedrestart = data.serviceRestartNeedrestart ? 1 : 0;
+  }
   if (hostChanged) {
     values.trustedHostKey = null;
     values.trustedHostKeyAlgorithm = null;
@@ -887,12 +905,19 @@ export function updateSystem(
   }
   // A scan describes the old machine, so restarting from it would hit the wrong services.
   Object.assign(values, serviceRestartResetFor(existing, { ...existing, ...values } as ConnectionTargetFields));
+  // What needrestart reported must not stay restartable once it is turned off.
+  if (data.serviceRestartNeedrestart === false && !("serviceRestartInfo" in values)) {
+    Object.assign(values, needrestartOffValues(existing));
+  }
+  const targetChanged =
+    connectionTargetKey(existing) !== connectionTargetKey({ ...existing, ...values } as ConnectionTargetFields);
 
   try {
     db.update(systems)
       .set(values as Partial<typeof systems.$inferInsert>)
       .where(eq(systems.id, systemId))
       .run();
+    if (targetChanged) resetServiceRestartBehindJumpHost(systemId);
     if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
       cacheService.invalidateCache(systemId);
     }
@@ -953,6 +978,75 @@ export function markServiceRestartScanStale(
     })
     .where(eq(systems.id, systemId))
     .run();
+}
+
+/** Columns that turn needrestart off and drop what it reported from the stored scan. */
+function needrestartOffValues(
+  system: { serviceRestartInfo?: string | null; serviceRestartSkipPatterns?: string | null },
+): Record<string, unknown> {
+  const values: Record<string, unknown> = { serviceRestartNeedrestart: 0 };
+  const info = parseServiceRestartInfo(system.serviceRestartInfo);
+  if (info && info.needrestart !== undefined) {
+    const next = withoutNeedrestart(info);
+    values.serviceRestartInfo = JSON.stringify(next);
+    values.serviceRestartCount = listRestartableServices(
+      next,
+      resolveServiceSkipPatterns(parseServiceRestartSkipPatterns(system.serviceRestartSkipPatterns ?? null)),
+    ).length;
+  }
+  return values;
+}
+
+/**
+ * Discards the service-restart scan and turns needrestart off on every system
+ * that connects through `systemId`, directly or further down the chain. Their
+ * own target fields name the jump host only by ID, so a new address for it can
+ * lead them to another machine: the scan may describe the old one, and
+ * needrestart needs a fresh opt-in before it runs as root on the new one.
+ */
+function resetServiceRestartBehindJumpHost(systemId: number): void {
+  const seen = new Set<number>([systemId]);
+  const queue = [systemId];
+  while (queue.length > 0) {
+    const jumpHostId = queue.shift()!;
+    for (const dependent of listSystemsUsingProxyJump(jumpHostId)) {
+      if (seen.has(dependent.id)) continue;
+      seen.add(dependent.id);
+      queue.push(dependent.id);
+      getDb().update(systems)
+        .set({ ...SERVICE_RESTART_CLEARED, serviceRestartNeedrestart: 0 })
+        .where(eq(systems.id, dependent.id))
+        .run();
+    }
+  }
+}
+
+/**
+ * Identifies the jump hosts a system connects through, by each hop's own
+ * target. A system's target key names its jump host only by ID, so this tells
+ * whether a hop now points elsewhere.
+ */
+function proxyJumpChainKey(system: { proxyJumpSystemId?: number | null }): string {
+  const hops: string[] = [];
+  const seen = new Set<number>();
+  let currentId = system.proxyJumpSystemId ?? null;
+  while (currentId && !seen.has(currentId) && hops.length < MAX_PROXY_JUMP_DEPTH) {
+    seen.add(currentId);
+    const hop = getSystem(currentId);
+    if (!hop) {
+      hops.push(`missing:${currentId}`);
+      break;
+    }
+    hops.push(connectionTargetKey(hop));
+    currentId = hop.proxyJumpSystemId ?? null;
+  }
+  return JSON.stringify(hops);
+}
+
+/** A scan without what needrestart added, for when needrestart is turned off. */
+function withoutNeedrestart(info: ServiceRestartInfo): ServiceRestartInfo {
+  const { needrestart: _needrestart, ...rest } = info;
+  return { ...rest, services: info.services.filter((service) => !service.needrestartOnly) };
 }
 
 /** Saves a system's skip list (null restores the defaults) and recounts its flagged services. */
@@ -1196,9 +1290,13 @@ export async function updateSystemInfo(
   // The entry may have been pointed at another machine since `conn` was opened.
   // Check before every command, so nothing, not even the sudo password, is sent
   // over a connection that no longer belongs to this entry.
+  // A jump host that now points elsewhere also changes where `conn` leads; its
+  // edit discarded this system's scan, which a late write must not bring back.
+  const expectedChain = proxyJumpChainKey(connectedTarget);
   const targetUnchanged = () => {
     const current = getSystem(systemId);
-    return !!current && connectionTargetKey(current) === expectedTarget;
+    return !!current && connectionTargetKey(current) === expectedTarget &&
+      proxyJumpChainKey(current) === expectedChain;
   };
   if (!targetUnchanged()) return undefined;
   const script = resolveScript(systemId, "system_info", null);
@@ -1217,6 +1315,22 @@ export async function updateSystemInfo(
     } catch {
       // A failed scan must not cost the rest of system info; the list below is
       // kept and marked out of date, which blocks restarts until a scan succeeds.
+    }
+    // needrestart adds what /proc cannot show, such as changed Python scripts.
+    // Its failure only notes the gap: the scan above stands on its own.
+    // Read the setting again: it may have been turned off during the scan, and
+    // needrestart runs as root, so a stale setting must not launch it.
+    const latest = scanned ? getSystem(systemId) : undefined;
+    if (scanned && latest?.serviceRestartEnabled === 1 && latest.serviceRestartNeedrestart === 1) {
+      if (!targetUnchanged()) return undefined;
+      let needrestart: ReturnType<typeof parseNeedrestartScan> = null;
+      try {
+        const result = await sshManager.runCommand(conn, NEEDRESTART_SCAN_SCRIPT, undefined, sudoPassword);
+        needrestart = parseNeedrestartScan(result.stdout);
+      } catch {
+        // Reported as failed below.
+      }
+      scanned = mergeNeedrestartScan(scanned, needrestart);
     }
   }
   let stdout = "";
@@ -1237,7 +1351,9 @@ export async function updateSystemInfo(
   // follows before the write below, so another edit cannot slip in between.
   const current = getSystem(systemId);
   // The entry now points at another machine; this output describes the old one.
-  if (!current || connectionTargetKey(current) !== expectedTarget) return undefined;
+  if (!current || connectionTargetKey(current) !== expectedTarget || proxyJumpChainKey(current) !== expectedChain) {
+    return undefined;
+  }
   const skipPatterns = resolveServiceSkipPatterns(
     parseServiceRestartSkipPatterns(current.serviceRestartSkipPatterns ?? null),
   );
@@ -1247,7 +1363,9 @@ export async function updateSystemInfo(
   if (current.serviceRestartEnabled !== 1) {
     warningDismissed = null;
   } else if (scanned) {
-    serviceRestart = scanned;
+    serviceRestart = current.serviceRestartNeedrestart === 1 || scanned.needrestart === undefined
+      ? scanned
+      : withoutNeedrestart(scanned);
     // Only the dismissed problem stays hidden; anything else warns again later.
     if (scanned.status !== warningDismissed) warningDismissed = null;
   } else if (scanEnabled) {
@@ -1531,6 +1649,9 @@ export function persistTrustedHostKey(
     })
     .where(eq(systems.id, systemId))
     .run();
+  if (existing && existing.trustedHostKeyFingerprintSha256 !== approvedHostKey.fingerprintSha256) {
+    resetServiceRestartBehindJumpHost(systemId);
+  }
 }
 
 export function clearTrustedHostKey(systemId: number): void {
@@ -1548,4 +1669,5 @@ export function clearTrustedHostKey(systemId: number): void {
     })
     .where(eq(systems.id, systemId))
     .run();
+  if (existing?.trustedHostKeyFingerprintSha256) resetServiceRestartBehindJumpHost(systemId);
 }

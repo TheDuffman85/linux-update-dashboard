@@ -463,6 +463,8 @@ export default function SystemsList() {
             repositorySourceEditingEnabled: duplicateSource.repositorySourceEditingEnabled === 1,
             readOnly: duplicateSource.readOnly === 1,
             serviceRestartEnabled: duplicateSource.serviceRestartEnabled === 1,
+            // A duplicate reaches another host, whose needrestart nobody has vetted yet.
+            serviceRestartNeedrestart: false,
             hostKeyStatus: duplicateSource.hostKeyStatus,
             scriptOverrides: duplicateSource.scriptOverrides,
           } : undefined}
@@ -501,6 +503,7 @@ export default function SystemsList() {
               repositorySourceEditingEnabled: editSystem.repositorySourceEditingEnabled === 1,
               readOnly: editSystem.readOnly === 1,
               serviceRestartEnabled: editSystem.serviceRestartEnabled === 1,
+            serviceRestartNeedrestart: editSystem.serviceRestartNeedrestart === 1,
               hostKeyStatus: editSystem.hostKeyStatus,
               scriptOverrides: editSystem.scriptOverrides,
             }}

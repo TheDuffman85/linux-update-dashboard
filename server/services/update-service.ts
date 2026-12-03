@@ -62,6 +62,7 @@ import {
   parseInstalledPackagesWithScript,
   resolveRuntimeSteps,
   resolveScript,
+  hasCustomRestartScript,
   type RuntimeScriptStep,
 } from "./script-service";
 import type { OutputRuleMatch } from "../../shared/output-rules";
@@ -3870,12 +3871,20 @@ function validateRestartRequest(
     throw new RestartServicesRequestError("Service restart detection is turned off for this system");
   }
   const info = systemService.parseServiceRestartInfo(system.serviceRestartInfo);
+  if (info?.init === "other" && !hasCustomRestartScript(systemId)) {
+    throw new RestartServicesRequestError(
+      "This host runs neither systemd nor OpenRC, so the built-in restart script cannot restart its services. Restart them on the host, or assign a custom restart script.",
+    );
+  }
   if (info?.stale) {
     throw new RestartServicesRequestError(
       "The service list is out of date after an earlier restart. Refresh the system first.",
     );
   }
-  const flagged = new Set(info?.services.map((service) => service.unit) ?? []);
+  // Services only needrestart reported count only while it is turned on.
+  const flagged = new Set(info?.services
+    .filter((service) => !service.needrestartOnly || system.serviceRestartNeedrestart === 1)
+    .map((service) => service.unit) ?? []);
   const invalid = requested.filter((unit) => !isValidServiceName(unit) || !flagged.has(unit));
   if (invalid.length > 0) {
     throw new RestartServicesRequestError(

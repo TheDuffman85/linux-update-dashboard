@@ -668,18 +668,18 @@ The tool that receives the secret decides what happens next. A tool that passes 
 
 After an upgrade, running services can keep using the old version of a binary or library until they restart. Systems with service restart detection turned on check for this on each refresh, on every distribution, independent of the package manager and without tools such as `needrestart`:
 
-1. It lists the files each process has mapped that were deleted or replaced, from `/proc/<pid>/maps`. Only files under `/usr`, `/lib*`, `/bin`, `/sbin`, and `/opt` count.
+1. It lists the files each process has mapped that were deleted or replaced, from `/proc/<pid>/maps`. Only executable mappings of files under `/usr`, `/lib*`, `/bin`, `/sbin`, and `/opt` count, as in `needrestart`. A replaced binary or library always maps code; data files and IL-only .NET assemblies that an app compiles to disk, loads, and deletes do not.
 2. It maps each process to its systemd unit or OpenRC service through `/proc/<pid>/cgroup`. Processes in containers, LXC guests, and user sessions are left out.
 
 Detection is off by default, because without root it needs a sudoers rule (see below). Without that rule, sudo refuses the scan on every refresh and logs each refusal, and many distributions mail root about it. Turn it on with **Enable** in the notice on the system page, or with **Detect services that need a restart** in the system's settings. The notice can be dismissed for one system, or for all systems with **Dismiss for all systems**; **Settings > General > Offer service restart detection** shows it again. Turning detection off discards the system's list.
 
-The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. Dashboard cards and the systems list show the count, and `is:restart` filters for these systems.
+The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. The same change on a jump host discards the lists of every system that connects through it, and a refresh that was running through the old route is dropped. Dashboard cards and the systems list show the count, and `is:restart` filters for these systems.
 
 Some services are listed but not preselected or counted, because a restart can drop sessions, networking, containers, guests, or cluster membership: D-Bus, `systemd-logind`, gettys, `user@` units, display managers, network services, Docker, containerd, Podman, libvirt, LXC, Proxmox cluster and HA services, Corosync, and `unattended-upgrades`. Edit the **Skip list** on the system page to change this per system. Patterns accept `*` and `?`, and the `.service` suffix is optional. When systemd itself (PID 1) or a process outside a service uses replaced files, the page says so; reboot, or run `systemctl daemon-reexec` for systemd.
 
 Limits:
 
-- Only memory-mapped files are detected. Daemons written in interpreted languages such as Python or Perl are not flagged when only their scripts change.
+- Only memory-mapped files are detected. Daemons written in interpreted languages such as Python or Perl are not flagged when only their scripts change, unless needrestart is turned on (see below).
 - Updated container images are not detected. Restarting a container is outside this check.
 
 Listing other users' processes needs root. When the SSH user is not root, the scan runs this exact command through sudo:
@@ -696,6 +696,23 @@ updater ALL=(root) NOPASSWD: /usr/bin/find /proc -mindepth 2 -maxdepth 2 -name m
 ```
 
 Avoid the wildcard: it lets the account restart any running unit, such as `sshd` or networking, and so interrupt the host.
+
+### needrestart
+
+On hosts with [needrestart](https://github.com/liske/needrestart) installed, turn on **Also ask needrestart** under **Detect services that need a restart** in the system's settings. Each refresh then also runs `/usr/sbin/needrestart -b -m a` as root. Batch mode (`-b`) only reports and never restarts anything, whatever `needrestart.conf` says. Advanced mode (`-m a`) is set because in easy mode (`$nrconf{ui_mode} = 'e'`) even batch mode lists no services. needrestart also checks interpreted daemons: it flags a Python, Perl, or Ruby service when its scripts or modules are newer than the process, which `/proc/<pid>/maps` cannot show. Its check goes by file times, so it can flag services that do not need a restart.
+
+The services it reports join the list, the skip list applies to them, and they restart the same way. Services only needrestart reports show "Reported by needrestart" instead of processes and files. needrestart also names PID 1 (`systemd-manager`, or `sysv-init`) and `systemd --user` managers (`systemd-user`) as if they were services; they are not added to the list. PID 1 gets the same note as when the dashboard's own scan finds it, and user managers are left to the users who own them, like other processes in user sessions. If needrestart is missing, does not start, or exits with an error, the list notes it, drops whatever needrestart reported in that run, and keeps the dashboard's own scan. When it runs through sudo and prints nothing, the dashboard cannot tell a sudo refusal from a failed start, so the note names both; run `sudo /usr/sbin/needrestart -b -m a` on the host to see which. Turning the option off removes the services only needrestart reported, and they can no longer be restarted from the dashboard.
+
+The option is per host: changing a system's host, port, user, ProxyJump, or trusted host key turns it off, and so does such a change on any jump host it connects through. Duplicates start with it off, so it runs only where someone checked that the package is patched. needrestart can also report SysV init scripts. On hosts with neither systemd nor OpenRC they are listed but cannot be restarted with the built-in restart script, or with a copy whose commands are unchanged; assign a restart script with commands for that init system to restart them from the dashboard.
+
+> [!WARNING]
+> needrestart has had several flaws that let a local user gain root while it runs, including CVE-2022-30688, CVE-2024-48990, CVE-2024-48991, CVE-2024-48992, and CVE-2024-11003, fixed upstream in 3.6 and 3.8, and later issues such as Ubuntu's [USN-9151-1](https://osv.dev/vulnerability/USN-9151-1) for 3.11-based packages. No version number is safe on its own: distributions backport fixes without changing it. Turn the option on only where needrestart has all current security updates from your distribution, keep it updated, and check your vendor's advisories. The option is off by default for this reason, and because it adds one more sudo command to every refresh.
+
+When the SSH user is not root, add this rule; **Sudoers setup** includes it as an active rule while the option is on:
+
+```sudoers
+updater ALL=(root) NOPASSWD: /usr/sbin/needrestart -b -m a
+```
 
 ## Repository Sources
 

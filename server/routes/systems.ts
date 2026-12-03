@@ -157,6 +157,12 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
   ) {
     return "serviceRestartEnabled must be a boolean";
   }
+  if (
+    body.serviceRestartNeedrestart !== undefined &&
+    typeof body.serviceRestartNeedrestart !== "boolean"
+  ) {
+    return "serviceRestartNeedrestart must be a boolean";
+  }
   if (body.readOnly !== undefined && typeof body.readOnly !== "boolean") {
     return "readOnly must be a boolean";
   }
@@ -408,6 +414,9 @@ function serializeSystem(s: Record<string, unknown>) {
         : [],
     scriptOverrides:
       typeof s.id === "number" ? scriptService.getSystemOverrides(s.id) : {},
+    // The built-in restart script supports only systemd and OpenRC.
+    serviceRestartCustomScript:
+      typeof s.id === "number" ? scriptService.hasCustomRestartScript(s.id) : false,
   };
 }
 
@@ -743,6 +752,7 @@ systems.get("/:id", (c) => {
       disabledPkgManagers: (system.disabledPkgManagers as string | null) ?? null,
       pkgManagerConfigs: (system.pkgManagerConfigs as string | null) ?? null,
       serviceRestartEnabled: (system.serviceRestartEnabled as number | null) ?? 0,
+      serviceRestartNeedrestart: (system.serviceRestartNeedrestart as number | null) ?? 0,
     }),
     updates,
     installedPackages,
@@ -765,6 +775,7 @@ systems.get("/:id/sudoers-preview", async (c) => {
     disabledPkgManagers: system.disabledPkgManagers ?? null,
     pkgManagerConfigs: system.pkgManagerConfigs ?? null,
     serviceRestartEnabled: system.serviceRestartEnabled,
+    serviceRestartNeedrestart: system.serviceRestartNeedrestart,
   });
   const preview = await resolveSudoersPreview(
     system.username,
@@ -1018,6 +1029,8 @@ systems.post("/", async (c) => {
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
     const serviceRestartEnabled =
       typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
+    const serviceRestartNeedrestart =
+      typeof body.serviceRestartNeedrestart === "boolean" ? body.serviceRestartNeedrestart : undefined;
     const readOnly = typeof body.readOnly === "boolean" ? body.readOnly : undefined;
 
     systemId = systemService.createSystem({
@@ -1037,6 +1050,7 @@ systems.post("/", async (c) => {
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      serviceRestartNeedrestart,
       readOnly,
       sourceSystemId,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
@@ -1220,6 +1234,8 @@ systems.put("/:id", async (c) => {
       typeof body.repositorySourceEditingEnabled === "boolean" ? body.repositorySourceEditingEnabled : undefined;
     const serviceRestartEnabled =
       typeof body.serviceRestartEnabled === "boolean" ? body.serviceRestartEnabled : undefined;
+    const serviceRestartNeedrestart =
+      typeof body.serviceRestartNeedrestart === "boolean" ? body.serviceRestartNeedrestart : undefined;
     const readOnly = typeof body.readOnly === "boolean" ? body.readOnly : undefined;
 
     systemService.updateSystem(id, {
@@ -1239,6 +1255,7 @@ systems.put("/:id", async (c) => {
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
+      serviceRestartNeedrestart,
       readOnly,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });

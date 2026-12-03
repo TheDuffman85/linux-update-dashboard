@@ -3770,6 +3770,7 @@ export default function SystemDetail() {
             repositorySourceEditingEnabled: system.repositorySourceEditingEnabled === 1,
             readOnly: system.readOnly === 1,
             serviceRestartEnabled: system.serviceRestartEnabled === 1,
+            serviceRestartNeedrestart: system.serviceRestartNeedrestart === 1,
             hostKeyStatus: system.hostKeyStatus,
             scriptOverrides: system.scriptOverrides,
           }}

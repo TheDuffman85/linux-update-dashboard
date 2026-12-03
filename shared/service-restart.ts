@@ -34,6 +34,31 @@ export interface ServiceRestartService {
   processes: ServiceRestartProcess[];
   /** A sample of the replaced files the service still maps. */
   files: string[];
+  /**
+   * Reported only by needrestart, which also checks interpreted code such as
+   * Python scripts; the dashboard's own scan found no replaced files for it.
+   */
+  needrestartOnly?: boolean;
+}
+
+export type NeedrestartStatus =
+  /** needrestart ran with root rights. */
+  | "ok"
+  /** No root or sudo: needrestart saw only the SSH user's own processes. */
+  | "partial"
+  /**
+   * Run through sudo, needrestart printed nothing: sudo refused it, usually for
+   * a missing sudoers rule, or it failed while starting. Both can exit 1.
+   */
+  | "not_started"
+  /** /usr/sbin/needrestart is not installed. */
+  | "missing"
+  /** needrestart exited with an error or printed no batch output. */
+  | "failed";
+
+/** needrestart results that leave its part of the check incomplete. */
+export function isNeedrestartProblem(value: unknown): value is Exclude<NeedrestartStatus, "ok"> {
+  return value === "partial" || value === "not_started" || value === "missing" || value === "failed";
 }
 
 export interface ServiceRestartInfo {
@@ -46,6 +71,8 @@ export interface ServiceRestartInfo {
   sessionProcessCount: number;
   /** Processes outside a service, such as VMs or manually started daemons. */
   otherProcesses: ServiceRestartProcess[];
+  /** Set when the system also asks needrestart; absent otherwise. */
+  needrestart?: NeedrestartStatus;
   /**
    * Set once services were restarted from this scan. Restarted services are
    * removed, but the rest is unconfirmed until the next scan replaces it.

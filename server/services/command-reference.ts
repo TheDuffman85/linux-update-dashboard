@@ -16,7 +16,7 @@ import {
 import * as systemService from "./system-service";
 import { listSudoEnvKeepEntries, type SudoEnvKeepEntry } from "./package-manager-secret-service";
 import { DEB_GET_SHOW_COMMAND } from "../ssh/parsers/deb-get";
-import { SERVICE_RESTART_SCAN_SCRIPT } from "../ssh/system-info";
+import { NEEDRESTART_SCAN_SCRIPT, SERVICE_RESTART_SCAN_SCRIPT } from "../ssh/system-info";
 
 export type PotentialCommandCategory =
   | "detection"
@@ -74,6 +74,8 @@ interface CommandReferenceSystem {
   pkgManagerConfigs?: string | null;
   /** 1 when the system scans for services that need a restart. */
   serviceRestartEnabled?: number | null;
+  /** 1 when the scan also asks needrestart. */
+  serviceRestartNeedrestart?: number | null;
 }
 
 const SINGLE_PACKAGE_PLACEHOLDER = "codex-package-placeholder";
@@ -337,6 +339,16 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
       pkgManager: null,
       command: SERVICE_RESTART_SCAN_SCRIPT,
     });
+    if (system.serviceRestartNeedrestart === 1) {
+      exact.push({
+        id: "service-restart-needrestart",
+        category: "system_info",
+        label: "Ask needrestart which services need a restart",
+        purpose: "Runs needrestart in batch mode, which only reports, and advanced mode, which lists services even where easy mode is configured; it also checks interpreted daemons such as Python",
+        pkgManager: null,
+        command: NEEDRESTART_SCAN_SCRIPT,
+      });
+    }
   }
 
   const systemInfoSteps = systemId > 0

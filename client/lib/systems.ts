@@ -90,6 +90,10 @@ export interface System {
   serviceRestartSkipPatterns: string[] | null;
   /** 1 when each refresh scans for services that need a restart. */
   serviceRestartEnabled: number;
+  /** 1 when the scan also asks needrestart, if installed. */
+  serviceRestartNeedrestart: number;
+  /** True when the system restarts services with a custom script instead of the built-in one. */
+  serviceRestartCustomScript?: boolean;
   /** 1 when the notice that offers the scan was dismissed for this system. */
   serviceRestartBannerDismissed: number;
   /** The scan problem whose warning was dismissed; null when none was. */
@@ -534,6 +538,7 @@ export function useCreateSystem() {
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
       serviceRestartEnabled?: boolean;
+      serviceRestartNeedrestart?: boolean;
       readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
       sourceSystemId?: number;
@@ -567,6 +572,7 @@ export function useUpdateSystem() {
       hidden?: boolean;
       repositorySourceEditingEnabled?: boolean;
       serviceRestartEnabled?: boolean;
+      serviceRestartNeedrestart?: boolean;
       readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
     }) => apiFetch(`/systems/${id}`, { method: "PUT", body: JSON.stringify(data) }),

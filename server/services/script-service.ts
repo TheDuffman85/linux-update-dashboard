@@ -2593,6 +2593,23 @@ export function resolveCustomActionSteps(script: ScriptDefinition): RuntimeScrip
   }));
 }
 
+/**
+ * True when the system restarts services with commands of its own. The
+ * built-in script supports only systemd and OpenRC; other commands may support
+ * more. A copy of the built-in script whose commands are unchanged (relabeled
+ * or pasted by hand included) fails the same way, so it does not count.
+ */
+export function hasCustomRestartScript(systemId: number): boolean {
+  const script = resolveScript(systemId, "restart_services", null);
+  if (!script || script.readonly) return false;
+  const builtin = getBuiltinScripts().find((candidate) =>
+    candidate.operation === "restart_services" && candidate.pkgManager === null
+  );
+  if (!builtin) return true;
+  return script.steps.length !== builtin.steps.length ||
+    script.steps.some((step, index) => step.command.trim() !== builtin.steps[index].command.trim());
+}
+
 export function resolveScript(
   systemId: number,
   operation: ScriptOperation,

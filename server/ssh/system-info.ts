@@ -1,4 +1,5 @@
 import type {
+  NeedrestartStatus,
   ServiceRestartInfo,
   ServiceRestartProcess,
   ServiceRestartService,
@@ -33,6 +34,10 @@ export const SERVICE_RESTART_CLASSIFIER_AWK = `
   / \\(deleted\\)$/ && index($0, "/proc/") == 1 {
     split($1, head, "/"); pid = head[3]
     if (pid == self) next
+    # Like needrestart, only executable mappings count. Replaced binaries and
+    # libraries always map code (r-xp); data files and IL-only .NET assemblies,
+    # which some apps compile to disk, load, and delete, are mapped without x.
+    if ($2 !~ /x/) next
     path = $6; for (i = 7; i < NF; i++) path = path " " $i
     if (path !~ /^\\/(usr|lib|lib32|lib64|libx32|bin|sbin|opt)\\//) next
     if (path ~ /locale-archive$|\\.cache$|^\\/usr\\/share\\//) next
@@ -108,6 +113,56 @@ fi
 case $ludash_restart_status in denied|unsupported) ludash_restart_scan= ;; esac
 echo "STATUS=$ludash_restart_status"
 printf '%s\\n' "$ludash_restart_scan" | awk -v self="$$" -v proc=/proc '${SERVICE_RESTART_CLASSIFIER_AWK}' | head -n 1000`;
+
+/**
+ * Exact command run with root rights to ask needrestart which services need a
+ * restart. Batch mode (-b) only reports: it never restarts anything, whatever
+ * needrestart.conf says. Advanced mode (-m a) overrides a configured easy mode
+ * (ui_mode 'e'), in which even batch mode lists no services. The absolute path
+ * keeps it to one exact sudoers rule.
+ */
+export const NEEDRESTART_COMMAND = "/usr/sbin/needrestart -b -m a";
+
+/**
+ * Runs needrestart, when installed, on systems that opted in. It checks what
+ * the /proc scan cannot see, such as Python or Perl daemons whose scripts
+ * changed. It runs as its own command because the sudo password is sent once
+ * per command. Only the service names leave the host.
+ */
+export const NEEDRESTART_SCAN_SCRIPT = `# Ask needrestart which services need a restart, including interpreted daemons.
+echo "===NEEDRESTART==="
+ludash_nr_status=ok
+ludash_nr_rc=0
+ludash_nr=
+if [ ! -x /usr/sbin/needrestart ]; then
+  ludash_nr_status=missing
+elif [ "$(id -u)" = "0" ]; then
+  ludash_nr=$(${NEEDRESTART_COMMAND} 2>/dev/null) || ludash_nr_rc=$?
+elif command -v sudo >/dev/null 2>&1; then
+  ludash_nr=$(
+    # Sudoers-relevant command: ${NEEDRESTART_COMMAND}
+    sudo -S -p '' ${NEEDRESTART_COMMAND} 2>/dev/null
+  ) || ludash_nr_rc=$?
+  # Batch output starts with its version. Without it, either sudo refused the
+  # command or needrestart failed while starting; both can exit 1, and sudo's
+  # messages are localized, so the status names both causes instead of guessing.
+  if ! printf '%s\\n' "$ludash_nr" | grep -q '^NEEDRESTART-VER:'; then
+    ludash_nr_status=not_started
+  fi
+else
+  ludash_nr_status=partial
+  ludash_nr=$(${NEEDRESTART_COMMAND} 2>/dev/null) || ludash_nr_rc=$?
+fi
+# needrestart prints its version before it scans, so only exit status 0 means
+# the scan finished; a failed scan's partial list is discarded.
+if [ "$ludash_nr_status" = ok ] || [ "$ludash_nr_status" = partial ]; then
+  if [ "$ludash_nr_rc" -ne 0 ] || ! printf '%s\\n' "$ludash_nr" | grep -q '^NEEDRESTART-VER:'; then
+    ludash_nr_status=failed
+    ludash_nr=
+  fi
+fi
+echo "STATUS=$ludash_nr_status"
+printf '%s\\n' "$ludash_nr" | sed -n 's/^NEEDRESTART-SVC: *//p' | head -n 200`;
 
 // Each section is intentionally independent so a missing tool (e.g. hostname
 // on minimal containers) does not break the rest of the collection script.
@@ -588,6 +643,83 @@ export function parseServiceRestartScan(stdout: string): ServiceRestartInfo | nu
   // The scan prints one section; anything after another marker is not part of it.
   const end = rest.search(/^===[A-Z_]+===$/m);
   return parseServiceRestartSection(end < 0 ? rest : rest.slice(0, end));
+}
+
+export interface NeedrestartScan {
+  status: NeedrestartStatus;
+  services: string[];
+  /** needrestart reported PID 1 (`systemd-manager`, or `sysv-init` without systemd). */
+  managerNeedsReexec: boolean;
+  /** needrestart reported at least one `systemd --user` manager (`systemd-user`). */
+  userManagers: boolean;
+}
+
+/**
+ * Names needrestart lists among services that are not services: PID 1 and the
+ * `systemd --user` managers. Neither can be restarted as a unit; `systemctl
+ * try-restart systemd-manager` would not touch PID 1.
+ */
+const NEEDRESTART_MANAGER_NAMES = new Set(["systemd-manager", "sysv-init"]);
+const NEEDRESTART_USER_MANAGER_NAME = "systemd-user";
+
+/** Parses the output of NEEDRESTART_SCAN_SCRIPT; null when it printed no section. */
+export function parseNeedrestartScan(stdout: string): NeedrestartScan | null {
+  const marker = stdout.indexOf("===NEEDRESTART===");
+  if (marker < 0) return null;
+  const result: NeedrestartScan = { status: "failed", services: [], managerNeedsReexec: false, userManagers: false };
+  for (const rawLine of stdout.slice(marker + "===NEEDRESTART===".length).split("\n")) {
+    const line = rawLine.replace(/\r$/, "").trim();
+    if (/^===[A-Z_]+===$/.test(line)) break;
+    if (line.startsWith("STATUS=")) {
+      const status = line.slice("STATUS=".length);
+      if (status === "ok" || status === "partial" || status === "not_started" || status === "missing") {
+        result.status = status;
+      }
+      continue;
+    }
+    if (NEEDRESTART_MANAGER_NAMES.has(line)) {
+      result.managerNeedsReexec = true;
+    } else if (line === NEEDRESTART_USER_MANAGER_NAME) {
+      result.userManagers = true;
+    } else if (isValidServiceName(line) && !result.services.includes(line) && result.services.length < MAX_RESTART_SERVICES) {
+      result.services.push(line);
+    }
+  }
+  // A refused or missing needrestart reports nothing, whatever it printed.
+  if (result.status !== "ok" && result.status !== "partial") {
+    result.services = [];
+    result.managerNeedsReexec = false;
+    result.userManagers = false;
+  }
+  return result;
+}
+
+/**
+ * Adds the services needrestart reported to a scan. Services the scan already
+ * found keep their processes and files; the rest are marked as reported only
+ * by needrestart. `needrestart` null means it could not be run at all.
+ */
+export function mergeNeedrestartScan(
+  info: ServiceRestartInfo,
+  needrestart: NeedrestartScan | null,
+): ServiceRestartInfo {
+  const merged: ServiceRestartInfo = { ...info, needrestart: needrestart?.status ?? "failed" };
+  if (!needrestart) return merged;
+  if (needrestart.managerNeedsReexec) merged.managerNeedsReexec = true;
+  // User managers run in user sessions, which are left to the users that own
+  // them, as the /proc scan does with every process under user.slice.
+  // needrestart does not count them, so at least one is known.
+  if (needrestart.userManagers) merged.sessionProcessCount = Math.max(info.sessionProcessCount, 1);
+  if (needrestart.services.length === 0) return merged;
+  const known = new Set(info.services.map((service) => service.unit));
+  const added: ServiceRestartService[] = [];
+  for (const unit of needrestart.services) {
+    if (known.has(unit) || info.services.length + added.length >= MAX_RESTART_SERVICES) continue;
+    known.add(unit);
+    added.push({ unit, processes: [], files: [], needrestartOnly: true });
+  }
+  merged.services = [...info.services, ...added].sort((a, b) => a.unit.localeCompare(b.unit));
+  return merged;
 }
 
 /** Parses the `===RESTART_SERVICES===` section into bounded, validated data. */

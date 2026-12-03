@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_SERVICE_RESTART_SKIP_PATTERNS,
   MAX_SERVICES_PER_RESTART,
+  isNeedrestartProblem,
   isServiceSkipped,
   normalizeServiceSkipPatterns,
   resolveServiceSkipPatterns,
@@ -51,7 +52,10 @@ export function ServiceRestartPanel({
 }) {
   const { t } = useI18n();
   const { addToast } = useToast();
-  const canRestart = !readOnly && restartAllowed;
+  // The built-in restart script supports only systemd and OpenRC; needrestart
+  // can also report SysV services, which stay listed but are not selectable.
+  const initSupported = system.serviceRestartInfo?.init !== "other" || system.serviceRestartCustomScript === true;
+  const canRestart = !readOnly && restartAllowed && initSupported;
   const restartServices = useRestartServices();
   const updateSkipPatterns = useUpdateServiceRestartSkipPatterns();
   const info = system.serviceRestartInfo;
@@ -80,9 +84,24 @@ export function ServiceRestartPanel({
   // After a restart whose follow-up scan did not finish, the list needs a refresh first.
   const stale = info.stale === true;
   const hasFindings = services.length > 0 || info.managerNeedsReexec || info.otherProcesses.length > 0;
+  const needrestartProblem = isNeedrestartProblem(info.needrestart) ? info.needrestart : null;
+  // Not dismissable: turning needrestart off in the system settings ends the note.
+  const needrestartNote = needrestartProblem
+    ? t(`pages.systemDetail.serviceRestart.needrestart.${needrestartProblem}`)
+    : null;
 
   // An incomplete scan has its own dismissable warning on the system page.
   if (!hasFindings) {
+    if (!stale && needrestartNote) {
+      return (
+        <div className="flex items-start gap-3 px-4 py-3 mb-6 rounded-xl border border-border bg-slate-50 dark:bg-slate-800/40 text-slate-600 dark:text-slate-300 text-sm">
+          <svg className="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={WARNING_ICON_PATH} />
+          </svg>
+          <p className="min-w-0 flex-1">{needrestartNote}</p>
+        </div>
+      );
+    }
     // Every listed service restarted, but the check afterwards did not finish:
     // the host may still need restarts, so ask for a refresh instead of hiding.
     // Not dismissable: it explains why restarts are blocked until the refresh.
@@ -135,13 +154,19 @@ export function ServiceRestartPanel({
             </span>
           )}
         </div>
-        <div
-          className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 break-all"
-          title={service.files.join("\n")}
-        >
-          {describeProcesses(service)}
-          {service.files[0] ? ` · ${service.files[0]}${service.files.length > 1 ? " …" : ""}` : ""}
-        </div>
+        {service.needrestartOnly ? (
+          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            {t("pages.systemDetail.serviceRestart.needrestartOnly")}
+          </div>
+        ) : (
+          <div
+            className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 break-all"
+            title={service.files.join("\n")}
+          >
+            {describeProcesses(service)}
+            {service.files[0] ? ` · ${service.files[0]}${service.files.length > 1 ? " …" : ""}` : ""}
+          </div>
+        )}
       </div>
     </li>
   );
@@ -260,10 +285,13 @@ export function ServiceRestartPanel({
         </div>
       )}
 
-      {(info.managerNeedsReexec || info.otherProcesses.length > 0 || stale
+      {(info.managerNeedsReexec || info.otherProcesses.length > 0 || stale || needrestartNote
+        || (!initSupported && services.length > 0)
         || (canRestart && services.length > MAX_SERVICES_PER_RESTART)) && (
         <div className="border-t border-current/15 px-4 py-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
           {stale && <p className="font-medium">{t("pages.systemDetail.serviceRestart.staleList")}</p>}
+          {!initSupported && services.length > 0 && <p>{t("pages.systemDetail.serviceRestart.unsupportedInit")}</p>}
+          {needrestartNote && <p>{needrestartNote}</p>}
           {canRestart && services.length > MAX_SERVICES_PER_RESTART && (
             <p>{t("pages.systemDetail.serviceRestart.selectionLimit", { max: MAX_SERVICES_PER_RESTART })}</p>
           )}

@@ -204,6 +204,8 @@ export const systems = sqliteTable("systems", {
   serviceRestartSkipPatterns: text("service_restart_skip_patterns"),
   /** 1 when each refresh scans for services that need a restart; opt-in per system. */
   serviceRestartEnabled: integer("service_restart_enabled").notNull().default(0),
+  /** 1 when the scan also runs needrestart as root; opt-in per system. */
+  serviceRestartNeedrestart: integer("service_restart_needrestart").notNull().default(0),
   /** 1 when the notice that offers the scan was dismissed for this system. */
   serviceRestartBannerDismissed: integer("service_restart_banner_dismissed").notNull().default(0),
   /**
