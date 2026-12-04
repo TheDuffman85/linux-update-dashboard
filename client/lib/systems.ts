@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiFetch, pollJob } from "./client";
+import { ApiError, apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
 import type { HostKeyStatus } from "./host-key-status";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
@@ -453,11 +453,18 @@ function fetchSystemDetail(id: number) {
   return apiFetch<SystemDetailResponse>(`/systems/${id}`);
 }
 
+/** Whether a request failed because what it asked for does not exist (any more). */
+export function isNotFoundError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
 export function useSystem(id: number, options?: { enabled?: boolean }) {
   const query = useQuery({
     queryKey: ["system", id],
     enabled: options?.enabled ?? true,
     queryFn: () => fetchSystemDetail(id),
+    // A missing system stays missing: say so at once instead of retrying.
+    retry: (failureCount, error) => !isNotFoundError(error) && failureCount < 1,
     refetchInterval: (query) => {
       const op = query.state.data?.system?.activeOperation;
       return op ? 3000 : 30_000;
@@ -869,8 +876,11 @@ export function useDeleteSystem() {
   return useMutation({
     mutationFn: (id: number) =>
       apiFetch(`/systems/${id}`, { method: "DELETE" }),
-    onSuccess: async () => {
+    onSuccess: async (_data, id) => {
       qc.removeQueries({ queryKey: ["package-info"] });
+      // Back must not lead to the deleted system's cached page.
+      qc.removeQueries({ queryKey: ["system", id] });
+      qc.removeQueries({ queryKey: ["repository-sources", id] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },

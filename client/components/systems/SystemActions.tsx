@@ -77,7 +77,7 @@ export function SystemActionModals({
 }: {
   action: SystemAction | null;
   onActionChange: (action: SystemAction | null) => void;
-  /** Runs after a system was added or duplicated. */
+  /** Runs after a system was added or duplicated, unless its dialog was left meanwhile. */
   onCreated?: (id: number) => void;
   /** Runs after `system` was deleted. */
   onDeleted?: (system: System) => void;
@@ -106,12 +106,24 @@ export function SystemActionModals({
     onActionChange(null);
   };
 
+  // A request can finish after its dialog was dismissed and another one opened:
+  // it may only close the dialog it was sent from, or act on what the user moved on from.
+  const actionRef = useRef(action);
+  actionRef.current = action;
+  const isStillShowing = (sentFrom: SystemAction | null) => actionRef.current === sentFrom;
+  const closeIfStillShowing = (sentFrom: SystemAction | null) => {
+    if (isStillShowing(sentFrom)) close();
+  };
+
   const handleCreate = (data: SystemFormSubmitData) => {
+    const sentFrom = action;
     createSystem.mutate(data, {
       onSuccess: (result) => {
-        close();
+        // Say, opening the new system's page would throw away a draft opened since.
+        const showing = isStillShowing(sentFrom);
+        if (showing) close();
         addToast(t("pages.systemsList.systemAddedSuccessfully"), "success");
-        onCreated?.(result.id);
+        if (showing) onCreated?.(result.id);
       },
       onError: (err) => addToast(err.message, "danger"),
     });
@@ -119,11 +131,12 @@ export function SystemActionModals({
 
   const handleUpdate = (data: SystemFormSubmitData) => {
     if (!system) return;
+    const sentFrom = action;
     updateSystem.mutate(
       { id: system.id, ...data },
       {
         onSuccess: () => {
-          close();
+          closeIfStillShowing(sentFrom);
           addToast(t("pages.systemsList.systemUpdatedSuccessfully"), "success");
         },
         onError: (err) => addToast(err.message, "danger"),
@@ -134,9 +147,10 @@ export function SystemActionModals({
   const handleDelete = () => {
     if (!system) return;
     const deleted = system;
+    const sentFrom = action;
     deleteSystem.mutate(deleted.id, {
       onSuccess: () => {
-        close();
+        closeIfStillShowing(sentFrom);
         addToast(t("pages.systemsList.systemDeleted"), "success");
         onDeleted?.(deleted);
       },
@@ -237,7 +251,10 @@ export function SystemActionModals({
         onClose={close}
         onConfirm={handleDelete}
         title={t("pages.systemsList.deleteSystem2")}
-        message={t("pages.systemsList.areYouSureYouWantToDeleteThis")}
+        // Name the target, so the dialog never leaves in doubt which system goes.
+        message={kind === "delete" && system
+          ? t("pages.systemsList.areYouSureYouWantToDeleteThis", { name: system.name })
+          : ""}
         confirmLabel={t("pages.systemsList.delete")}
         danger
         loading={deleteSystem.isPending}
@@ -329,7 +346,9 @@ export function SystemActionsMenu({
   };
 
   const select = (kind: SystemActionKind) => {
-    setOpen(false);
+    // The chosen item goes with the menu: hand the focus to the trigger first, so the
+    // dialog it opens returns it there when it closes.
+    closeAndFocusTrigger();
     onSelect({ kind, system });
   };
 

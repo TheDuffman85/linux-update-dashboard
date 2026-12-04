@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
@@ -530,17 +530,48 @@ export default function Dashboard() {
   const [confirmGroupPostTarget, setConfirmGroupPostTarget] = useState<DashboardGroup | null>(null);
   const [systemAction, setSystemAction] = useState<SystemAction | null>(null);
   const [loadingEditSystemId, setLoadingEditSystemId] = useState<number | null>(null);
+  const editRequestRef = useRef(0);
   const fetchSystem = useFetchSystem();
+
+  const cancelPendingEdit = () => {
+    editRequestRef.current += 1;
+    setLoadingEditSystemId(null);
+  };
+
+  // Any newer action (Add, another Edit, closing a dialog) supersedes a pending edit load.
+  const changeSystemAction = (action: SystemAction | null) => {
+    cancelPendingEdit();
+    setSystemAction(action);
+  };
+
+  // So does opening any other dashboard dialog: the edit form must not open on top of it.
+  const otherDialogOpen =
+    showUpgradeConfirm ||
+    renameDashboardGroup !== null ||
+    deleteDashboardGroupTarget !== null ||
+    groupScriptsTarget !== null ||
+    confirmGroupPostTarget !== null;
+  useEffect(() => {
+    if (otherDialogOpen) cancelPendingEdit();
+  }, [otherDialogOpen]);
 
   // Dashboard systems lack fields the system form needs, so load the full one first.
   const handleEditSystem = async (system: System) => {
+    const request = ++editRequestRef.current;
     setLoadingEditSystemId(system.id);
     try {
-      setSystemAction({ kind: "edit", system: await fetchSystem(system.id) });
+      const fullSystem = await fetchSystem(system.id);
+      if (request === editRequestRef.current) {
+        setSystemAction({ kind: "edit", system: fullSystem });
+      }
     } catch (err) {
-      addToast(err instanceof Error ? err.message : String(err), "danger");
+      if (request === editRequestRef.current) {
+        addToast(err instanceof Error ? err.message : String(err), "danger");
+      }
     } finally {
-      setLoadingEditSystemId(null);
+      if (request === editRequestRef.current) {
+        setLoadingEditSystemId(null);
+      }
     }
   };
 
@@ -932,7 +963,7 @@ export default function Dashboard() {
           canEdit={!isReadOnly}
           onToggleEditMode={() => setDashboardGroupEditMode((current) => !current)}
           onCreateGroup={handleCreateDashboardGroup}
-          onAddSystem={isReadOnly ? undefined : () => setSystemAction({ kind: "add" })}
+          onAddSystem={isReadOnly ? undefined : () => changeSystemAction({ kind: "add" })}
           onEditSystem={isReadOnly ? undefined : (system) => void handleEditSystem(system)}
           loadingSystemId={loadingEditSystemId}
           onRenameGroup={handleRenameDashboardGroup}
@@ -989,7 +1020,7 @@ export default function Dashboard() {
           {!isReadOnly && (
             <button
               type="button"
-              onClick={() => setSystemAction({ kind: "add" })}
+              onClick={() => changeSystemAction({ kind: "add" })}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors"
             >
               {t("pages.dashboard.addSystem")}
@@ -1251,7 +1282,7 @@ export default function Dashboard() {
         </div>
       </Modal>
 
-      <SystemActionModals action={systemAction} onActionChange={setSystemAction} />
+      <SystemActionModals action={systemAction} onActionChange={changeSystemAction} />
     </Layout>
   );
 }

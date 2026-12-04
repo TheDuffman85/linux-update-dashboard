@@ -147,7 +147,7 @@ describe("SystemActionModals", () => {
       <SystemActionModals action={{ kind: "delete", system }} onActionChange={vi.fn()} />,
     );
     expect(html).toContain("Delete System");
-    expect(html).toContain("Are you sure you want to delete this system?");
+    expect(html).toContain("Are you sure you want to delete the system &quot;Alpha&quot;?");
   });
 
   test("never opens a managing dialog for read-only users", () => {
