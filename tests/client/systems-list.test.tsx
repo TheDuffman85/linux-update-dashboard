@@ -67,7 +67,7 @@ import type { System } from "../../client/lib/systems";
 
 import { filterSystems, findSystemsByHost } from "../../client/lib/system-search";
 
-import SystemsList, { getEditSystemIdFromRouteState } from "../../client/pages/SystemsList";
+import SystemsList from "../../client/pages/SystemsList";
 
 describe("SystemsList", () => {
   beforeEach(() => {
@@ -368,11 +368,5 @@ describe("SystemsList", () => {
     expect(html).not.toContain("in LTS");
     expect(html).not.toContain("LTS until 2028-06-30");
     expect(html).not.toContain("support ended");
-  });
-
-  test("parses the system configuration route state", () => {
-    expect(getEditSystemIdFromRouteState({ editSystemId: 42 })).toBe(42);
-    expect(getEditSystemIdFromRouteState({ editSystemId: "42" })).toBeNull();
-    expect(getEditSystemIdFromRouteState(null)).toBeNull();
   });
 });

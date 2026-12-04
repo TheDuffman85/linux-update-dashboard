@@ -1,29 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 import Sortable from "sortablejs";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
 import { Badge } from "../components/Badge";
-import { Modal } from "../components/Modal";
-import { ConfirmDialog } from "../components/ConfirmDialog";
-import {
-  useSystems,
-  useSudoersPreview,
-  useCreateSystem,
-  useUpdateSystem,
-  useDeleteSystem,
-  useReorderSystems,
-} from "../lib/systems";
+import { useSystems, useReorderSystems } from "../lib/systems";
 import type { System } from "../lib/systems";
 import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
-import { SystemForm } from "../components/systems/SystemForm";
-import { SudoersSetupPanel } from "../components/systems/SudoersSetupPanel";
-import { RepositorySourcesPanel } from "../components/systems/RepositorySourcesPanel";
+import { SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { getHostKeyStatusBadgeLabel } from "../lib/host-key-status";
 import { filterSystems, findSystemsByHost, getLifecycleBadge } from "../lib/system-search";
-import { useSettings } from "../lib/settings";
 import { useI18n } from "../lib/i18n";
 
 function moveSystem<T>(items: T[], fromIndex: number, toIndex: number): T[] {
@@ -35,22 +23,9 @@ function moveSystem<T>(items: T[], fromIndex: number, toIndex: number): T[] {
   return nextItems;
 }
 
-export function getEditSystemIdFromRouteState(state: unknown): number | null {
-  if (!state || typeof state !== "object") return null;
-  const editSystemId = (state as { editSystemId?: unknown }).editSystemId;
-  return typeof editSystemId === "number" && Number.isFinite(editSystemId) ? editSystemId : null;
-}
-
 export default function SystemsList() {
-  const { data: systems, isLoading, refetch } = useSystems();
-  const { data: settings } = useSettings();
+  const { data: systems, isLoading } = useSystems();
   const { isReadOnly } = useAuth();
-  const location = useLocation();
-  const navigate = useNavigate();
-  const routeEditSystemId = getEditSystemIdFromRouteState(location.state);
-  const createSystem = useCreateSystem();
-  const updateSystem = useUpdateSystem();
-  const deleteSystem = useDeleteSystem();
   const reorderSystems = useReorderSystems();
   const { addToast } = useToast();
   const { t } = useI18n();
@@ -67,26 +42,14 @@ export default function SystemsList() {
     ? redirectMatches[0]
     : null;
   const searchActive = search.trim().length > 0;
-  const [showForm, setShowForm] = useState(false);
-  const [duplicateSource, setDuplicateSource] = useState<System | null>(null);
-  const [editSystem, setEditSystem] = useState<System | null>(
-    () => systems?.find((system) => system.id === routeEditSystemId) ?? null,
-  );
-  const [sudoersSystem, setSudoersSystem] = useState<System | null>(null);
-  const [repositorySourcesSystem, setRepositorySourcesSystem] = useState<System | null>(null);
-  const [editingRepositorySource, setEditingRepositorySource] = useState(false);
-  const [deleteId, setDeleteId] = useState<number | null>(null);
+  const [systemAction, setSystemAction] = useState<SystemAction | null>(null);
   const [orderedSystems, setOrderedSystems] = useState<System[]>(() => systems ?? []);
   const systemsRef = useRef<System[]>([]);
   const orderedSystemsRef = useRef<System[]>([]);
   const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
   const sortableRef = useRef<Sortable | null>(null);
-  const sudoersPreview = useSudoersPreview(sudoersSystem?.id ?? 0, {
-    enabled: sudoersSystem !== null,
-  });
   const filteredSystems = matchSystems(orderedSystems);
   const reorderDisabled = searchActive || reorderSystems.isPending;
-  const rootUserCheckEnabled = settings?.enable_root_user_check !== "false";
 
   useEffect(() => {
     if (!redirectRequested || !systems || redirectTarget) return;
@@ -102,16 +65,6 @@ export default function SystemsList() {
     systemsRef.current = systems ?? [];
     setOrderedSystems(systems ?? []);
   }, [systems]);
-
-  useEffect(() => {
-    if (routeEditSystemId === null || !systems) return;
-
-    const targetSystem = systems.find((system) => system.id === routeEditSystemId) ?? null;
-    if (targetSystem && !isReadOnly) {
-      setEditSystem(targetSystem);
-    }
-    navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
-  }, [isReadOnly, location.pathname, location.search, navigate, routeEditSystemId, systems]);
 
   useEffect(() => {
     orderedSystemsRef.current = orderedSystems;
@@ -179,57 +132,13 @@ export default function SystemsList() {
     return <Navigate to={`/systems/${redirectTarget.id}`} replace />;
   }
 
-  const handleCreate = (data: Parameters<typeof createSystem.mutate>[0]) => {
-    createSystem.mutate(data, {
-      onSuccess: async () => {
-        await refetch();
-        setShowForm(false);
-        setDuplicateSource(null);
-        addToast(t("pages.systemsList.systemAddedSuccessfully"), "success");
-      },
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDuplicate = (s: System) => {
-    setDuplicateSource(s);
-    setShowForm(true);
-  };
-
-  const handleUpdate = (data: Parameters<typeof createSystem.mutate>[0]) => {
-    if (!editSystem) return;
-    updateSystem.mutate(
-      { id: editSystem.id, ...data },
-      {
-        onSuccess: async () => {
-          await refetch();
-          setEditSystem(null);
-          addToast(t("pages.systemsList.systemUpdatedSuccessfully"), "success");
-        },
-        onError: (err) => addToast(err.message, "danger"),
-      }
-    );
-  };
-
-  const handleDelete = () => {
-    if (deleteId === null) return;
-    deleteSystem.mutate(deleteId, {
-      onSuccess: async () => {
-        await refetch();
-        setDeleteId(null);
-        addToast(t("pages.systemsList.systemDeleted"), "success");
-      },
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
   return (
     <Layout
       title={t("pages.systemsList.systems")}
       actions={
         isReadOnly ? undefined : (
           <button
-            onClick={() => setShowForm(true)}
+            onClick={() => setSystemAction({ kind: "add" })}
             className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
           >
             {t("pages.systemsList.addSystem")}
@@ -359,7 +268,7 @@ export default function SystemsList() {
                   <td className="px-2 sm:px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-0.5 sm:gap-1">
                       <button
-                        onClick={() => setSudoersSystem(s)}
+                        onClick={() => setSystemAction({ kind: "sudoers", system: s })}
                         className="p-1 sm:p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                         title={t("pages.systemsList.sudoersSetup")}
                         aria-label={t("pages.systemsList.sudoersSetupForName", { name: s.name })}
@@ -369,7 +278,7 @@ export default function SystemsList() {
                         </svg>
                       </button>
                       <button
-                        onClick={() => setRepositorySourcesSystem(s)}
+                        onClick={() => setSystemAction({ kind: "repositorySources", system: s })}
                         className="p-1 sm:p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                         title={t("components.repositorySources.title")}
                         aria-label={t("components.repositorySources.titleForName", { name: s.name })}
@@ -381,7 +290,7 @@ export default function SystemsList() {
                       {!isReadOnly && (
                       <>
                       <button
-                        onClick={() => handleDuplicate(s)}
+                        onClick={() => setSystemAction({ kind: "duplicate", system: s })}
                         className="p-1 sm:p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                         title={t("pages.systemsList.duplicateSystem")}
                       >
@@ -390,7 +299,7 @@ export default function SystemsList() {
                         </svg>
                       </button>
                       <button
-                        onClick={() => setEditSystem(s)}
+                        onClick={() => setSystemAction({ kind: "edit", system: s })}
                         className="p-1 sm:p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                         title={t("pages.systemsList.editSystem")}
                       >
@@ -399,7 +308,7 @@ export default function SystemsList() {
                         </svg>
                       </button>
                       <button
-                        onClick={() => setDeleteId(s.id)}
+                        onClick={() => setSystemAction({ kind: "delete", system: s })}
                         className="p-1 sm:p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500 transition-colors"
                         title={t("pages.systemsList.deleteSystem")}
                       >
@@ -423,7 +332,7 @@ export default function SystemsList() {
           <p className="text-slate-500 dark:text-slate-400 mb-4">{t("pages.systemsList.noSystemsConfiguredYet")}</p>
           {!isReadOnly && (
             <button
-              onClick={() => setShowForm(true)}
+              onClick={() => setSystemAction({ kind: "add" })}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors"
             >
               {t("pages.systemsList.addYourFirstSystem")}
@@ -432,148 +341,7 @@ export default function SystemsList() {
         </div>
       )}
 
-      <Modal
-        open={showForm}
-        onClose={() => {
-          setShowForm(false);
-          setDuplicateSource(null);
-        }}
-        title={duplicateSource ? t("pages.systemsList.duplicateSystem2") : t("pages.systemsList.addSystem")}
-        dismissible={!createSystem.isPending}
-      >
-        <SystemForm
-          key={duplicateSource?.id ?? "new"}
-          initial={duplicateSource ? {
-            name: t("pages.systemsList.nameCopy", { name: duplicateSource.name }),
-            hostname: duplicateSource.hostname,
-            port: duplicateSource.port,
-            credentialId: duplicateSource.credentialId ?? undefined,
-            proxyJumpSystemId: duplicateSource.proxyJumpSystemId,
-            hostKeyVerificationEnabled:
-              duplicateSource.hostKeyVerificationEnabled !== 0,
-            approvedHostKey: duplicateSource.approvedHostKey,
-            trustedHostKeyFingerprintSha256:
-              duplicateSource.trustedHostKeyFingerprintSha256,
-            detectedPkgManagers: duplicateSource.detectedPkgManagers ?? undefined,
-            disabledPkgManagers: duplicateSource.disabledPkgManagers ?? undefined,
-            pkgManagerConfigs: duplicateSource.pkgManagerConfigs ?? undefined,
-            pkgManagerSecretRefs: duplicateSource.pkgManagerSecretRefs ?? null,
-            autoHideKeptBackUpdates: duplicateSource.autoHideKeptBackUpdates,
-            hidden: duplicateSource.hidden === 1,
-            repositorySourceEditingEnabled: duplicateSource.repositorySourceEditingEnabled === 1,
-            readOnly: duplicateSource.readOnly === 1,
-            serviceRestartEnabled: duplicateSource.serviceRestartEnabled === 1,
-            // A duplicate reaches another host, whose needrestart nobody has vetted yet.
-            serviceRestartNeedrestart: false,
-            hostKeyStatus: duplicateSource.hostKeyStatus,
-            scriptOverrides: duplicateSource.scriptOverrides,
-          } : undefined}
-          sourceSystemId={duplicateSource?.id}
-          onSubmit={handleCreate}
-          onCancel={() => { setShowForm(false); setDuplicateSource(null); }}
-          loading={createSystem.isPending}
-        />
-      </Modal>
-
-      <Modal
-        open={editSystem !== null}
-        onClose={() => setEditSystem(null)}
-        title={t("pages.systemsList.editSystem2")}
-        dismissible={!updateSystem.isPending}
-      >
-        {editSystem && (
-          <SystemForm
-            initial={{
-              name: editSystem.name,
-              hostname: editSystem.hostname,
-              port: editSystem.port,
-              credentialId: editSystem.credentialId ?? undefined,
-              proxyJumpSystemId: editSystem.proxyJumpSystemId,
-              hostKeyVerificationEnabled:
-                editSystem.hostKeyVerificationEnabled !== 0,
-              approvedHostKey: editSystem.approvedHostKey,
-              trustedHostKeyFingerprintSha256:
-                editSystem.trustedHostKeyFingerprintSha256,
-              detectedPkgManagers: editSystem.detectedPkgManagers ?? undefined,
-              disabledPkgManagers: editSystem.disabledPkgManagers ?? undefined,
-              pkgManagerConfigs: editSystem.pkgManagerConfigs ?? undefined,
-              pkgManagerSecretRefs: editSystem.pkgManagerSecretRefs ?? null,
-              autoHideKeptBackUpdates: editSystem.autoHideKeptBackUpdates,
-              hidden: editSystem.hidden === 1,
-              repositorySourceEditingEnabled: editSystem.repositorySourceEditingEnabled === 1,
-              readOnly: editSystem.readOnly === 1,
-              serviceRestartEnabled: editSystem.serviceRestartEnabled === 1,
-            serviceRestartNeedrestart: editSystem.serviceRestartNeedrestart === 1,
-              hostKeyStatus: editSystem.hostKeyStatus,
-              scriptOverrides: editSystem.scriptOverrides,
-            }}
-            systemId={editSystem.id}
-            onSubmit={handleUpdate}
-            onCancel={() => setEditSystem(null)}
-            loading={updateSystem.isPending}
-          />
-        )}
-      </Modal>
-
-      <Modal
-        open={sudoersSystem !== null}
-        onClose={() => setSudoersSystem(null)}
-        title={sudoersSystem ? t("pages.systemsList.sudoersSetupForName2", { name: sudoersSystem.name }) : t("pages.systemsList.sudoersSetup2")}
-      >
-        {sudoersSystem && sudoersPreview.isLoading ? (
-          <div className="flex justify-center py-10">
-            <span className="spinner !w-6 !h-6 text-blue-500" />
-          </div>
-        ) : sudoersSystem && sudoersPreview.data ? (
-          <SudoersSetupPanel
-            preview={sudoersPreview.data}
-            showRootUserGuidance={rootUserCheckEnabled}
-          />
-        ) : (
-          <div className="text-sm text-slate-500 dark:text-slate-400">
-            {t("pages.systemsList.unableToLoadSudoersSetupForThisSystem")}
-          </div>
-        )}
-      </Modal>
-
-      <Modal
-        open={repositorySourcesSystem !== null}
-        onClose={() => {
-          setRepositorySourcesSystem(null);
-          setEditingRepositorySource(false);
-        }}
-        title={repositorySourcesSystem
-          ? t("components.repositorySources.titleForName", { name: repositorySourcesSystem.name })
-          : t("components.repositorySources.title")}
-        // Keep an unsaved edit from being lost to Escape or a backdrop click.
-        dismissible={!editingRepositorySource}
-      >
-        {repositorySourcesSystem ? (
-          <RepositorySourcesPanel
-            key={repositorySourcesSystem.id}
-            systemId={repositorySourcesSystem.id}
-            // A read-only system's sources can be viewed, but never edited.
-            readOnly={isReadOnly || repositorySourcesSystem.readOnly === 1}
-            onEditingChange={setEditingRepositorySource}
-            onOpenSystemSettings={isReadOnly ? undefined : () => {
-              setEditSystem(repositorySourcesSystem);
-              setRepositorySourcesSystem(null);
-              setEditingRepositorySource(false);
-            }}
-          />
-        ) : null}
-      </Modal>
-
-      <ConfirmDialog
-        open={deleteId !== null}
-        onClose={() => setDeleteId(null)}
-        onConfirm={handleDelete}
-        title={t("pages.systemsList.deleteSystem2")}
-        message={t("pages.systemsList.areYouSureYouWantToDeleteThis")}
-        confirmLabel={t("pages.systemsList.delete")}
-        danger
-        loading={deleteSystem.isPending}
-      />
+      <SystemActionModals action={systemAction} onActionChange={setSystemAction} />
     </Layout>
   );
 }

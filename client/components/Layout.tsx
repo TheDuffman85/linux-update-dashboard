@@ -56,7 +56,8 @@ export function Layout({ children, title, actions, contentWidth = "full" }: {
                 <span className="sm:hidden">{t("components.layout.upgrading")}</span>
               </div>
             )}
-            {actions && <div className="flex items-center gap-2 flex-wrap ml-auto shrink-0">{actions}</div>}
+            {/* max-w-full lets actions wider than a phone screen wrap instead of overflowing. */}
+            {actions && <div className="flex items-center gap-2 flex-wrap ml-auto shrink-0 max-w-full">{actions}</div>}
           </div>
         </header>
         <div className={`w-full p-4 md:p-6 ${contentWidthClass[contentWidth]}`}>{children}</div>

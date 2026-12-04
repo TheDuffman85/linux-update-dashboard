@@ -1,0 +1,410 @@
+import { useEffect, useRef, useState, type ComponentProps, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Modal } from "../Modal";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { SystemForm } from "./SystemForm";
+import { SudoersSetupPanel } from "./SudoersSetupPanel";
+import { RepositorySourcesPanel } from "./RepositorySourcesPanel";
+import {
+  useCreateSystem,
+  useDeleteSystem,
+  useSudoersPreview,
+  useUpdateSystem,
+  type System,
+} from "../../lib/systems";
+import { useSettings } from "../../lib/settings";
+import { useToast } from "../../context/ToastContext";
+import { useAuth } from "../../context/AuthContext";
+import { useI18n } from "../../lib/i18n";
+
+type SystemFormInitial = NonNullable<ComponentProps<typeof SystemForm>["initial"]>;
+type SystemFormSubmitData = Parameters<ComponentProps<typeof SystemForm>["onSubmit"]>[0];
+
+/** The system form's starting values for editing an existing system. */
+export function getSystemFormInitial(system: System): SystemFormInitial {
+  return {
+    name: system.name,
+    hostname: system.hostname,
+    port: system.port,
+    credentialId: system.credentialId ?? undefined,
+    proxyJumpSystemId: system.proxyJumpSystemId,
+    hostKeyVerificationEnabled: system.hostKeyVerificationEnabled !== 0,
+    approvedHostKey: system.approvedHostKey,
+    trustedHostKeyFingerprintSha256: system.trustedHostKeyFingerprintSha256,
+    detectedPkgManagers: system.detectedPkgManagers ?? undefined,
+    disabledPkgManagers: system.disabledPkgManagers ?? undefined,
+    pkgManagerConfigs: system.pkgManagerConfigs ?? undefined,
+    pkgManagerSecretRefs: system.pkgManagerSecretRefs ?? null,
+    autoHideKeptBackUpdates: system.autoHideKeptBackUpdates,
+    hidden: system.hidden === 1,
+    repositorySourceEditingEnabled: system.repositorySourceEditingEnabled === 1,
+    readOnly: system.readOnly === 1,
+    serviceRestartEnabled: system.serviceRestartEnabled === 1,
+    serviceRestartNeedrestart: system.serviceRestartNeedrestart === 1,
+    hostKeyStatus: system.hostKeyStatus,
+    scriptOverrides: system.scriptOverrides,
+  };
+}
+
+/** The system form's starting values for a new system copied from `system`. */
+export function getDuplicateSystemFormInitial(system: System, name: string): SystemFormInitial {
+  return {
+    ...getSystemFormInitial(system),
+    name,
+    // A duplicate reaches another host, whose needrestart nobody has vetted yet.
+    serviceRestartNeedrestart: false,
+  };
+}
+
+export type SystemActionKind = "edit" | "duplicate" | "sudoers" | "repositorySources" | "delete";
+
+/** The system dialog to show: adding a system, or one action on an existing system. */
+export type SystemAction =
+  | { kind: "add" }
+  | { kind: SystemActionKind; system: System };
+
+/** Actions that change the system list, which read-only users cannot use. */
+const MANAGING_ACTIONS: ReadonlySet<SystemAction["kind"]> = new Set(["add", "edit", "duplicate", "delete"]);
+
+/**
+ * The dialogs for adding, editing, duplicating and deleting a system, and for its
+ * sudoers setup and repository sources. The caller holds which one is open.
+ */
+export function SystemActionModals({
+  action,
+  onActionChange,
+  onCreated,
+  onDeleted,
+}: {
+  action: SystemAction | null;
+  onActionChange: (action: SystemAction | null) => void;
+  /** Runs after a system was added or duplicated. */
+  onCreated?: (id: number) => void;
+  /** Runs after `system` was deleted. */
+  onDeleted?: (system: System) => void;
+}) {
+  const { t } = useI18n();
+  const { addToast } = useToast();
+  const { isReadOnly } = useAuth();
+  const { data: settings } = useSettings();
+  const createSystem = useCreateSystem();
+  const updateSystem = useUpdateSystem();
+  const deleteSystem = useDeleteSystem();
+  const [editingRepositorySource, setEditingRepositorySource] = useState(false);
+
+  // Never offer a read-only user a dialog they could not save.
+  const shown = action && !(isReadOnly && MANAGING_ACTIONS.has(action.kind)) ? action : null;
+  const kind = shown?.kind ?? null;
+  const system = shown && shown.kind !== "add" ? shown.system : null;
+  const duplicateSource = kind === "duplicate" ? system : null;
+  const sudoersPreview = useSudoersPreview(kind === "sudoers" && system ? system.id : 0, {
+    enabled: kind === "sudoers" && system !== null,
+  });
+  const rootUserCheckEnabled = settings?.enable_root_user_check !== "false";
+
+  const close = () => {
+    setEditingRepositorySource(false);
+    onActionChange(null);
+  };
+
+  const handleCreate = (data: SystemFormSubmitData) => {
+    createSystem.mutate(data, {
+      onSuccess: (result) => {
+        close();
+        addToast(t("pages.systemsList.systemAddedSuccessfully"), "success");
+        onCreated?.(result.id);
+      },
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  const handleUpdate = (data: SystemFormSubmitData) => {
+    if (!system) return;
+    updateSystem.mutate(
+      { id: system.id, ...data },
+      {
+        onSuccess: () => {
+          close();
+          addToast(t("pages.systemsList.systemUpdatedSuccessfully"), "success");
+        },
+        onError: (err) => addToast(err.message, "danger"),
+      },
+    );
+  };
+
+  const handleDelete = () => {
+    if (!system) return;
+    const deleted = system;
+    deleteSystem.mutate(deleted.id, {
+      onSuccess: () => {
+        close();
+        addToast(t("pages.systemsList.systemDeleted"), "success");
+        onDeleted?.(deleted);
+      },
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
+  return (
+    <>
+      <Modal
+        open={kind === "add" || kind === "duplicate"}
+        onClose={close}
+        title={duplicateSource ? t("pages.systemsList.duplicateSystem2") : t("pages.systemsList.addSystem")}
+        dismissible={!createSystem.isPending}
+      >
+        <SystemForm
+          key={duplicateSource?.id ?? "new"}
+          initial={duplicateSource
+            ? getDuplicateSystemFormInitial(
+              duplicateSource,
+              t("pages.systemsList.nameCopy", { name: duplicateSource.name }),
+            )
+            : undefined}
+          sourceSystemId={duplicateSource?.id}
+          onSubmit={handleCreate}
+          onCancel={close}
+          loading={createSystem.isPending}
+        />
+      </Modal>
+
+      <Modal
+        open={kind === "edit"}
+        onClose={close}
+        title={t("pages.systemsList.editSystem2")}
+        dismissible={!updateSystem.isPending}
+      >
+        {kind === "edit" && system && (
+          <SystemForm
+            key={system.id}
+            initial={getSystemFormInitial(system)}
+            systemId={system.id}
+            onSubmit={handleUpdate}
+            onCancel={close}
+            loading={updateSystem.isPending}
+          />
+        )}
+      </Modal>
+
+      <Modal
+        open={kind === "sudoers"}
+        onClose={close}
+        title={system
+          ? t("pages.systemsList.sudoersSetupForName2", { name: system.name })
+          : t("pages.systemsList.sudoersSetup2")}
+      >
+        {sudoersPreview.isLoading ? (
+          <div className="flex justify-center py-10">
+            <span className="spinner !w-6 !h-6 text-blue-500" />
+          </div>
+        ) : sudoersPreview.data ? (
+          <SudoersSetupPanel
+            preview={sudoersPreview.data}
+            showRootUserGuidance={rootUserCheckEnabled}
+          />
+        ) : (
+          <div className="text-sm text-slate-500 dark:text-slate-400">
+            {t("pages.systemsList.unableToLoadSudoersSetupForThisSystem")}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={kind === "repositorySources"}
+        onClose={close}
+        title={system
+          ? t("components.repositorySources.titleForName", { name: system.name })
+          : t("components.repositorySources.title")}
+        // Keep an unsaved edit from being lost to Escape or a backdrop click.
+        dismissible={!editingRepositorySource}
+      >
+        {kind === "repositorySources" && system ? (
+          <RepositorySourcesPanel
+            key={system.id}
+            systemId={system.id}
+            // A read-only system's sources can be viewed, but never edited.
+            readOnly={isReadOnly || system.readOnly === 1}
+            onEditingChange={setEditingRepositorySource}
+            onOpenSystemSettings={isReadOnly ? undefined : () => {
+              setEditingRepositorySource(false);
+              onActionChange({ kind: "edit", system });
+            }}
+          />
+        ) : null}
+      </Modal>
+
+      <ConfirmDialog
+        open={kind === "delete"}
+        onClose={close}
+        onConfirm={handleDelete}
+        title={t("pages.systemsList.deleteSystem2")}
+        message={t("pages.systemsList.areYouSureYouWantToDeleteThis")}
+        confirmLabel={t("pages.systemsList.delete")}
+        danger
+        loading={deleteSystem.isPending}
+      />
+    </>
+  );
+}
+
+const ICONS = {
+  edit: "M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z",
+  duplicate: "M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z",
+  sudoers: "M8 9l3 3-3 3m5 0h3M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z",
+  repositorySources: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z",
+  delete: "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16",
+} satisfies Record<SystemActionKind, string>;
+
+function ActionIcon({ kind }: { kind: SystemActionKind }) {
+  return (
+    <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={ICONS[kind]} />
+    </svg>
+  );
+}
+
+const headerIconButtonClass =
+  "p-2 rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors";
+
+/**
+ * An edit button and a menu with the other actions on one system, for a page header.
+ * Read-only users only get what reads from the system.
+ */
+export function SystemActionsMenu({
+  system,
+  onSelect,
+}: {
+  system: System;
+  onSelect: (action: SystemAction) => void;
+}) {
+  const { t } = useI18n();
+  const { isReadOnly } = useAuth();
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const menuItems = () =>
+    Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    // Like any menu button, opening the menu moves the focus to its first item.
+    menuItems()[0]?.focus();
+    const handlePointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeAndFocusTrigger();
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = menuItems();
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const target =
+      event.key === "ArrowDown" ? (current + 1) % items.length
+        : event.key === "ArrowUp" ? (current - 1 + items.length) % items.length
+          : event.key === "Home" ? 0
+            : event.key === "End" ? items.length - 1
+              : null;
+    if (target !== null) {
+      event.preventDefault();
+      items[target].focus();
+    } else if (event.key === "Tab") {
+      // Tab leaves the menu, as it does every menu.
+      setOpen(false);
+    }
+  };
+
+  const select = (kind: SystemActionKind) => {
+    setOpen(false);
+    onSelect({ kind, system });
+  };
+
+  const menuItem = (kind: SystemActionKind, label: ReactNode, danger = false) => (
+    <button
+      type="button"
+      role="menuitem"
+      tabIndex={-1}
+      onClick={() => select(kind)}
+      className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
+        danger
+          ? "text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+          : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+      }`}
+    >
+      <ActionIcon kind={kind} />
+      <span className="truncate">{label}</span>
+    </button>
+  );
+
+  return (
+    <>
+      {!isReadOnly && (
+        <button
+          type="button"
+          onClick={() => onSelect({ kind: "edit", system })}
+          className={headerIconButtonClass}
+          title={t("pages.systemsList.editSystem")}
+          aria-label={t("pages.systemsList.editSystem")}
+        >
+          <ActionIcon kind="edit" />
+        </button>
+      )}
+      <div className="relative" ref={menuRef}>
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          onKeyDown={(event) => {
+            if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+              event.preventDefault();
+              setOpen(true);
+            }
+          }}
+          className={headerIconButtonClass}
+          title={t("pages.systemDetail.moreSystemActions")}
+          aria-label={t("pages.systemDetail.moreSystemActions")}
+          aria-haspopup="menu"
+          aria-expanded={open}
+        >
+          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="5" r="1.75" />
+            <circle cx="12" cy="12" r="1.75" />
+            <circle cx="12" cy="19" r="1.75" />
+          </svg>
+        </button>
+        {open && (
+          <div
+            ref={listRef}
+            role="menu"
+            aria-label={t("pages.systemDetail.moreSystemActions")}
+            onKeyDown={handleMenuKeyDown}
+            className="absolute right-0 mt-1 w-56 bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10 overflow-hidden"
+          >
+            {!isReadOnly && menuItem("duplicate", t("pages.systemsList.duplicateSystem"))}
+            {menuItem("sudoers", t("pages.systemsList.sudoersSetup"))}
+            {menuItem("repositorySources", t("components.repositorySources.title"))}
+            {!isReadOnly && (
+              <div className="border-t border-border">
+                {menuItem("delete", t("pages.systemsList.deleteSystem"), true)}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

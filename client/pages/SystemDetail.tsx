@@ -6,10 +6,8 @@ import { AgoLabel } from "../components/AgoLabel";
 import { Badge } from "../components/Badge";
 import { CopyableCodeBlock } from "../components/CopyableCodeBlock";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { Modal } from "../components/Modal";
 import { TerminalText } from "../components/TerminalText";
-import { SystemForm } from "../components/systems/SystemForm";
-import { SudoersSetupPanel } from "../components/systems/SudoersSetupPanel";
+import { SystemActionModals, SystemActionsMenu, type SystemAction } from "../components/systems/SystemActions";
 import { ServiceRestartPanel } from "../components/systems/ServiceRestartPanel";
 import { PackageInfoModal } from "../components/systems/PackageInfoModal";
 import { isServiceRestartScanProblem, type ServiceRestartScanProblem } from "../../shared/service-restart";
@@ -17,8 +15,6 @@ import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTI
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useSystem,
-  useSudoersPreview,
-  useUpdateSystem,
   useRebootSystem,
   useDismissNeedsReboot,
   useDismissPostUpgradePending,
@@ -75,7 +71,6 @@ import { useI18n, type TranslationValues } from "../lib/i18n";
 import { isPinnedUpdate } from "../../shared/pinned-updates";
 
 const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
-type SystemFormSubmitData = Parameters<ComponentProps<typeof SystemForm>["onSubmit"]>[0];
 type Translate = (key: string, values?: TranslationValues) => string;
 
 function translateOrFallback(t: Translate | undefined, key: string, fallback: string, values?: TranslationValues): string {
@@ -2657,7 +2652,6 @@ export default function SystemDetail() {
   const dismissOsLifecycleWarning = useDismissOsLifecycleWarning();
   const solvePackageIssue = useSolvePackageIssue();
   const dismissPackageIssue = useDismissPackageIssue();
-  const updateSystem = useUpdateSystem();
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [showAutoremoveConfirm, setShowAutoremoveConfirm] = useState(false);
   const [showUpgradeSelectedConfirm, setShowUpgradeSelectedConfirm] = useState(false);
@@ -2666,8 +2660,7 @@ export default function SystemDetail() {
   const [pendingCustomAction, setPendingCustomAction] = useState<CustomActionSummary | null>(null);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showDismissNeedsRebootConfirm, setShowDismissNeedsRebootConfirm] = useState(false);
-  const [showConfigurationModal, setShowConfigurationModal] = useState(false);
-  const [showSudoersModal, setShowSudoersModal] = useState(false);
+  const [systemAction, setSystemAction] = useState<SystemAction | null>(null);
   const [pendingSolveIssue, setPendingSolveIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingDismissIssue, setPendingDismissIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingHideUpdate, setPendingHideUpdate] = useState<CachedUpdate | null>(null);
@@ -2682,7 +2675,6 @@ export default function SystemDetail() {
   const dropdownRef = useRef<HTMLDivElement>(null);
   const updatesSignatureRef = useRef<string | null>(null);
   const commandOutput = useCommandOutput(systemId);
-  const sudoersPreview = useSudoersPreview(systemId, { enabled: showSudoersModal });
   const qc = useQueryClient();
   const wasCommandActiveRef = useRef(false);
 
@@ -2859,19 +2851,6 @@ export default function SystemDetail() {
       system.osLifecycleStatus === "support_ended"
     ) &&
     !system.osLifecycleBannerDismissed;
-
-  const handleUpdateConfiguration = (formData: SystemFormSubmitData) => {
-    updateSystem.mutate(
-      { id: system.id, ...formData },
-      {
-        onSuccess: () => {
-          setShowConfigurationModal(false);
-          addToast(t("pages.systemDetail.systemUpdatedSuccessfully"), "success");
-        },
-        onError: (err) => addToast(err.message, "danger"),
-      },
-    );
-  };
 
   const handleCheck = () => {
     commandOutput.clear();
@@ -3202,6 +3181,7 @@ export default function SystemDetail() {
             </svg>
             {t("pages.systemDetail.back")}
           </button>
+          <SystemActionsMenu system={system} onSelect={setSystemAction} />
           {isReadOnly ? null : (checking || repairingPackageIssue) && activeOp ? (
             renderRunningCancelAction(
               repairingPackageIssue ? t("pages.systemDetail.repairing") : t("common.checking"),
@@ -3432,7 +3412,7 @@ export default function SystemDetail() {
         <RootUserInfoBanner
           systemName={system.name}
           busy={dismissingRootUserBanner}
-          onOpenSudoers={() => setShowSudoersModal(true)}
+          onOpenSudoers={() => setSystemAction({ kind: "sudoers", system })}
           onDismiss={handleDismissRootUserBanner}
         />
       )}
@@ -3440,7 +3420,7 @@ export default function SystemDetail() {
       {showHostKeyVerificationBanner && !isReadOnly && (
         <HostKeyVerificationBanner
           systemName={system.name}
-          onOpenConfiguration={() => setShowConfigurationModal(true)}
+          onOpenConfiguration={() => setSystemAction({ kind: "edit", system })}
         />
       )}
 
@@ -3475,7 +3455,7 @@ export default function SystemDetail() {
 
       <OperationNoticeBanner
         state={displayedOperationNoticeState}
-        onOpenSudoers={isReadOnly ? undefined : () => setShowSudoersModal(true)}
+        onOpenSudoers={isReadOnly ? undefined : () => setSystemAction({ kind: "sudoers", system })}
       />
 
       {/* Post-upgrade script that did not finish */}
@@ -3564,7 +3544,7 @@ export default function SystemDetail() {
           problem={serviceRestartWarning}
           systemName={system.name}
           busy={serviceRestartWarningBusy}
-          onOpenSudoers={() => setShowSudoersModal(true)}
+          onOpenSudoers={() => setSystemAction({ kind: "sudoers", system })}
           onDisable={handleDisableServiceRestart}
           onDismiss={() => handleDismissServiceRestartWarning(serviceRestartWarning)}
         />
@@ -3784,64 +3764,14 @@ export default function SystemDetail() {
         loading={hideUpdate.isPending}
       />
 
-      <Modal
-        open={showConfigurationModal}
-        onClose={() => setShowConfigurationModal(false)}
-        title={t("pages.systemDetail.editSystem")}
-        dismissible={!updateSystem.isPending}
-      >
-        <SystemForm
-          initial={{
-            name: system.name,
-            hostname: system.hostname,
-            port: system.port,
-            credentialId: system.credentialId ?? undefined,
-            proxyJumpSystemId: system.proxyJumpSystemId,
-            hostKeyVerificationEnabled:
-              system.hostKeyVerificationEnabled !== 0,
-            approvedHostKey: system.approvedHostKey,
-            trustedHostKeyFingerprintSha256:
-              system.trustedHostKeyFingerprintSha256,
-            detectedPkgManagers: system.detectedPkgManagers ?? undefined,
-            disabledPkgManagers: system.disabledPkgManagers ?? undefined,
-            pkgManagerConfigs: system.pkgManagerConfigs ?? undefined,
-            pkgManagerSecretRefs: system.pkgManagerSecretRefs ?? null,
-            autoHideKeptBackUpdates: system.autoHideKeptBackUpdates,
-            hidden: system.hidden === 1,
-            repositorySourceEditingEnabled: system.repositorySourceEditingEnabled === 1,
-            readOnly: system.readOnly === 1,
-            serviceRestartEnabled: system.serviceRestartEnabled === 1,
-            serviceRestartNeedrestart: system.serviceRestartNeedrestart === 1,
-            hostKeyStatus: system.hostKeyStatus,
-            scriptOverrides: system.scriptOverrides,
-          }}
-          systemId={system.id}
-          onSubmit={handleUpdateConfiguration}
-          onCancel={() => setShowConfigurationModal(false)}
-          loading={updateSystem.isPending}
-        />
-      </Modal>
-
-      <Modal
-        open={showSudoersModal}
-        onClose={() => setShowSudoersModal(false)}
-        title={t("pages.systemDetail.sudoersSetupForSystem", { systemName: system.name })}
-      >
-        {sudoersPreview.isLoading ? (
-          <div className="flex justify-center py-10">
-            <span className="spinner !w-6 !h-6 text-blue-500" />
-          </div>
-        ) : sudoersPreview.data ? (
-          <SudoersSetupPanel
-            preview={sudoersPreview.data}
-            showRootUserGuidance={rootUserCheckEnabled}
-          />
-        ) : (
-          <div className="text-sm text-slate-500 dark:text-slate-400">
-            {t("pages.systemDetail.unableToLoadSudoersSetup")}
-          </div>
-        )}
-      </Modal>
+      <SystemActionModals
+        action={systemAction}
+        onActionChange={setSystemAction}
+        // A duplicate opens on its own page, ready for its first check.
+        onCreated={(id) => navigate(`/systems/${id}`)}
+        // Back would return to the page of a system that no longer exists.
+        onDeleted={() => navigate("/dashboard", { replace: true })}
+      />
 
     </Layout>
   );
