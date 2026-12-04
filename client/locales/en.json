@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "No changes to save.",
   "components.repositorySources.noFiles": "No repository source files were found.",
   "components.repositorySources.noSupportedManagers": "None of the active package managers have known repository source files.",
-  "components.repositorySources.openSystemSettings": "Open system settings",
   "components.repositorySources.refresh": "Refresh",
   "components.repositorySources.refreshing": "Refreshing...",
   "components.repositorySources.reload": "Reload file",

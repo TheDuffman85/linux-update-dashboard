@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "सहेजने के लिए कोई बदलाव नहीं है।",
   "components.repositorySources.noFiles": "कोई रिपॉज़िटरी स्रोत फ़ाइल नहीं मिली।",
   "components.repositorySources.noSupportedManagers": "किसी भी सक्रिय पैकेज मैनेजर की ज्ञात रिपॉज़िटरी स्रोत फ़ाइलें नहीं हैं।",
-  "components.repositorySources.openSystemSettings": "सिस्टम सेटिंग्स खोलें",
   "components.repositorySources.refresh": "रीफ़्रेश करें",
   "components.repositorySources.refreshing": "रीफ़्रेश हो रहा है...",
   "components.repositorySources.reload": "फ़ाइल फिर से लोड करें",

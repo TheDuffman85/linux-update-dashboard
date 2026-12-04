@@ -238,10 +238,6 @@ export function SystemActionModals({
             // A read-only system's sources can be viewed, but never edited.
             readOnly={isReadOnly || system.readOnly === 1}
             onEditingChange={setEditingRepositorySource}
-            onOpenSystemSettings={isReadOnly ? undefined : () => {
-              setEditingRepositorySource(false);
-              onActionChange({ kind: "edit", system });
-            }}
           />
         ) : null}
       </Modal>
@@ -279,19 +275,23 @@ function ActionIcon({ kind }: { kind: SystemActionKind }) {
   );
 }
 
-const headerIconButtonClass =
-  "p-2 rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors";
+const headerButtonClass =
+  "py-2 border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors";
 
 /**
- * An edit button and a menu with the other actions on one system, for a page header.
- * Read-only users only get what reads from the system.
+ * A split button for a page header, like Upgrade All's: edit on the left, a menu with the
+ * other actions on one system on the right. Read-only users only get the menu, with what
+ * reads from the system.
  */
 export function SystemActionsMenu({
   system,
   onSelect,
+  align = "right",
 }: {
   system: System;
   onSelect: (action: SystemAction) => void;
+  /** The side of the button the menu lines up with; left opens it toward the page. */
+  align?: "left" | "right";
 }) {
   const { t } = useI18n();
   const { isReadOnly } = useAuth();
@@ -370,19 +370,19 @@ export function SystemActionsMenu({
   );
 
   return (
-    <>
-      {!isReadOnly && (
-        <button
-          type="button"
-          onClick={() => onSelect({ kind: "edit", system })}
-          className={headerIconButtonClass}
-          title={t("pages.systemsList.editSystem")}
-          aria-label={t("pages.systemsList.editSystem")}
-        >
-          <ActionIcon kind="edit" />
-        </button>
-      )}
-      <div className="relative" ref={menuRef}>
+    <div className="relative" ref={menuRef}>
+      <div className="flex">
+        {!isReadOnly && (
+          <button
+            type="button"
+            onClick={() => onSelect({ kind: "edit", system })}
+            className={`${headerButtonClass} px-2 rounded-l-lg`}
+            title={t("pages.systemsList.editSystem")}
+            aria-label={t("pages.systemsList.editSystem")}
+          >
+            <ActionIcon kind="edit" />
+          </button>
+        )}
         <button
           ref={triggerRef}
           type="button"
@@ -393,37 +393,43 @@ export function SystemActionsMenu({
               setOpen(true);
             }
           }}
-          className={headerIconButtonClass}
+          className={`${headerButtonClass} ${isReadOnly ? "px-2 rounded-lg" : "px-1.5 rounded-r-lg border-l-0"}`}
           title={t("pages.systemDetail.moreSystemActions")}
           aria-label={t("pages.systemDetail.moreSystemActions")}
           aria-haspopup="menu"
           aria-expanded={open}
         >
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="5" r="1.75" />
-            <circle cx="12" cy="12" r="1.75" />
-            <circle cx="12" cy="19" r="1.75" />
-          </svg>
+          {isReadOnly ? (
+            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="5" r="1.75" />
+              <circle cx="12" cy="12" r="1.75" />
+              <circle cx="12" cy="19" r="1.75" />
+            </svg>
+          ) : (
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+          )}
         </button>
-        {open && (
-          <div
-            ref={listRef}
-            role="menu"
-            aria-label={t("pages.systemDetail.moreSystemActions")}
-            onKeyDown={handleMenuKeyDown}
-            className="absolute right-0 mt-1 w-56 bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10 overflow-hidden"
-          >
-            {!isReadOnly && menuItem("duplicate", t("pages.systemsList.duplicateSystem"))}
-            {menuItem("sudoers", t("pages.systemsList.sudoersSetup"))}
-            {menuItem("repositorySources", t("components.repositorySources.title"))}
-            {!isReadOnly && (
-              <div className="border-t border-border">
-                {menuItem("delete", t("pages.systemsList.deleteSystem"), true)}
-              </div>
-            )}
-          </div>
-        )}
       </div>
-    </>
+      {open && (
+        <div
+          ref={listRef}
+          role="menu"
+          aria-label={t("pages.systemDetail.moreSystemActions")}
+          onKeyDown={handleMenuKeyDown}
+          className={`absolute ${align === "left" ? "left-0" : "right-0"} mt-1 w-56 bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10 overflow-hidden`}
+        >
+          {!isReadOnly && menuItem("duplicate", t("pages.systemsList.duplicateSystem"))}
+          {menuItem("sudoers", t("pages.systemsList.sudoersSetup"))}
+          {menuItem("repositorySources", t("components.repositorySources.title"))}
+          {!isReadOnly && (
+            <div className="border-t border-border">
+              {menuItem("delete", t("pages.systemsList.deleteSystem"), true)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

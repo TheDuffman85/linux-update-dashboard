@@ -3193,6 +3193,7 @@ function SystemDetailPage() {
           <span className="truncate">{system.name}</span>
         </span>
       }
+      titleActions={<SystemActionsMenu system={system} onSelect={setSystemAction} align="left" />}
       actions={
         <div className="flex items-center gap-2 flex-wrap justify-end">
           <button
@@ -3204,7 +3205,6 @@ function SystemDetailPage() {
             </svg>
             {t("pages.systemDetail.back")}
           </button>
-          <SystemActionsMenu system={system} onSelect={setSystemAction} />
           {isReadOnly ? null : (checking || repairingPackageIssue) && activeOp ? (
             renderRunningCancelAction(
               repairingPackageIssue ? t("pages.systemDetail.repairing") : t("common.checking"),

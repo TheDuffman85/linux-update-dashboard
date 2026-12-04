@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "Keine Änderungen zum Speichern.",
   "components.repositorySources.noFiles": "Es wurden keine Paketquellen-Dateien gefunden.",
   "components.repositorySources.noSupportedManagers": "Für keinen der aktiven Paketmanager sind Paketquellen-Dateien bekannt.",
-  "components.repositorySources.openSystemSettings": "Systemeinstellungen öffnen",
   "components.repositorySources.refresh": "Aktualisieren",
   "components.repositorySources.refreshing": "Wird aktualisiert...",
   "components.repositorySources.reload": "Datei neu laden",

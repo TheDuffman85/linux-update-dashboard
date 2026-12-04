@@ -157,16 +157,15 @@ describe("repository sources panel", () => {
     expect(html).toContain("Contains masked credentials; edit it on the host so they are not lost.");
   });
 
-  test("points to the system settings when editing is off", () => {
+  test("explains how to turn editing on when it is off", () => {
     mockSources([sourceFile({ editable: false, editBlockedReason: "disabled" })], false);
 
-    const html = renderToStaticMarkup(<RepositorySourcesPanel systemId={7} onOpenSystemSettings={() => {}} />);
+    const html = renderToStaticMarkup(<RepositorySourcesPanel systemId={7} />);
 
     expect(html).toContain("Turn on “Allow repository source editing” in the system settings");
-    expect(html).toContain(">Open system settings</button>");
+    expect(html).not.toContain("Open system settings");
     expect(html).not.toContain('type="checkbox"');
     expect(html).not.toContain(">Edit</button>");
-    expect(renderToStaticMarkup(<RepositorySourcesPanel systemId={7} />)).not.toContain("Open system settings");
     expect(renderToStaticMarkup(<RepositorySourcesPanel systemId={7} readOnly />))
       .not.toContain("Allow repository source editing");
   });

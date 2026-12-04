@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "Нет изменений для сохранения.",
   "components.repositorySources.noFiles": "Файлы источников репозиториев не найдены.",
   "components.repositorySources.noSupportedManagers": "Ни для одного из активных менеджеров пакетов не известны файлы источников репозиториев.",
-  "components.repositorySources.openSystemSettings": "Открыть настройки системы",
   "components.repositorySources.refresh": "Обновить",
   "components.repositorySources.refreshing": "Обновление...",
   "components.repositorySources.reload": "Перезагрузить файл",

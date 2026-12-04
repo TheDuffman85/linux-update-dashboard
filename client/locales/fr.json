@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "Aucune modification à enregistrer.",
   "components.repositorySources.noFiles": "Aucun fichier de sources de dépôts trouvé.",
   "components.repositorySources.noSupportedManagers": "Aucun des gestionnaires de paquets actifs n'a de fichiers de sources de dépôts connus.",
-  "components.repositorySources.openSystemSettings": "Ouvrir les paramètres du système",
   "components.repositorySources.refresh": "Actualiser",
   "components.repositorySources.refreshing": "Actualisation...",
   "components.repositorySources.reload": "Recharger le fichier",

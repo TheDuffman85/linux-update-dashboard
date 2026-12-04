@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "没有需要保存的更改。",
   "components.repositorySources.noFiles": "未找到软件源文件。",
   "components.repositorySources.noSupportedManagers": "当前启用的包管理器均没有已知的软件源文件。",
-  "components.repositorySources.openSystemSettings": "打开系统设置",
   "components.repositorySources.refresh": "刷新",
   "components.repositorySources.refreshing": "正在刷新...",
   "components.repositorySources.reload": "重新加载文件",

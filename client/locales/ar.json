@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "لا توجد تغييرات للحفظ.",
   "components.repositorySources.noFiles": "لم يُعثر على ملفات مصادر مستودعات.",
   "components.repositorySources.noSupportedManagers": "لا توجد ملفات مصادر مستودعات معروفة لأي من مديري الحزم النشطين.",
-  "components.repositorySources.openSystemSettings": "فتح إعدادات النظام",
   "components.repositorySources.refresh": "تحديث",
   "components.repositorySources.refreshing": "جارٍ التحديث...",
   "components.repositorySources.reload": "إعادة تحميل الملف",

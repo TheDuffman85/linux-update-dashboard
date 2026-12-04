@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "Nenhuma alteração para salvar.",
   "components.repositorySources.noFiles": "Nenhum arquivo de fontes de repositórios foi encontrado.",
   "components.repositorySources.noSupportedManagers": "Nenhum dos gerenciadores de pacotes ativos tem arquivos de fontes de repositórios conhecidos.",
-  "components.repositorySources.openSystemSettings": "Abrir configurações do sistema",
   "components.repositorySources.refresh": "Atualizar",
   "components.repositorySources.refreshing": "Atualizando...",
   "components.repositorySources.reload": "Recarregar arquivo",

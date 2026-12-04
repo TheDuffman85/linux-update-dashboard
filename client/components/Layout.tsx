@@ -13,9 +13,11 @@ const contentWidthClass: Record<LayoutWidth, string> = {
   full: "max-w-none",
 };
 
-export function Layout({ children, title, actions, contentWidth = "full" }: {
+export function Layout({ children, title, titleActions, actions, contentWidth = "full" }: {
   children: ReactNode;
   title: ReactNode;
+  /** Controls right after the title, outside the heading so its truncation clips no menu. */
+  titleActions?: ReactNode;
   actions?: ReactNode;
   contentWidth?: LayoutWidth;
 }) {
@@ -44,6 +46,7 @@ export function Layout({ children, title, actions, contentWidth = "full" }: {
               </svg>
             </button>
             <h1 className="text-lg font-semibold truncate">{title}</h1>
+            {titleActions && <div className="flex items-center shrink-0">{titleActions}</div>}
             {upgradingCount > 0 && (
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 text-xs font-medium pulse-upgrade shrink-0">
                 <span className="spinner spinner-sm !w-3 !h-3 !border-blue-600 dark:!border-blue-400 !border-t-transparent" />

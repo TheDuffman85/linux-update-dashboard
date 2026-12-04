@@ -68,7 +68,6 @@
   "components.repositorySources.noChanges": "保存する変更はありません。",
   "components.repositorySources.noFiles": "リポジトリソースファイルが見つかりませんでした。",
   "components.repositorySources.noSupportedManagers": "有効なパッケージマネージャーには既知のリポジトリソースファイルがありません。",
-  "components.repositorySources.openSystemSettings": "システム設定を開く",
   "components.repositorySources.refresh": "更新",
   "components.repositorySources.refreshing": "更新中...",
   "components.repositorySources.reload": "ファイルを再読み込み",
