@@ -84,7 +84,7 @@ describe("systems reorder route", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  test("reorders systems when given a complete ordered ID list", async () => {
+  test("still accepts the deprecated reorder while lists keep the dashboard order", async () => {
     const db = getDb();
     const inserted = db.insert(systems).values([
       {
@@ -129,11 +129,15 @@ describe("systems reorder route", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(listSystems().map((system) => system.name)).toEqual([
-      "Charlie",
-      "Alpha",
-      "Bravo",
-    ]);
+    expect(
+      db
+        .select({ name: systems.name })
+        .from(systems)
+        .orderBy(systems.sortOrder)
+        .all()
+        .map((system) => system.name),
+    ).toEqual(["Charlie", "Alpha", "Bravo"]);
+    expect(listSystems().map((system) => system.name)).toEqual(["Bravo", "Charlie", "Alpha"]);
     expect(
       db
         .select({ name: systems.name })

@@ -277,11 +277,14 @@ describe("database startup cleanup", () => {
     closeDatabase();
     initDatabase(dbPath);
 
-    expect(listSystems().map((system) => system.name)).toEqual([
-      "Zulu",
-      "Mike",
-      "Alpha",
-    ]);
+    expect(
+      getDb()
+        .select({ name: systems.name })
+        .from(systems)
+        .orderBy(systems.sortOrder)
+        .all()
+        .map((system) => system.name),
+    ).toEqual(["Zulu", "Mike", "Alpha"]);
   });
 
   test("migrates the legacy kept-back column into the per-system auto-hide flag", () => {

@@ -226,23 +226,45 @@ function assertSystemConnectionIsUnique(data: {
   }
 }
 
+/**
+ * Sorts systems the way the dashboard shows them: by section (the groups and
+ * the Ungrouped section in their display order), then by position in it.
+ */
+export function sortSystemsInDashboardOrder<
+  T extends { id: number; name: string; dashboardGroupId: number | null; dashboardOrder: number },
+>(items: T[]): T[] {
+  const groups = listDashboardGroups();
+  const ungroupedSortOrder = getUngroupedDashboardGroupSortOrder();
+  // Ungrouped goes after the groups that share its sort order, as the dashboard draws it.
+  const sectionRank = new Map<number | null, [number, number]>(
+    groups.map((group, index) => [group.id, [group.sortOrder, index]]),
+  );
+  const rankOf = (system: T): [number, number] =>
+    (system.dashboardGroupId !== null ? sectionRank.get(system.dashboardGroupId) : undefined) ??
+    [ungroupedSortOrder, groups.length];
+  return [...items].sort((a, b) => {
+    const [orderA, indexA] = rankOf(a);
+    const [orderB, indexB] = rankOf(b);
+    return (
+      orderA - orderB ||
+      indexA - indexB ||
+      a.dashboardOrder - b.dashboardOrder ||
+      a.name.localeCompare(b.name) ||
+      a.id - b.id
+    );
+  });
+}
+
 export function listSystems() {
   const db = getDb();
-  return db
-    .select()
-    .from(systems)
-    .orderBy(asc(systems.sortOrder), asc(systems.name), asc(systems.id))
-    .all();
+  return sortSystemsInDashboardOrder(db.select().from(systems).all());
 }
 
 export function listVisibleSystems() {
   const db = getDb();
-  return db
-    .select()
-    .from(systems)
-    .where(eq(systems.hidden, 0))
-    .orderBy(asc(systems.sortOrder), asc(systems.name), asc(systems.id))
-    .all();
+  return sortSystemsInDashboardOrder(
+    db.select().from(systems).where(eq(systems.hidden, 0)).all(),
+  );
 }
 
 export function listDashboardGroups() {
@@ -1567,6 +1589,10 @@ export function dismissRootUserBanner(systemId: number): void {
     .run();
 }
 
+/**
+ * Deprecated: stores the order `PUT /api/systems/reorder` sends, which no list
+ * uses anymore. Systems are listed in dashboard order instead.
+ */
 export function reorderSystems(systemIds: number[]): void {
   const db = getDb();
   const existingSystems = db

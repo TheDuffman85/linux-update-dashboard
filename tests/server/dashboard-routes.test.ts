@@ -5,8 +5,9 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { hiddenUpdates, settings, systems, updateCache, updateHistory } from "../../server/db/schema";
+import { dashboardGroups, hiddenUpdates, settings, systems, updateCache, updateHistory } from "../../server/db/schema";
 import dashboardRoutes from "../../server/routes/dashboard";
+import { listSystems, listVisibleSystems } from "../../server/services/system-service";
 import { initEncryptor } from "../../server/security";
 import { eq } from "drizzle-orm";
 
@@ -65,6 +66,44 @@ describe("dashboard routes", () => {
     const systemsBody = await systemsRes.json();
     expect(systemsBody.systems).toHaveLength(1);
     expect(systemsBody.systems[0].name).toBe("Visible");
+  });
+
+  test("adds hidden systems to the dashboard systems with scope=all", async () => {
+    const base = { port: 22, authType: "password", username: "root", isReachable: 1 } as const;
+    getDb().insert(systems).values([
+      { ...base, name: "Visible", hostname: "visible.local", hidden: 0 },
+      { ...base, name: "Hidden", hostname: "hidden.local", hidden: 1 },
+    ]).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const body = await (await app.request("/api/dashboard/systems?scope=all")).json();
+    expect(body.systems.map((system: { name: string; hidden: number }) => [system.name, system.hidden]))
+      .toEqual([["Hidden", 1], ["Visible", 0]]);
+  });
+
+  test("lists systems everywhere in dashboard order, whatever their stored sort order", async () => {
+    const db = getDb();
+    const [second, first] = db.insert(dashboardGroups).values([
+      { name: "Second", sortOrder: 1 },
+      { name: "First", sortOrder: 0 },
+    ]).returning({ id: dashboardGroups.id }).all();
+    db.insert(settings).values({ key: "dashboard_ungrouped_sort_order", value: "2" }).run();
+    const base = { port: 22, authType: "password", username: "root" } as const;
+    db.insert(systems).values([
+      { ...base, name: "Loose", hostname: "a.local", sortOrder: 0, dashboardGroupId: null, dashboardOrder: 0 },
+      { ...base, name: "Second B", hostname: "b.local", sortOrder: 1, dashboardGroupId: second.id, dashboardOrder: 1 },
+      { ...base, name: "Second A", hostname: "c.local", sortOrder: 2, dashboardGroupId: second.id, dashboardOrder: 0, hidden: 1 },
+      { ...base, name: "First", hostname: "d.local", sortOrder: 3, dashboardGroupId: first.id, dashboardOrder: 0 },
+    ]).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const expected = ["First", "Second A", "Second B", "Loose"];
+    expect(listSystems().map((system) => system.name)).toEqual(expected);
+    expect(listVisibleSystems().map((system) => system.name)).toEqual(expected.filter((name) => name !== "Second A"));
+    const body = await (await app.request("/api/dashboard/systems?scope=all")).json();
+    expect(body.systems.map((system: { name: string }) => system.name)).toEqual(expected);
   });
 
   test("counts systems with services that need a restart", async () => {

@@ -1,33 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
-import Sortable from "sortablejs";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
 import { Badge } from "../components/Badge";
-import { useSystems, useReorderSystems } from "../lib/systems";
+import { useSystems } from "../lib/systems";
 import type { System } from "../lib/systems";
-import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
 import { SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { getHostKeyStatusBadgeLabel } from "../lib/host-key-status";
 import { filterSystems, findSystemsByHost, getLifecycleBadge } from "../lib/system-search";
 import { useI18n } from "../lib/i18n";
 
-function moveSystem<T>(items: T[], fromIndex: number, toIndex: number): T[] {
-  if (fromIndex === toIndex) return items;
-
-  const nextItems = [...items];
-  const [movedItem] = nextItems.splice(fromIndex, 1);
-  nextItems.splice(toIndex, 0, movedItem);
-  return nextItems;
-}
-
 export default function SystemsList() {
   const { data: systems, isLoading } = useSystems();
   const { isReadOnly } = useAuth();
-  const reorderSystems = useReorderSystems();
-  const { addToast } = useToast();
   const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const hostLookup = searchParams.get("host")?.trim() ?? "";
@@ -41,15 +28,9 @@ export default function SystemsList() {
   const redirectTarget = redirectRequested && search.trim() && redirectMatches.length === 1
     ? redirectMatches[0]
     : null;
-  const searchActive = search.trim().length > 0;
   const [systemAction, setSystemAction] = useState<SystemAction | null>(null);
-  const [orderedSystems, setOrderedSystems] = useState<System[]>(() => systems ?? []);
-  const systemsRef = useRef<System[]>([]);
-  const orderedSystemsRef = useRef<System[]>([]);
-  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
-  const sortableRef = useRef<Sortable | null>(null);
-  const filteredSystems = matchSystems(orderedSystems);
-  const reorderDisabled = searchActive || reorderSystems.isPending;
+  // Systems come in dashboard order; Edit mode on the dashboard changes it.
+  const filteredSystems = matchSystems(systems ?? []);
 
   useEffect(() => {
     if (!redirectRequested || !systems || redirectTarget) return;
@@ -60,62 +41,6 @@ export default function SystemsList() {
       return next;
     }, { replace: true });
   }, [redirectRequested, redirectTarget, setSearchParams, systems]);
-
-  useEffect(() => {
-    systemsRef.current = systems ?? [];
-    setOrderedSystems(systems ?? []);
-  }, [systems]);
-
-  useEffect(() => {
-    orderedSystemsRef.current = orderedSystems;
-  }, [orderedSystems]);
-
-  useEffect(() => {
-    const tbody = tbodyRef.current;
-    if (!tbody || orderedSystems.length <= 1 || searchActive || isReadOnly) {
-      sortableRef.current?.destroy();
-      sortableRef.current = null;
-      return;
-    }
-
-    sortableRef.current?.destroy();
-    sortableRef.current = new Sortable(tbody, {
-      animation: 150,
-      handle: ".drag-handle",
-      ghostClass: "sortable-ghost",
-      chosenClass: "sortable-chosen",
-      onEnd: (evt) => {
-        if (reorderDisabled) return;
-        if (
-          evt.oldIndex === undefined ||
-          evt.newIndex === undefined ||
-          evt.oldIndex === evt.newIndex
-        ) {
-          return;
-        }
-
-        const previousSystems = orderedSystemsRef.current;
-        const nextSystems = moveSystem(previousSystems, evt.oldIndex, evt.newIndex);
-
-        setOrderedSystems(nextSystems);
-        reorderSystems.mutate(nextSystems.map((system) => system.id), {
-          onError: (err) => {
-            setOrderedSystems(previousSystems);
-            addToast(err.message, "danger");
-          },
-        });
-      },
-    });
-
-    return () => {
-      sortableRef.current?.destroy();
-      sortableRef.current = null;
-    };
-  }, [orderedSystems.length, searchActive, isReadOnly, reorderDisabled, reorderSystems, addToast]);
-
-  useEffect(() => {
-    sortableRef.current?.option("disabled", reorderDisabled);
-  }, [reorderDisabled]);
 
   const setSearch = (value: string) => {
     setSearchParams((previous) => {
@@ -168,7 +93,7 @@ export default function SystemsList() {
                 <th className="px-2 sm:px-4 py-3 text-right whitespace-nowrap">{t("pages.systemsList.actions")}</th>
               </tr>
             </thead>
-            <tbody ref={tbodyRef}>
+            <tbody>
               {filteredSystems.length === 0 && (
                 <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">{t("pages.systemsList.noSystemsMatchSearch")}</td></tr>
               )}
@@ -181,22 +106,6 @@ export default function SystemsList() {
                   >
                   <td className="px-2 sm:px-4 py-3">
                     <div className="flex items-center gap-2 min-w-0">
-                      {!isReadOnly && (
-                      <span
-                        className={`drag-handle shrink-0 rounded-md p-1 text-slate-400 transition-colors ${
-                          reorderDisabled || orderedSystems.length < 2
-                            ? "cursor-not-allowed opacity-40"
-                            : "cursor-grab hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700"
-                        }`}
-                        aria-disabled={reorderDisabled || orderedSystems.length < 2}
-                        title={searchActive ? undefined : t("pages.systemsList.dragToReorder")}
-                        aria-label={t("pages.systemsList.dragToReorderName", { name: s.name })}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" />
-                        </svg>
-                      </span>
-                      )}
                       <Link to={`/systems/${s.id}`} className="min-w-0 font-medium text-blue-600 dark:text-blue-400 hover:underline truncate">
                         {s.name}
                       </Link>

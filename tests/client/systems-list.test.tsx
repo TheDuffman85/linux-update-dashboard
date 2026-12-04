@@ -9,7 +9,6 @@ const {
   mockUseCreateSystem,
   mockUseUpdateSystem,
   mockUseDeleteSystem,
-  mockUseReorderSystems,
   mockUseSettings,
   mockUseToast,
   mockUseUpgrade,
@@ -20,7 +19,6 @@ const {
   mockUseCreateSystem: vi.fn(),
   mockUseUpdateSystem: vi.fn(),
   mockUseDeleteSystem: vi.fn(),
-  mockUseReorderSystems: vi.fn(),
   mockUseSettings: vi.fn(),
   mockUseToast: vi.fn(),
   mockUseUpgrade: vi.fn(),
@@ -33,7 +31,6 @@ vi.mock("../../client/lib/systems", () => ({
   useCreateSystem: mockUseCreateSystem,
   useUpdateSystem: mockUseUpdateSystem,
   useDeleteSystem: mockUseDeleteSystem,
-  useReorderSystems: mockUseReorderSystems,
 }));
 
 vi.mock("../../client/lib/settings", () => ({
@@ -139,7 +136,6 @@ describe("SystemsList", () => {
     mockUseCreateSystem.mockReturnValue({ mutate: vi.fn(), isPending: false });
     mockUseUpdateSystem.mockReturnValue({ mutate: vi.fn(), isPending: false });
     mockUseDeleteSystem.mockReturnValue({ mutate: vi.fn(), isPending: false });
-    mockUseReorderSystems.mockReturnValue({ mutate: vi.fn(), isPending: false });
     mockUseToast.mockReturnValue({ toasts: [], addToast: vi.fn(), removeToast: vi.fn() });
     mockUseUpgrade.mockReturnValue({ isUpgrading: () => false, upgradingCount: 0 });
     mockUseAuth.mockReturnValue({ user: { username: "tester" } });

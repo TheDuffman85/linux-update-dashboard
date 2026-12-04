@@ -311,21 +311,23 @@ The endpoint catalog lives in [API.md](API.md).
 
 ### Linking to systems
 
-Each system's page lives at `{LUDASH_BASE_URL}/systems/<id>`. To link to systems from another tool, such as a monitoring dashboard or a wiki, without looking up their IDs, open the systems list with one of these parameters:
+Each system's page lives at `{LUDASH_BASE_URL}/systems/<id>`. To link to systems from another tool, such as a monitoring dashboard or a wiki, without looking up their IDs, open the dashboard with one of these parameters:
 
 | Parameter | Effect |
 |---|---|
-| `host=<hostname>` | Lists the systems whose hostname or `hostname:port` matches the value exactly, ignoring case. System names are not matched. |
-| `search=<text>` | Opens the list with that text in the search field, matching the same columns as typing it there. |
-| `redirect=1` | Together with `host` or `search`: opens the system's page directly when exactly one system matches. With no match or several matches, the filtered list opens instead. |
+| `host=<hostname>` | Shows the systems whose hostname or `hostname:port` matches the value exactly, ignoring case. System names are not matched. It is the same as searching for `host:<hostname>`. |
+| `search=<text>` | Opens the dashboard with that text in the search field, including `is:` and `host:` filters. |
+| `redirect=1` | Together with `host` or `search`: opens the system's page directly when exactly one system matches. With no match or several matches, the filtered dashboard opens instead. |
 
 ```text
-{LUDASH_BASE_URL}/systems?host=web1.example.com
-{LUDASH_BASE_URL}/systems?host=web1.example.com:2222&redirect=1
-{LUDASH_BASE_URL}/systems?search=debian
+{LUDASH_BASE_URL}/dashboard?host=web1.example.com
+{LUDASH_BASE_URL}/dashboard?host=web1.example.com:2222&redirect=1
+{LUDASH_BASE_URL}/dashboard?search=debian
 ```
 
-Hostnames are not unique: the same host can be added several times, for example with different users for APT and Flatpak. Such links therefore open the list rather than picking one system. If both `host` and `search` are given, `host` is used. Editing the search field removes `host` and `redirect` from the address, so the current search can be bookmarked or shared.
+Hostnames are not unique: the same host can be added several times, for example with different users for APT and Flatpak. Such links therefore open the filtered dashboard rather than picking one system. Hidden systems are matched too. If both `host` and `search` are given, `host` is used. The search field is kept in the address as `search`, so the current search can be bookmarked or shared; editing it removes `host` and `redirect`.
+
+The same parameters still work on `{LUDASH_BASE_URL}/systems`, which opens the systems list instead.
 
 ### Users and Profile
 
@@ -437,7 +439,7 @@ deb-get needs root for every action, including `show`. The generated sudoers fil
 
 ## Dashboard groups and Upgrade All priorities
 
-Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Edit mode also has an **Add System** button, and each card a button that opens the system's settings.
+Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Other system lists, such as the Systems page and the system pickers of schedules and notifications, follow the same order. Edit mode also has an **Add System** button, and each card the system page's actions: an edit button that opens the system's settings, and a menu with **Duplicate**, **Sudoers setup**, **Repository sources**, and **Delete**.
 
 Each group, including **Ungrouped**, has an **Upgrade priority** from `0` to `99` (default `1`):
 
@@ -455,7 +457,9 @@ Each system has an **Upgrade All** switch in dashboard Edit mode. Turning it off
 
 The **Group badges** toggle adds per-group summaries for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. The **Group upgrade** toggle adds an **Upgrade** button to each group that has systems with updates. Both preferences are stored in the browser and are disabled by default. Groups can be collapsed individually or all at once outside Edit mode without changing their display or upgrade priority.
 
-The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
+The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, `is:unreachable`, and `is:hidden`. Prefix a filter with `-` to exclude those systems. `host:<hostname>` shows the systems whose hostname or `hostname:port` matches exactly, ignoring case.
+
+Hidden systems are left out of the dashboard and its status cards, but a text or `host:` search finds them, and `is:hidden` lists them all. Edit mode shows them too, so they can be grouped, moved, and given an upgrade priority. Their cards have a dashed border. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
 
 ## Read-only systems
 
@@ -547,7 +551,7 @@ Importable custom package-manager bundles live in [`examples/`](examples/), incl
 
 Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{service}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`. Installed-package regexes can also capture a one-line `summary`.
 
-For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. The **Sudoers setup** action, in each row of the Systems page and in the **⋯** menu on the system page, generates a least-privilege `/etc/sudoers.d` allowlist for the selected system. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
+For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. The **Sudoers setup** action, in each row of the Systems page, in the actions menu on the system page, and on each card in dashboard Edit mode, generates a least-privilege `/etc/sudoers.d` allowlist for the selected system. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
 
 **Read-only lookups** are the one exception to exact, active rules. Some lookups must run as root and take a different argument list every time, such as `deb-get show <app>`. The generated file lists these in their own active section as `<command> *`. Only commands on a fixed allowlist in the dashboard qualify, and only in check or inventory steps. A custom script that passes a variable to any other sudo command still gets a warning instead of a rule.
 
@@ -739,7 +743,7 @@ updater ALL=(root) NOPASSWD: /usr/sbin/needrestart -b -m a
 
 ## Repository Sources
 
-The **Repository sources** action on the **Systems** page opens a modal with the repository files of the system's active package managers. The files are read over SSH as the SSH user, without sudo, each time the modal is opened or refreshed.
+The **Repository sources** action, on the **Systems** page, the system page, and each card in dashboard Edit mode, opens a modal with the repository files of the system's active package managers. The files are read over SSH as the SSH user, without sudo, each time the modal is opened or refreshed.
 
 | Manager | Files |
 | ------- | ----- |

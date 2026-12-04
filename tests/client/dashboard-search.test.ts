@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
+  dashboardSearchIncludesHidden,
+  filterDashboardSystems,
   filterSystemsByStatus,
   isDashboardStatusFilterActive,
   parseDashboardSearch,
@@ -27,8 +29,15 @@ describe("dashboard status search", () => {
         { filter: "updates", negated: false },
         { filter: "reboot", negated: true },
       ],
+      hosts: [],
       text: "web is:bogus prod",
     });
+    expect(parseDashboardSearch("Host:web1.example.com:2222 is:hidden db")).toEqual({
+      filters: [{ filter: "hidden", negated: false }],
+      hosts: ["web1.example.com:2222"],
+      text: "db",
+    });
+    expect(parseDashboardSearch("host:").text).toBe("host:");
     expect(parseDashboardSearch("is:offline is:outdated").filters.map((f) => f.filter))
       .toEqual(["unreachable", "updates"]);
   });
@@ -72,5 +81,42 @@ describe("dashboard status search", () => {
     expect(isDashboardStatusFilterActive("is:updates web", "updates")).toBe(true);
     expect(isDashboardStatusFilterActive("-is:updates", "updates")).toBe(false);
     expect(isDashboardStatusFilterActive("is:updates is:reboot", "updates")).toBe(false);
+  });
+
+  test("finds hidden systems only for text, host and is:hidden searches", () => {
+    expect(dashboardSearchIncludesHidden("")).toBe(false);
+    expect(dashboardSearchIncludesHidden("is:updates")).toBe(false);
+    expect(dashboardSearchIncludesHidden("-is:hidden")).toBe(false);
+    expect(dashboardSearchIncludesHidden("is:hidden")).toBe(true);
+    expect(dashboardSearchIncludesHidden("web")).toBe(true);
+    expect(dashboardSearchIncludesHidden("host:web1")).toBe(true);
+  });
+
+  test("applies status, host and text parts of a search together", () => {
+    const t = (key: string) => key;
+    const searchable = (id: number, name: string, hostname: string, overrides: Partial<TestSystem> = {}) => ({
+      ...system(id, overrides),
+      name,
+      hostname,
+      port: id === 3 ? 2222 : 22,
+      osName: "Debian",
+    });
+    const systems = [
+      searchable(1, "web", "web1.example.com"),
+      searchable(2, "db", "db.example.com", { hidden: 1 }),
+      searchable(3, "web-alt", "WEB1.example.com", { updateCount: 2 }),
+    ];
+
+    expect(ids(filterDashboardSystems(systems, "host:web1.example.com", t))).toEqual([1, 3]);
+    expect(ids(filterDashboardSystems(systems, "host:web1.example.com:2222", t))).toEqual([3]);
+    expect(ids(filterDashboardSystems(systems, "host:web1.example.com host:db.example.com", t))).toEqual([1, 2, 3]);
+    expect(ids(filterDashboardSystems(systems, "host:web1.example.com is:updates", t))).toEqual([3]);
+    expect(ids(filterDashboardSystems(systems, "is:hidden", t))).toEqual([2]);
+    expect(ids(filterDashboardSystems(systems, "alt", t))).toEqual([3]);
+  });
+
+  test("keeps host terms when a card filter is toggled", () => {
+    expect(toggleDashboardStatusFilter("host:web1 db", "updates")).toBe("is:updates host:web1 db");
+    expect(toggleDashboardStatusFilter("is:updates host:web1", "updates")).toBe("host:web1");
   });
 });

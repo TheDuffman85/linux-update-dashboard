@@ -34,29 +34,11 @@ function hasLifecycleWarning(system: { osLifecycleStatus?: string | null }): boo
   );
 }
 
-function listDashboardSystems() {
-  const groupOrderById = new Map(
-    systemService.listDashboardGroups().map((group) => [group.id, group.sortOrder]),
-  );
-  const ungroupedSortOrder = systemService.getUngroupedDashboardGroupSortOrder();
-
-  return systemService.listVisibleSystemsWithUpdateCounts().sort((a, b) => {
-    const groupOrderA =
-      a.dashboardGroupId !== null
-        ? groupOrderById.get(a.dashboardGroupId) ?? ungroupedSortOrder
-        : ungroupedSortOrder;
-    const groupOrderB =
-      b.dashboardGroupId !== null
-        ? groupOrderById.get(b.dashboardGroupId) ?? ungroupedSortOrder
-        : ungroupedSortOrder;
-
-    return (
-      groupOrderA - groupOrderB ||
-      a.dashboardOrder - b.dashboardOrder ||
-      a.name.localeCompare(b.name) ||
-      a.id - b.id
-    );
-  });
+// Systems come in dashboard order. Hidden systems are left out unless asked for.
+function listDashboardSystems(options: { includeHidden?: boolean } = {}) {
+  return options.includeHidden
+    ? systemService.listSystemsWithUpdateCounts()
+    : systemService.listVisibleSystemsWithUpdateCounts();
 }
 
 dashboard.get("/stats", (c) => {
@@ -114,7 +96,8 @@ dashboard.get("/stats", (c) => {
 });
 
 dashboard.get("/systems", (c) => {
-  const allSystems = listDashboardSystems();
+  // `scope=all` adds hidden systems, so the dashboard search can find them.
+  const allSystems = listDashboardSystems({ includeHidden: c.req.query("scope") === "all" });
   const lastChecks = updateService.getLatestCompletedChecks(
     allSystems.map((system) => system.id),
   );

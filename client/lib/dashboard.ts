@@ -25,11 +25,12 @@ export function useDashboardStats(hasActiveOps?: boolean) {
   });
 }
 
+/** Every system in dashboard order, hidden ones included: the dashboard filters them out itself. */
 export function useDashboardSystems(hasClientActiveOps?: boolean) {
   return useQuery({
     queryKey: ["dashboard", "systems"],
     queryFn: () =>
-      apiFetch<{ systems: System[] }>("/dashboard/systems").then(
+      apiFetch<{ systems: System[] }>("/dashboard/systems?scope=all").then(
         (r) => r.systems
       ),
     refetchInterval: (query) => {

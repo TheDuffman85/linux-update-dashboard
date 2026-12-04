@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { Link } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
@@ -32,10 +32,32 @@ import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
 import { useUpgrade } from "../context/UpgradeContext";
 import { useI18n } from "../lib/i18n";
-import { isDashboardStatusFilterActive, parseDashboardSearch, toggleDashboardStatusFilter } from "../lib/dashboard-search";
+import {
+  dashboardSearchIncludesHidden,
+  filterDashboardSystems,
+  isDashboardStatusFilterActive,
+  parseDashboardSearch,
+  toggleDashboardStatusFilter,
+} from "../lib/dashboard-search";
 import type { DashboardStatusFilter } from "../lib/dashboard-search";
 import { getLifecycleBadge } from "../lib/system-search";
 import { deriveSystemUpdateState, getSystemStatusDotClass, hasGroupRecoveryWarning, isPostAutoremoveRecheck, isPostUpgradeRecheck, shouldClearLocalUpgrade } from "../lib/system-status";
+
+/**
+ * The systems the dashboard shows. Hidden systems are left out, except in Edit
+ * mode, which arranges them too (they keep a group, position, and upgrade
+ * priority), and for searches that look for them.
+ */
+export function selectDashboardSystems<T extends Pick<System, "hidden">>(
+  systems: T[],
+  { editMode, search }: { editMode: boolean; search: string },
+): T[] {
+  // Searching turns Edit mode off, as in DashboardSystemGroups.
+  const editing = editMode && !search.trim();
+  return editing || dashboardSearchIncludesHidden(search)
+    ? systems
+    : systems.filter((system) => system.hidden !== 1);
+}
 
 function compareDashboardOrder(a: System, b: System): number {
   const orderDiff = (a.dashboardOrder ?? 0) - (b.dashboardOrder ?? 0);
@@ -372,7 +394,7 @@ function getStatsGridClass(stats: { needsReboot: number; servicesNeedRestart: nu
   return STATS_GRID_CLASSES[optionalCards];
 }
 
-function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly">; upgrading: boolean; checking: boolean }) {
+function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly" | "hidden">; upgrading: boolean; checking: boolean }) {
   const { t } = useI18n();
   const updateState = deriveSystemUpdateState(system, { upgrading, checking });
   const maintaining = updateState === "maintaining";
@@ -386,7 +408,7 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
   ];
 
   return (
-    <div className="relative bg-white dark:bg-slate-800 rounded-xl border border-border hover:bg-slate-100 hover:border-slate-300 dark:hover:bg-slate-700 dark:hover:border-slate-600 transition-colors">
+    <div className={`relative bg-white dark:bg-slate-800 rounded-xl border ${system.hidden === 1 ? "border-dashed border-slate-400 dark:border-slate-500" : "border-border"} hover:bg-slate-100 hover:border-slate-300 dark:hover:bg-slate-700 dark:hover:border-slate-600 transition-colors`}>
       <Link
         to={`/systems/${system.id}`}
         className="block p-4 rounded-xl"
@@ -436,6 +458,9 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
             {system.keptBackCount > 0 && (
               <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
             )}
+            {system.hidden === 1 && (
+              <Badge variant="muted" small>{t("pages.systemsList.hidden")}</Badge>
+            )}
             {system.readOnly === 1 && (
               <span title={t("pages.systemDetail.readOnlyDescription")}>
                 <Badge variant="muted" small>{t("pages.dashboard.readOnly")}</Badge>
@@ -484,8 +509,10 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
 export default function Dashboard() {
   const { isUpgrading, removeUpgrading, upgradingSystems, upgradingCount } = useUpgrade();
   const { isReadOnly } = useAuth();
-  const { data: systems, dataUpdatedAt } = useDashboardSystems(upgradingCount > 0);
-  const hasActiveOps = systems?.some((s) => s.activeOperation) ?? false;
+  // Hidden systems come along for the search and Edit mode; everything else uses the visible ones.
+  const { data: allSystems, dataUpdatedAt } = useDashboardSystems(upgradingCount > 0);
+  const systems = useMemo(() => allSystems?.filter((s) => s.hidden !== 1), [allSystems]);
+  const hasActiveOps = allSystems?.some((s) => s.activeOperation) ?? false;
   const { data: stats } = useDashboardStats(hasActiveOps);
   const { data: dashboardGroupConfig = {
     groups: [],
@@ -511,7 +538,40 @@ export default function Dashboard() {
   const dismissGroupPostUpgradePending = useDismissGroupPostUpgradePending();
   const { addToast } = useToast();
   const { t } = useI18n();
-  const [systemSearch, setSystemSearch] = useState("");
+  // The search lives in the address, so it survives opening a system and going back,
+  // and external tools can link to it. `host=` is shorthand for a `host:` search.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const hostLookup = searchParams.get("host")?.trim() ?? "";
+  const systemSearch = hostLookup ? `host:${hostLookup}` : searchParams.get("search") ?? "";
+  const setSystemSearch = (next: string | ((current: string) => string)) => {
+    setSearchParams((previous) => {
+      const params = new URLSearchParams(previous);
+      const previousHost = previous.get("host")?.trim() ?? "";
+      const current = previousHost ? `host:${previousHost}` : previous.get("search") ?? "";
+      const value = typeof next === "function" ? next(current) : next;
+      params.delete("host");
+      params.delete("redirect");
+      if (value) params.set("search", value);
+      else params.delete("search");
+      return params;
+    }, { replace: true });
+  };
+  const searchedSystems = allSystems && selectDashboardSystems(allSystems, { editMode: false, search: systemSearch });
+  // `redirect=1` opens the system directly when the link matches exactly one system.
+  const redirectRequested = ["1", "true"].includes(searchParams.get("redirect") ?? "");
+  const redirectMatches = redirectRequested && searchedSystems && systemSearch.trim()
+    ? filterDashboardSystems(searchedSystems, systemSearch, t)
+    : [];
+  const redirectTarget = redirectMatches.length === 1 ? redirectMatches[0] : null;
+  useEffect(() => {
+    if (!redirectRequested || !allSystems || redirectTarget) return;
+    // Only redirect when the link is opened, not when a later refresh narrows the matches.
+    setSearchParams((previous) => {
+      const params = new URLSearchParams(previous);
+      params.delete("redirect");
+      return params;
+    }, { replace: true });
+  }, [allSystems, redirectRequested, redirectTarget, setSearchParams]);
   const hasStatusFilter = parseDashboardSearch(systemSearch).filters.length > 0;
   const statFilterProps = (filter: DashboardStatusFilter) => ({
     active: isDashboardStatusFilterActive(systemSearch, filter),
@@ -524,6 +584,13 @@ export default function Dashboard() {
   const [upgradeModalSystems, setUpgradeModalSystems] = useState<System[]>([]);
   const [upgradeScope, setUpgradeScope] = useState<UpgradeScope | null>(null);
   const [dashboardGroupEditMode, setDashboardGroupEditMode] = useState(false);
+  const displayedSystems = useMemo(
+    () => allSystems && selectDashboardSystems(allSystems, {
+      editMode: dashboardGroupEditMode && !isReadOnly,
+      search: systemSearch,
+    }),
+    [allSystems, dashboardGroupEditMode, isReadOnly, systemSearch],
+  );
   const [renameDashboardGroup, setRenameDashboardGroup] = useState<DashboardGroup | null>(null);
   const [deleteDashboardGroupTarget, setDeleteDashboardGroupTarget] = useState<DashboardGroup | null>(null);
   const [groupScriptsTarget, setGroupScriptsTarget] = useState<DashboardGroup | null>(null);
@@ -555,14 +622,20 @@ export default function Dashboard() {
     if (otherDialogOpen) cancelPendingEdit();
   }, [otherDialogOpen]);
 
-  // Dashboard systems lack fields the system form needs, so load the full one first.
-  const handleEditSystem = async (system: System) => {
+  // Dashboard systems lack fields the system form needs, so editing and duplicating
+  // load the full one first. The other actions only need its ID and name.
+  const handleSystemAction = async (action: SystemAction) => {
+    if (action.kind !== "edit" && action.kind !== "duplicate") {
+      changeSystemAction(action);
+      return;
+    }
+    const { kind, system } = action;
     const request = ++editRequestRef.current;
     setLoadingEditSystemId(system.id);
     try {
       const fullSystem = await fetchSystem(system.id);
       if (request === editRequestRef.current) {
-        setSystemAction({ kind: "edit", system: fullSystem });
+        setSystemAction({ kind, system: fullSystem });
       }
     } catch (err) {
       if (request === editRequestRef.current) {
@@ -582,15 +655,15 @@ export default function Dashboard() {
   // We compare dataUpdatedAt with each entry's addedAt to avoid clearing entries
   // based on stale server data that was fetched before the upgrade started.
   useEffect(() => {
-    if (!systems || upgradingSystems.size === 0) return;
+    if (!allSystems || upgradingSystems.size === 0) return;
     for (const [systemId, entry] of upgradingSystems) {
       if (dataUpdatedAt < entry.addedAt) continue;
-      const serverSystem = systems.find((s) => s.id === systemId);
+      const serverSystem = allSystems.find((s) => s.id === systemId);
       if (serverSystem && shouldClearLocalUpgrade(serverSystem.activeOperation)) {
         removeUpgrading(systemId);
       }
     }
-  }, [systems, dataUpdatedAt, upgradingSystems, removeUpgrading]);
+  }, [allSystems, dataUpdatedAt, upgradingSystems, removeUpgrading]);
 
   const handleRefresh = () => {
     refreshCache.mutate(undefined, {
@@ -889,6 +962,10 @@ export default function Dashboard() {
     });
   };
 
+  if (redirectTarget) {
+    return <Navigate to={`/systems/${redirectTarget.id}`} replace />;
+  }
+
   return (
     <Layout
       title={t("pages.dashboard.dashboard")}
@@ -943,7 +1020,7 @@ export default function Dashboard() {
 
       {/* System cards grid. A group's recovery warning is shown even when all its
           systems are hidden, since batches upgrade hidden systems too. */}
-      {systems && (systems.length > 0 || dashboardGroups.some(hasGroupRecoveryWarning)) ? (
+      {allSystems && displayedSystems && (allSystems.length > 0 || dashboardGroups.some(hasGroupRecoveryWarning)) ? (
         <DashboardSystemGroups
           search={systemSearch}
           searchControl={
@@ -955,7 +1032,7 @@ export default function Dashboard() {
               clearLabel={t("pages.systemsList.clearSystemSearch")}
             />
           }
-          systems={systems}
+          systems={displayedSystems}
           groups={dashboardGroups}
           ungroupedSortOrder={dashboardGroupConfig.ungroupedSortOrder}
           ungroupedUpdatePriority={ungroupedUpdatePriority}
@@ -964,7 +1041,7 @@ export default function Dashboard() {
           onToggleEditMode={() => setDashboardGroupEditMode((current) => !current)}
           onCreateGroup={handleCreateDashboardGroup}
           onAddSystem={isReadOnly ? undefined : () => changeSystemAction({ kind: "add" })}
-          onEditSystem={isReadOnly ? undefined : (system) => void handleEditSystem(system)}
+          onSystemAction={isReadOnly ? undefined : (action) => void handleSystemAction(action)}
           loadingSystemId={loadingEditSystemId}
           onRenameGroup={handleRenameDashboardGroup}
           onDeleteGroup={handleDeleteDashboardGroup}

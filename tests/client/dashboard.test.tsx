@@ -117,6 +117,7 @@ import Dashboard, {
   isSystemInUpgradeScope,
   isUpgradeAllSubmitDisabled,
   isUpgradePresetSelected,
+  selectDashboardSystems,
   UpgradeModalGroupHeading,
 } from "../../client/pages/Dashboard";
 import {
@@ -303,7 +304,7 @@ describe("Dashboard", () => {
         onToggleEditMode={vi.fn()}
         onCreateGroup={vi.fn()}
         onAddSystem={canEdit ? vi.fn() : undefined}
-        onEditSystem={canEdit ? vi.fn() : undefined}
+        onSystemAction={canEdit ? vi.fn() : undefined}
         loadingSystemId={loadingSystemId}
         onRenameGroup={vi.fn()}
         onDeleteGroup={vi.fn()}
@@ -320,12 +321,17 @@ describe("Dashboard", () => {
     const editing = render(true);
     expect(editing).toContain("Add System");
     expect(editing).toContain('aria-label="Edit system Alpha"');
+    // The card has the system page's split button: edit plus a menu with the other actions.
+    expect(editing).toContain('aria-label="More actions for Alpha"');
+    expect(editing).toContain('aria-haspopup="menu"');
+    expect(hasDisabledAttribute(getOpeningButtonTag(render(true, true, 1), 'aria-label="More actions for Alpha"'))).toBe(true);
     expect(render(true, true, 1)).toMatch(/aria-label="Edit system Alpha"[^>]*>\s*<span class="spinner/);
     expect(hasDisabledAttribute(getOpeningButtonTag(render(true, true, 1), 'aria-label="Edit system Alpha"'))).toBe(true);
 
     const viewing = render(false);
     expect(viewing).not.toContain("Add System");
     expect(viewing).not.toContain("Edit system Alpha");
+    expect(viewing).not.toContain("More actions for Alpha");
 
     const readOnly = render(true, false);
     expect(readOnly).not.toContain("Add System");
@@ -386,6 +392,79 @@ describe("Dashboard", () => {
     expect(html).toContain('aria-label="Alpha: Available Updates"');
     expect(html).toContain('aria-label="Alpha: Installed Packages"');
     expect(html).toContain('aria-label="Alpha: Activity"');
+  });
+
+  test("shows hidden systems only in Edit mode and for searches that look for them", () => {
+    const systems = [{ id: 1, hidden: 0 }, { id: 2, hidden: 1 }];
+    const ids = (editMode: boolean, search = "") =>
+      selectDashboardSystems(systems, { editMode, search }).map((system) => system.id);
+    expect(ids(false)).toEqual([1]);
+    expect(ids(true)).toEqual([1, 2]);
+    expect(ids(false, "is:hidden")).toEqual([1, 2]);
+    expect(ids(false, "is:updates")).toEqual([1]);
+    // A search turns Edit mode off, so a status filter leaves hidden systems out again.
+    expect(ids(true, "is:updates")).toEqual([1]);
+  });
+
+  test("leaves hidden systems out until a search or is:hidden asks for them", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    mockUseDashboardSystems.mockReturnValue({
+      data: [base, { ...base, id: 2, name: "Shadow", hostname: "shadow.local", hidden: 1 }],
+      dataUpdatedAt: Date.now(),
+    });
+    const render = (entry: string) =>
+      renderToStaticMarkup(<MemoryRouter initialEntries={[entry]}><Dashboard /></MemoryRouter>);
+
+    expect(render("/dashboard")).not.toContain("Shadow");
+
+    const hiddenOnly = render("/dashboard?search=is%3Ahidden");
+    expect(hiddenOnly).toContain("Shadow");
+    expect(hiddenOnly).toContain(">Hidden<");
+    expect(hiddenOnly).not.toContain('href="/systems/1"');
+    // Hidden cards get a dashed border.
+    expect(hiddenOnly).toMatch(/class="[^"]*border-dashed[^"]*"><a[^>]*href="\/systems\/2"/);
+
+    expect(render("/dashboard?search=shad")).toContain("Shadow");
+    expect(render("/dashboard?search=is%3Aupdates")).not.toContain("Shadow");
+  });
+
+  test("lists exact host matches from host= links and keeps them in the search field", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    mockUseDashboardSystems.mockReturnValue({
+      data: [base, { ...base, id: 2, name: "Alpha Mirror", hostname: "alpha.local.example" }],
+      dataUpdatedAt: Date.now(),
+    });
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={["/dashboard?host=ALPHA.local"]}><Dashboard /></MemoryRouter>,
+    );
+    expect(html).toContain('value="host:ALPHA.local"');
+    expect(html).toContain('href="/systems/1"');
+    expect(html).not.toContain('href="/systems/2"');
+  });
+
+  test("redirects dashboard links with redirect=1 only when exactly one system matches", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    mockUseDashboardSystems.mockReturnValue({
+      data: [
+        base,
+        { ...base, id: 2, name: "Alpha Flatpak", hostname: "alpha.local", hidden: 1 },
+        { ...base, id: 3, name: "Gamma", hostname: "gamma.local", hidden: 1 },
+      ],
+      dataUpdatedAt: Date.now(),
+    });
+    const render = (entry: string) =>
+      renderToStaticMarkup(<MemoryRouter initialEntries={[entry]}><Dashboard /></MemoryRouter>);
+
+    // A single match, hidden or not, renders the redirect instead of the dashboard.
+    for (const entry of ["/dashboard?host=gamma.local&redirect=1", "/dashboard?search=flatpak&redirect=true"]) {
+      expect(render(entry), entry).not.toContain('aria-label="Search systems"');
+    }
+    // Several matches, including hidden ones, open the filtered dashboard.
+    const several = render("/dashboard?host=alpha.local&redirect=1");
+    expect(several).toContain('aria-label="Search systems"');
+    expect(several).toContain("Alpha Flatpak");
+    // Without redirect=1 nothing redirects.
+    expect(render("/dashboard?host=gamma.local")).toContain('aria-label="Search systems"');
   });
 
   test("filters dashboard groups, reveals collapsed matches, and disables editing during search", () => {

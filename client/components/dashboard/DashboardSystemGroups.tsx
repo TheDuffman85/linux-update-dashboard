@@ -9,8 +9,8 @@ import type { DashboardGroup, System } from "../../lib/systems";
 import { getDashboardGroupScript } from "../../lib/group-scripts";
 import { useI18n } from "../../lib/i18n";
 import { Badge } from "../Badge";
-import { filterSystems } from "../../lib/system-search";
-import { filterSystemsByStatus, parseDashboardSearch } from "../../lib/dashboard-search";
+import { filterDashboardSystems } from "../../lib/dashboard-search";
+import { SystemActionsMenu, type SystemAction } from "../systems/SystemActions";
 import { hasCheckIssue, hasGroupRecoveryWarning, hasLifecycleWarning, isSystemUpToDate } from "../../lib/system-status";
 
 const COLLAPSED_GROUPS_STORAGE_KEY = "ludash.dashboard.collapsed-groups";
@@ -192,7 +192,7 @@ export function DashboardSystemGroups({
   onToggleEditMode,
   onCreateGroup,
   onAddSystem,
-  onEditSystem,
+  onSystemAction,
   loadingSystemId = null,
   onRenameGroup,
   onDeleteGroup,
@@ -223,8 +223,8 @@ export function DashboardSystemGroups({
   onCreateGroup: () => void;
   /** Opens the add system form from edit mode. */
   onAddSystem?: () => void;
-  /** Opens a system's settings from its card in edit mode. */
-  onEditSystem?: (system: System) => void;
+  /** Runs an action from a card's system actions in edit mode: edit, duplicate, delete, and so on. */
+  onSystemAction?: (action: SystemAction) => void;
   /** The system whose settings are loading before its form opens. */
   loadingSystemId?: number | null;
   onRenameGroup: (group: DashboardGroup) => void;
@@ -332,10 +332,10 @@ export function DashboardSystemGroups({
     localUngroupedUpdatePriority,
     t,
   ]);
-  const matchingSystems = useMemo(() => {
-    const { filters, text } = parseDashboardSearch(search);
-    return filterSystems(filterSystemsByStatus(localSystems, filters), text, t);
-  }, [localSystems, search, t]);
+  const matchingSystems = useMemo(
+    () => filterDashboardSystems(localSystems, search, t),
+    [localSystems, search, t],
+  );
   const matchingSystemIds = new Set(matchingSystems.map((system) => system.id));
   const visibleSections = searchActive
     ? sections.map((section) => ({
@@ -1411,38 +1411,17 @@ export function DashboardSystemGroups({
                           />
                         </svg>
                       </button>
-                      {onEditSystem && (
-                        <button
-                          type="button"
-                          onClick={() => onEditSystem(system)}
-                          disabled={loadingSystemId !== null}
-                          className="rounded p-1 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
-                          title={t("pages.dashboard.editSystemForName", {
-                            name: system.name,
-                          })}
-                          aria-label={t("pages.dashboard.editSystemForName", {
-                            name: system.name,
-                          })}
-                        >
-                          {loadingSystemId === system.id ? (
-                            <span className="spinner spinner-sm !h-3.5 !w-3.5" />
-                          ) : (
-                            <svg
-                              className="h-3.5 w-3.5"
-                              fill="none"
-                              stroke="currentColor"
-                              viewBox="0 0 24 24"
-                              aria-hidden="true"
-                            >
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={2}
-                                d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                              />
-                            </svg>
-                          )}
-                        </button>
+                      {onSystemAction && (
+                        <div className="ml-1">
+                          <SystemActionsMenu
+                            system={system}
+                            onSelect={onSystemAction}
+                            align="left"
+                            size="compact"
+                            loading={loadingSystemId === system.id}
+                            disabled={loadingSystemId !== null}
+                          />
+                        </div>
                       )}
                     </div>
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
@@ -1502,7 +1481,7 @@ export function DashboardSystemGroups({
             {searchControl}
           </div>
         )}
-        <div className={`flex flex-wrap items-center justify-end gap-2 ${searchControl ? "ml-auto shrink-0" : "flex-1"}`}>
+        <div className={`flex flex-wrap items-center justify-end gap-2 ${searchControl ? "ml-auto min-w-0 max-w-full shrink-0" : "min-w-0 flex-1"}`}>
           {editMode && (
             <button
               type="button"

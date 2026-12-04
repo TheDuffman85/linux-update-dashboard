@@ -86,7 +86,7 @@ To add a system with host-key verification:
 | Method | Endpoint                           | Description                                                                   |
 | ------ | ---------------------------------- | ----------------------------------------------------------------------------- |
 | GET    | `/api/dashboard/stats`             | Summary statistics.                                                           |
-| GET    | `/api/dashboard/systems`           | Systems with dashboard status metadata.                                       |
+| GET    | `/api/dashboard/systems`           | Systems with dashboard status metadata, in dashboard order. Hidden systems are left out unless `?scope=all` is given. |
 | GET    | `/api/app-update`                  | Application update status.                                                    |
 | GET    | `/api/settings`                    | Current settings and the signed-in user's `preferences`. `oidcAutoLoginActive` is `false` while `oidc_auto_login` lacks a configured OIDC provider or disabled password login. |
 | PUT    | `/api/settings`                    | Update settings, including the `app_name` branding setting.                   |
@@ -137,10 +137,10 @@ update is available, and release/repository URLs when available.
 
 | Method | Endpoint                                           | Description                                                                                                                   |
 | ------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/api/systems`                                     | List systems with update counts. Supports `?scope=visible`.                                                                   |
+| GET    | `/api/systems`                                     | List systems with update counts, in dashboard order. Supports `?scope=visible`.                                               |
 | GET    | `/api/systems/:id`                                 | System detail with updates, installed packages, issues, history, and command reference.                                       |
 | POST   | `/api/systems`                                     | Add a system. API tokens need `systems:add`.                                                                                  |
-| PUT    | `/api/systems/reorder`                             | Reorder systems.                                                                                                              |
+| PUT    | `/api/systems/reorder`                             | Deprecated: still accepted, but the order it stores is no longer used. Use the dashboard group endpoints to change the order. |
 | PUT    | `/api/systems/:id`                                 | Update system configuration. API tokens need `systems:edit`.                                                                  |
 | PUT    | `/api/systems/:id/upgrade-mode`                    | Toggle the system's default full-upgrade/aggressive upgrade behavior where supported.                                         |
 | PUT    | `/api/systems/:id/update-priority`                 | Set the system's Upgrade All priority (0–99) within its dashboard group.                                                       |

@@ -646,20 +646,6 @@ export function useUpdateSystem() {
   });
 }
 
-export function useReorderSystems() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (systemIds: number[]) =>
-      apiFetch("/systems/reorder", {
-        method: "PUT",
-        body: JSON.stringify({ systemIds }),
-      }),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["systems"] });
-    },
-  });
-}
-
 /**
  * Polls like the dashboard's systems, so a warning a batch leaves on a group shows up
  * without a reload, and fetches once more when the last operation ends.

@@ -267,33 +267,53 @@ const ICONS = {
   delete: "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16",
 } satisfies Record<SystemActionKind, string>;
 
-function ActionIcon({ kind }: { kind: SystemActionKind }) {
+function ActionIcon({ kind, className = "w-4 h-4" }: { kind: SystemActionKind; className?: string }) {
   return (
-    <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+    <svg className={`${className} shrink-0`} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={ICONS[kind]} />
     </svg>
   );
 }
 
-const headerButtonClass =
-  "py-2 border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors";
+const BUTTON_CLASSES = {
+  header: "py-2 border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors",
+  compact:
+    "py-1 border border-border bg-white text-slate-500 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+};
 
 /**
- * A split button for a page header, like Upgrade All's: edit on the left, a menu with the
- * other actions on one system on the right. Read-only users only get the menu, with what
- * reads from the system.
+ * A split button, like Upgrade All's: edit on the left, a menu with the other actions on
+ * one system on the right. Read-only users only get the menu, with what reads from the
+ * system. The compact size fits on a dashboard card.
  */
 export function SystemActionsMenu({
   system,
   onSelect,
   align = "right",
+  size = "header",
+  loading = false,
+  disabled = false,
 }: {
   system: System;
   onSelect: (action: SystemAction) => void;
   /** The side of the button the menu lines up with; left opens it toward the page. */
   align?: "left" | "right";
+  /** Compact also names the system in its labels, as many sit side by side. */
+  size?: "header" | "compact";
+  /** Shows a spinner on the edit button while the system is being loaded. */
+  loading?: boolean;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
+  const compact = size === "compact";
+  const buttonClass = BUTTON_CLASSES[size];
+  const iconClass = compact ? "w-3.5 h-3.5" : "w-4 h-4";
+  const editLabel = compact
+    ? t("pages.dashboard.editSystemForName", { name: system.name })
+    : t("pages.systemsList.editSystem");
+  const moreLabel = compact
+    ? t("pages.dashboard.moreSystemActionsForName", { name: system.name })
+    : t("pages.systemDetail.moreSystemActions");
   const { isReadOnly } = useAuth();
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -376,11 +396,16 @@ export function SystemActionsMenu({
           <button
             type="button"
             onClick={() => onSelect({ kind: "edit", system })}
-            className={`${headerButtonClass} px-2 rounded-l-lg`}
-            title={t("pages.systemsList.editSystem")}
-            aria-label={t("pages.systemsList.editSystem")}
+            disabled={disabled}
+            className={`${buttonClass} ${compact ? "px-1.5 rounded-l-md" : "px-2 rounded-l-lg"}`}
+            title={editLabel}
+            aria-label={editLabel}
           >
-            <ActionIcon kind="edit" />
+            {loading ? (
+              <span className={`spinner spinner-sm block ${compact ? "!w-3.5 !h-3.5" : "!w-4 !h-4"}`} />
+            ) : (
+              <ActionIcon kind="edit" className={iconClass} />
+            )}
           </button>
         )}
         <button
@@ -393,20 +418,25 @@ export function SystemActionsMenu({
               setOpen(true);
             }
           }}
-          className={`${headerButtonClass} ${isReadOnly ? "px-2 rounded-lg" : "px-1.5 rounded-r-lg border-l-0"}`}
-          title={t("pages.systemDetail.moreSystemActions")}
-          aria-label={t("pages.systemDetail.moreSystemActions")}
+          disabled={disabled}
+          className={`${buttonClass} ${
+            isReadOnly
+              ? compact ? "px-1.5 rounded-md" : "px-2 rounded-lg"
+              : compact ? "px-1 rounded-r-md border-l-0" : "px-1.5 rounded-r-lg border-l-0"
+          }`}
+          title={moreLabel}
+          aria-label={moreLabel}
           aria-haspopup="menu"
           aria-expanded={open}
         >
           {isReadOnly ? (
-            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <svg className={iconClass} fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="5" r="1.75" />
               <circle cx="12" cy="12" r="1.75" />
               <circle cx="12" cy="19" r="1.75" />
             </svg>
           ) : (
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <svg className={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
             </svg>
           )}
@@ -416,7 +446,7 @@ export function SystemActionsMenu({
         <div
           ref={listRef}
           role="menu"
-          aria-label={t("pages.systemDetail.moreSystemActions")}
+          aria-label={moreLabel}
           onKeyDown={handleMenuKeyDown}
           className={`absolute ${align === "left" ? "left-0" : "right-0"} mt-1 w-56 bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10 overflow-hidden`}
         >
