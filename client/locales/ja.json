@@ -1048,6 +1048,7 @@
   "pages.settings.eolDetectionDescription": "各システムのディストリビューションのリリースを同梱のライフサイクルカタログと比較し、サポート終了前に警告します。オフにすると、ライフサイクルの状態と警告をすべて非表示にします。",
   "pages.settings.expired": "期限切れ",
   "pages.settings.expires": "有効期限",
+  "pages.settings.features": "機能",
   "pages.settings.failedToChangePassword": "パスワードの変更に失敗しました",
   "pages.settings.failedToCreateToken": "トークンの作成に失敗しました",
   "pages.settings.failedToRegisterPasskey": "パスキーの登録に失敗しました",

@@ -1048,6 +1048,7 @@
   "pages.settings.eolDetectionDescription": "Сравнивает версию дистрибутива каждой системы со встроенным каталогом жизненного цикла и предупреждает до окончания поддержки. Отключите, чтобы скрыть все статусы и предупреждения жизненного цикла.",
   "pages.settings.expired": "Истек",
   "pages.settings.expires": "Истекает",
+  "pages.settings.features": "Функции",
   "pages.settings.failedToChangePassword": "Не удалось изменить пароль",
   "pages.settings.failedToCreateToken": "Не удалось создать токен",
   "pages.settings.failedToRegisterPasskey": "Не удалось зарегистрировать passkey",

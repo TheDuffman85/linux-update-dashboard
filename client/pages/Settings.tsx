@@ -128,6 +128,35 @@ function SettingSection({
   );
 }
 
+function FeatureToggle({
+  checked,
+  onChange,
+  label,
+  description,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  description: string;
+}) {
+  return (
+    <label className="flex items-start gap-2 cursor-pointer">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-0.5 rounded border-border"
+      />
+      <span>
+        <span className="block text-sm">{label}</span>
+        <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
+          {description}
+        </span>
+      </span>
+    </label>
+  );
+}
+
 function ManagedSettingHint({ envVar }: { envVar?: string }) {
   const { t } = useI18n();
   if (!envVar) return null;
@@ -975,27 +1004,6 @@ export default function Settings() {
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                   {t("pages.settings.showsDashboardAndSystemWarningsThisManyDays")}
                 </p>
-                <label className="flex items-start gap-2 cursor-pointer mt-3">
-                  <input
-                    type="checkbox"
-                    checked={form.distro_eol_detection_enabled !== "false"}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        distro_eol_detection_enabled: e.target.checked ? "true" : "false",
-                      })
-                    }
-                    className="mt-0.5 rounded border-border"
-                  />
-                  <span>
-                    <span className="block text-sm">
-                      {t("pages.settings.eolDetection")}
-                    </span>
-                    <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {t("pages.settings.eolDetectionDescription")}
-                    </span>
-                  </span>
-                </label>
               </div>
               <div>
                 <label className={labelClass}>{t("pages.settings.defaultLanguage")}</label>
@@ -1101,49 +1109,44 @@ export default function Settings() {
                 />
               </div>
             </div>
-            <div className="mt-4 pt-4 border-t border-border">
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.enable_root_user_check !== "false"}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      enable_root_user_check: e.target.checked ? "true" : "false",
-                    })
-                  }
-                  className="mt-0.5 rounded border-border"
-                />
-                <span>
-                  <span className="block text-sm">
-                    {t("pages.settings.leastPrivilegeRootUserCheck")}
-                  </span>
-                  <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {t("pages.settings.showANoticeWhenASystemConnectsAs")}
-                  </span>
-                </span>
-              </label>
-              <label className="flex items-start gap-2 cursor-pointer mt-4">
-                <input
-                  type="checkbox"
-                  checked={form.show_service_restart_banner !== "false"}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      show_service_restart_banner: e.target.checked ? "true" : "false",
-                    })
-                  }
-                  className="mt-0.5 rounded border-border"
-                />
-                <span>
-                  <span className="block text-sm">
-                    {t("pages.settings.serviceRestartBanner")}
-                  </span>
-                  <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {t("pages.settings.serviceRestartBannerDescription")}
-                  </span>
-                </span>
-              </label>
+          </SettingSection>
+
+          {/* Features */}
+          <SettingSection title={t("pages.settings.features")}>
+            <div className="space-y-4">
+              <FeatureToggle
+                checked={form.distro_eol_detection_enabled !== "false"}
+                onChange={(checked) =>
+                  setForm({
+                    ...form,
+                    distro_eol_detection_enabled: checked ? "true" : "false",
+                  })
+                }
+                label={t("pages.settings.eolDetection")}
+                description={t("pages.settings.eolDetectionDescription")}
+              />
+              <FeatureToggle
+                checked={form.enable_root_user_check !== "false"}
+                onChange={(checked) =>
+                  setForm({
+                    ...form,
+                    enable_root_user_check: checked ? "true" : "false",
+                  })
+                }
+                label={t("pages.settings.leastPrivilegeRootUserCheck")}
+                description={t("pages.settings.showANoticeWhenASystemConnectsAs")}
+              />
+              <FeatureToggle
+                checked={form.show_service_restart_banner !== "false"}
+                onChange={(checked) =>
+                  setForm({
+                    ...form,
+                    show_service_restart_banner: checked ? "true" : "false",
+                  })
+                }
+                label={t("pages.settings.serviceRestartBanner")}
+                description={t("pages.settings.serviceRestartBannerDescription")}
+              />
             </div>
           </SettingSection>
           <button

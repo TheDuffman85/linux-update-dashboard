@@ -1048,6 +1048,7 @@
   "pages.settings.eolDetectionDescription": "Compare each system's distribution release with the bundled lifecycle catalog and warn before it reaches end of life. Turn off to hide all lifecycle status and warnings.",
   "pages.settings.expired": "Expired",
   "pages.settings.expires": "Expires",
+  "pages.settings.features": "Features",
   "pages.settings.failedToChangePassword": "Failed to change password",
   "pages.settings.failedToCreateToken": "Failed to create token",
   "pages.settings.failedToRegisterPasskey": "Failed to register passkey",

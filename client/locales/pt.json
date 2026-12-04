@@ -1048,6 +1048,7 @@
   "pages.settings.eolDetectionDescription": "Compara a versão da distribuição de cada sistema com o catálogo de ciclo de vida incluído e avisa antes do fim de vida. Desative para ocultar todo o status e avisos de ciclo de vida.",
   "pages.settings.expired": "Expirado",
   "pages.settings.expires": "Expira",
+  "pages.settings.features": "Recursos",
   "pages.settings.failedToChangePassword": "Falha ao change senha",
   "pages.settings.failedToCreateToken": "Falha ao create token",
   "pages.settings.failedToRegisterPasskey": "Falha ao Registrar passkey",
