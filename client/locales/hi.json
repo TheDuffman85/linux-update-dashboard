@@ -263,6 +263,7 @@
   "pages.dashboard.dragToReorderGroup": "समूह का क्रम बदलने के लिए खींचें",
   "pages.dashboard.moveGroupUpForName": "समूह {name} को ऊपर ले जाएँ",
   "pages.dashboard.moveGroupDownForName": "समूह {name} को नीचे ले जाएँ",
+  "pages.dashboard.editSystemForName": "सिस्टम {name} संपादित करें",
   "pages.dashboard.moveSystemUpForName": "सिस्टम {name} को ऊपर ले जाएँ",
   "pages.dashboard.moveSystemDownForName": "सिस्टम {name} को नीचे ले जाएँ",
   "pages.dashboard.dragToReorderSystem": "सिस्टम का क्रम बदलने के लिए खींचें",

@@ -66,6 +66,15 @@ vi.mock("../../client/lib/systems", () => ({
   useDismissGroupPostUpgradePending: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateDashboardGroupScripts: () => ({ mutate: vi.fn(), isPending: false }),
   useSystems: () => ({ data: [] }),
+  useFetchSystem: () => vi.fn(),
+  useCreateSystem: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateSystem: () => ({ mutate: vi.fn(), isPending: false }),
+  useDeleteSystem: () => ({ mutate: vi.fn(), isPending: false }),
+  useSudoersPreview: () => ({ data: undefined, isLoading: false }),
+}));
+
+vi.mock("../../client/lib/settings", () => ({
+  useSettings: () => ({ data: undefined }),
 }));
 
 vi.mock("../../client/context/ToastContext", () => ({
@@ -265,6 +274,62 @@ describe("Dashboard", () => {
     expect(html).not.toContain("Upgrade All");
     expect(html).not.toContain("Refresh All");
     expect(html).not.toContain("Edit mode");
+  });
+
+  test("opens the add system form from the empty dashboard instead of linking away", () => {
+    mockUseDashboardSystems.mockReturnValue({ ...mockUseDashboardSystems(), data: [] });
+
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <Dashboard />
+      </MemoryRouter>,
+    );
+
+    expect(html).toContain("No systems configured yet");
+    expect(getOpeningButtonTag(html, "Add System")).toContain('type="button"');
+    expect(html).not.toContain('href="/systems"');
+  });
+
+  test("offers adding and editing systems only in edit mode, and never to read-only users", () => {
+    const systems = mockUseDashboardSystems().data as System[];
+    const render = (editMode: boolean, canEdit = true, loadingSystemId: number | null = null) => renderToStaticMarkup(
+      <DashboardSystemGroups
+        systems={systems}
+        groups={[]}
+        ungroupedSortOrder={0}
+        ungroupedUpdatePriority={99}
+        editMode={editMode}
+        canEdit={canEdit}
+        onToggleEditMode={vi.fn()}
+        onCreateGroup={vi.fn()}
+        onAddSystem={canEdit ? vi.fn() : undefined}
+        onEditSystem={canEdit ? vi.fn() : undefined}
+        loadingSystemId={loadingSystemId}
+        onRenameGroup={vi.fn()}
+        onDeleteGroup={vi.fn()}
+        saveGroupOrder={vi.fn()}
+        saveGroupUpdatePriority={vi.fn()}
+        saveSystemUpdatePriority={vi.fn()}
+        saveSystemUpgradeAllExclusion={vi.fn()}
+        saveSystemPlacements={vi.fn()}
+        onError={vi.fn()}
+        renderSystem={(system) => <span>{system.name}</span>}
+      />,
+    );
+
+    const editing = render(true);
+    expect(editing).toContain("Add System");
+    expect(editing).toContain('aria-label="Edit system Alpha"');
+    expect(render(true, true, 1)).toMatch(/aria-label="Edit system Alpha"[^>]*>\s*<span class="spinner/);
+    expect(hasDisabledAttribute(getOpeningButtonTag(render(true, true, 1), 'aria-label="Edit system Alpha"'))).toBe(true);
+
+    const viewing = render(false);
+    expect(viewing).not.toContain("Add System");
+    expect(viewing).not.toContain("Edit system Alpha");
+
+    const readOnly = render(true, false);
+    expect(readOnly).not.toContain("Add System");
+    expect(readOnly).not.toContain("Edit system Alpha");
   });
 
   test("keeps the Upgrade All launcher available when no systems currently qualify", () => {

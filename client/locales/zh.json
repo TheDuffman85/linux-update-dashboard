@@ -263,6 +263,7 @@
   "pages.dashboard.dragToReorderGroup": "拖动以重新排序组",
   "pages.dashboard.moveGroupUpForName": "将组 {name} 上移",
   "pages.dashboard.moveGroupDownForName": "将组 {name} 下移",
+  "pages.dashboard.editSystemForName": "编辑系统 {name}",
   "pages.dashboard.moveSystemUpForName": "将系统 {name} 上移",
   "pages.dashboard.moveSystemDownForName": "将系统 {name} 下移",
   "pages.dashboard.dragToReorderSystem": "拖动以重新排列系统",

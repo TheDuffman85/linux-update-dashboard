@@ -263,6 +263,7 @@
   "pages.dashboard.dragToReorderGroup": "Faire glisser pour réordonner le groupe",
   "pages.dashboard.moveGroupUpForName": "Déplacer le groupe {name} vers le haut",
   "pages.dashboard.moveGroupDownForName": "Déplacer le groupe {name} vers le bas",
+  "pages.dashboard.editSystemForName": "Modifier le système {name}",
   "pages.dashboard.moveSystemUpForName": "Déplacer le système {name} vers le haut",
   "pages.dashboard.moveSystemDownForName": "Déplacer le système {name} vers le bas",
   "pages.dashboard.dragToReorderSystem": "Faire glisser pour réordonner le système",

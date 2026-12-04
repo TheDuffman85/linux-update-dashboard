@@ -7,6 +7,7 @@ import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
+import { SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useDashboardStats, useDashboardSystems } from "../lib/dashboard";
 import { useRefreshCache, useUpgradeAllBatch } from "../lib/updates";
@@ -15,6 +16,7 @@ import {
   useDashboardGroups,
   useDeleteDashboardGroup,
   useDismissGroupPostUpgradePending,
+  useFetchSystem,
   useReorderDashboardGroups,
   useRunGroupPostUpgradeScript,
   useUpdateSystemDashboardGroups,
@@ -526,6 +528,21 @@ export default function Dashboard() {
   const [deleteDashboardGroupTarget, setDeleteDashboardGroupTarget] = useState<DashboardGroup | null>(null);
   const [groupScriptsTarget, setGroupScriptsTarget] = useState<DashboardGroup | null>(null);
   const [confirmGroupPostTarget, setConfirmGroupPostTarget] = useState<DashboardGroup | null>(null);
+  const [systemAction, setSystemAction] = useState<SystemAction | null>(null);
+  const [loadingEditSystemId, setLoadingEditSystemId] = useState<number | null>(null);
+  const fetchSystem = useFetchSystem();
+
+  // Dashboard systems lack fields the system form needs, so load the full one first.
+  const handleEditSystem = async (system: System) => {
+    setLoadingEditSystemId(system.id);
+    try {
+      setSystemAction({ kind: "edit", system: await fetchSystem(system.id) });
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : String(err), "danger");
+    } finally {
+      setLoadingEditSystemId(null);
+    }
+  };
 
   // Sync client-side upgrading state with server's activeOperation.
   // React Query only fires inline mutation callbacks for the last .mutate() call,
@@ -915,6 +932,9 @@ export default function Dashboard() {
           canEdit={!isReadOnly}
           onToggleEditMode={() => setDashboardGroupEditMode((current) => !current)}
           onCreateGroup={handleCreateDashboardGroup}
+          onAddSystem={isReadOnly ? undefined : () => setSystemAction({ kind: "add" })}
+          onEditSystem={isReadOnly ? undefined : (system) => void handleEditSystem(system)}
+          loadingSystemId={loadingEditSystemId}
           onRenameGroup={handleRenameDashboardGroup}
           onDeleteGroup={handleDeleteDashboardGroup}
           onUpgradeGroup={
@@ -967,12 +987,13 @@ export default function Dashboard() {
         <div className="text-center py-16">
           <p className="text-slate-500 dark:text-slate-400 mb-4">{t("pages.dashboard.noSystemsConfiguredYet")}</p>
           {!isReadOnly && (
-            <Link
-              to="/systems"
+            <button
+              type="button"
+              onClick={() => setSystemAction({ kind: "add" })}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors"
             >
               {t("pages.dashboard.addSystem")}
-            </Link>
+            </button>
           )}
         </div>
       )}
@@ -1229,6 +1250,8 @@ export default function Dashboard() {
           </div>
         </div>
       </Modal>
+
+      <SystemActionModals action={systemAction} onActionChange={setSystemAction} />
     </Layout>
   );
 }

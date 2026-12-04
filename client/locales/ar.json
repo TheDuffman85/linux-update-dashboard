@@ -263,6 +263,7 @@
   "pages.dashboard.dragToReorderGroup": "اسحب لإعادة ترتيب المجموعة",
   "pages.dashboard.moveGroupUpForName": "نقل المجموعة {name} لأعلى",
   "pages.dashboard.moveGroupDownForName": "نقل المجموعة {name} لأسفل",
+  "pages.dashboard.editSystemForName": "تعديل النظام {name}",
   "pages.dashboard.moveSystemUpForName": "نقل النظام {name} لأعلى",
   "pages.dashboard.moveSystemDownForName": "نقل النظام {name} لأسفل",
   "pages.dashboard.dragToReorderSystem": "اسحب لإعادة ترتيب النظام",

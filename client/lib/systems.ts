@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
@@ -449,20 +449,34 @@ export function useVisibleSystems() {
   });
 }
 
+function fetchSystemDetail(id: number) {
+  return apiFetch<SystemDetailResponse>(`/systems/${id}`);
+}
+
 export function useSystem(id: number, options?: { enabled?: boolean }) {
   const query = useQuery({
     queryKey: ["system", id],
     enabled: options?.enabled ?? true,
-    queryFn: () =>
-      apiFetch<SystemDetailResponse>(
-        `/systems/${id}`
-      ),
+    queryFn: () => fetchSystemDetail(id),
     refetchInterval: (query) => {
       const op = query.state.data?.system?.activeOperation;
       return op ? 3000 : 30_000;
     },
   });
   return query;
+}
+
+/**
+ * Fetches a system's current, complete record. The dashboard's systems lack the
+ * fields the system form needs, so it loads one this way before editing it.
+ */
+export function useFetchSystem() {
+  const qc = useQueryClient();
+  return useCallback(
+    async (id: number): Promise<System> =>
+      (await qc.fetchQuery({ queryKey: ["system", id], queryFn: () => fetchSystemDetail(id), staleTime: 0 })).system,
+    [qc],
+  );
 }
 
 export function useSudoersPreview(id: number, options?: { enabled?: boolean }) {

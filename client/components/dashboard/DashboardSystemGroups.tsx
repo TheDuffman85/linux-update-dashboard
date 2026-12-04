@@ -191,6 +191,9 @@ export function DashboardSystemGroups({
   searchControl,
   onToggleEditMode,
   onCreateGroup,
+  onAddSystem,
+  onEditSystem,
+  loadingSystemId = null,
   onRenameGroup,
   onDeleteGroup,
   onUpgradeGroup,
@@ -218,6 +221,12 @@ export function DashboardSystemGroups({
   searchControl?: ReactNode;
   onToggleEditMode: () => void;
   onCreateGroup: () => void;
+  /** Opens the add system form from edit mode. */
+  onAddSystem?: () => void;
+  /** Opens a system's settings from its card in edit mode. */
+  onEditSystem?: (system: System) => void;
+  /** The system whose settings are loading before its form opens. */
+  loadingSystemId?: number | null;
   onRenameGroup: (group: DashboardGroup) => void;
   onDeleteGroup: (group: DashboardGroup) => void;
   onUpgradeGroup?: (groupId: number | null, name: string) => void;
@@ -1318,7 +1327,9 @@ export function DashboardSystemGroups({
                     <div
                       data-dashboard-system-actions
                       draggable={false}
-                      className="flex min-w-0 flex-1 items-center gap-0.5"
+                      // Keeps its width, so on narrow cards the controls on the right wrap
+                      // to a new line instead of covering these buttons.
+                      className="flex shrink-0 items-center gap-0.5"
                     >
                       <div
                         data-dashboard-system-drag-handle
@@ -1400,8 +1411,41 @@ export function DashboardSystemGroups({
                           />
                         </svg>
                       </button>
+                      {onEditSystem && (
+                        <button
+                          type="button"
+                          onClick={() => onEditSystem(system)}
+                          disabled={loadingSystemId !== null}
+                          className="rounded p-1 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
+                          title={t("pages.dashboard.editSystemForName", {
+                            name: system.name,
+                          })}
+                          aria-label={t("pages.dashboard.editSystemForName", {
+                            name: system.name,
+                          })}
+                        >
+                          {loadingSystemId === system.id ? (
+                            <span className="spinner spinner-sm !h-3.5 !w-3.5" />
+                          ) : (
+                            <svg
+                              className="h-3.5 w-3.5"
+                              fill="none"
+                              stroke="currentColor"
+                              viewBox="0 0 24 24"
+                              aria-hidden="true"
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth={2}
+                                d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
+                              />
+                            </svg>
+                          )}
+                        </button>
+                      )}
                     </div>
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                       {system.readOnly !== 1 && renderSystemUpgradeAllPreselectionControl(system)}
                       {renderSystemUpdatePriorityControl(system)}
                     </div>
@@ -1496,6 +1540,29 @@ export function DashboardSystemGroups({
                 />
               </span>
               {t("pages.dashboard.groupUpgrade")}
+            </button>
+          )}
+          {editMode && onAddSystem && (
+            <button
+              type="button"
+              onClick={onAddSystem}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <svg
+                className="h-4 w-4"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 5v14m-7-7h14"
+                />
+              </svg>
+              {t("pages.dashboard.addSystem")}
             </button>
           )}
           {editMode && (
