@@ -675,8 +675,29 @@ export class SSHConnectionManager {
     host: string,
     port: number
   ): Promise<ClientChannel> {
+    const timeoutSeconds = this.defaultTimeout;
     return new Promise((resolve, reject) => {
+      let settled = false;
+      // The jump host's sshd answers the channel open only once its own TCP
+      // connect to the target finishes. A firewall that drops packets keeps
+      // that pending for minutes, so bound it like any other connect.
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const error: SSHConnectionError = new Error(
+          `Jump host could not reach ${host}:${port} within ${timeoutSeconds}s. Check that the jump host can connect to this address.`
+        );
+        error.level = "client-timeout";
+        reject(error);
+      }, timeoutSeconds * 1000);
       conn.forwardOut("127.0.0.1", 0, host, port, (err, stream) => {
+        if (settled) {
+          // The attempt already timed out; close a late channel.
+          stream?.close();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
         if (err || !stream) {
           reject(err ?? new Error("Failed to open ProxyJump forward stream"));
           return;

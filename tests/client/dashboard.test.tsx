@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 const {
   mockUseDashboardStats,
   mockUseDashboardSystems,
+  mockUseDashboardLinkLookup,
   mockUseRefreshCache,
   mockUseUpgradeAllBatch,
   mockUseDashboardGroups,
@@ -24,6 +25,7 @@ const {
 } = vi.hoisted(() => ({
   mockUseDashboardStats: vi.fn(),
   mockUseDashboardSystems: vi.fn(),
+  mockUseDashboardLinkLookup: vi.fn(),
   mockUseRefreshCache: vi.fn(),
   mockUseUpgradeAllBatch: vi.fn(),
   mockUseDashboardGroups: vi.fn(),
@@ -44,6 +46,7 @@ const {
 vi.mock("../../client/lib/dashboard", () => ({
   useDashboardStats: mockUseDashboardStats,
   useDashboardSystems: mockUseDashboardSystems,
+  useDashboardLinkLookup: mockUseDashboardLinkLookup,
 }));
 
 vi.mock("../../client/lib/updates", () => ({
@@ -66,6 +69,15 @@ vi.mock("../../client/lib/systems", () => ({
   useDismissGroupPostUpgradePending: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateDashboardGroupScripts: () => ({ mutate: vi.fn(), isPending: false }),
   useSystems: () => ({ data: [] }),
+  useFetchSystem: () => vi.fn(),
+  useCreateSystem: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateSystem: () => ({ mutate: vi.fn(), isPending: false }),
+  useDeleteSystem: () => ({ mutate: vi.fn(), isPending: false }),
+  useSudoersPreview: () => ({ data: undefined, isLoading: false }),
+}));
+
+vi.mock("../../client/lib/settings", () => ({
+  useSettings: () => ({ data: undefined }),
 }));
 
 vi.mock("../../client/context/ToastContext", () => ({
@@ -108,6 +120,7 @@ import Dashboard, {
   isSystemInUpgradeScope,
   isUpgradeAllSubmitDisabled,
   isUpgradePresetSelected,
+  selectDashboardSystems,
   UpgradeModalGroupHeading,
 } from "../../client/pages/Dashboard";
 import {
@@ -133,6 +146,7 @@ function hasDisabledAttribute(tag: string): boolean {
 describe("Dashboard", () => {
   beforeEach(() => {
     mockUseAuth.mockReturnValue({ isReadOnly: false });
+    mockUseDashboardLinkLookup.mockReturnValue({ lookup: null, retry: vi.fn() });
     mockUseDashboardStats.mockReturnValue({
       data: {
         total: 1,
@@ -267,6 +281,69 @@ describe("Dashboard", () => {
     expect(html).not.toContain("Edit mode");
   });
 
+  test("opens the add system form from the empty dashboard instead of linking away", () => {
+    mockUseDashboardSystems.mockReturnValue({ ...mockUseDashboardSystems(), data: [] });
+
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <Dashboard />
+      </MemoryRouter>,
+    );
+
+    expect(html).toContain("No systems configured yet");
+    expect(getOpeningButtonTag(html, "Add System")).toContain('type="button"');
+    expect(html).not.toContain('href="/systems"');
+  });
+
+  test("offers adding systems always and editing them in edit mode, never to read-only users", () => {
+    const systems = mockUseDashboardSystems().data as System[];
+    const render = (editMode: boolean, canEdit = true, loadingSystemId: number | null = null) => renderToStaticMarkup(
+      <DashboardSystemGroups
+        systems={systems}
+        groups={[]}
+        ungroupedSortOrder={0}
+        ungroupedUpdatePriority={99}
+        editMode={editMode}
+        canEdit={canEdit}
+        onToggleEditMode={vi.fn()}
+        onCreateGroup={vi.fn()}
+        onAddSystem={canEdit ? vi.fn() : undefined}
+        onSystemAction={canEdit ? vi.fn() : undefined}
+        loadingSystemId={loadingSystemId}
+        onRenameGroup={vi.fn()}
+        onDeleteGroup={vi.fn()}
+        saveGroupOrder={vi.fn()}
+        saveGroupUpdatePriority={vi.fn()}
+        saveSystemUpdatePriority={vi.fn()}
+        saveSystemUpgradeAllExclusion={vi.fn()}
+        saveSystemPlacements={vi.fn()}
+        onError={vi.fn()}
+        renderSystem={(system) => <span>{system.name}</span>}
+      />,
+    );
+
+    const editing = render(true);
+    expect(editing).toContain("Add System");
+    expect(editing).toContain('aria-label="Edit system Alpha"');
+    // The card has the system page's split button: edit plus a menu with the other actions.
+    expect(editing).toContain('aria-label="More actions for Alpha"');
+    expect(editing).toContain('aria-haspopup="menu"');
+    expect(hasDisabledAttribute(getOpeningButtonTag(render(true, true, 1), 'aria-label="More actions for Alpha"'))).toBe(true);
+    expect(render(true, true, 1)).toMatch(/aria-label="Edit system Alpha"[^>]*>\s*<span class="spinner/);
+    expect(hasDisabledAttribute(getOpeningButtonTag(render(true, true, 1), 'aria-label="Edit system Alpha"'))).toBe(true);
+
+    // Adding a system is not a layout change, so the button is there outside Edit mode too.
+    const viewing = render(false);
+    expect(viewing).toContain("Add System");
+    expect(getOpeningButtonTag(viewing, "Add System")).toContain('type="button"');
+    expect(viewing).not.toContain("Edit system Alpha");
+    expect(viewing).not.toContain("More actions for Alpha");
+
+    const readOnly = render(true, false);
+    expect(readOnly).not.toContain("Add System");
+    expect(readOnly).not.toContain("Edit system Alpha");
+  });
+
   test("keeps the Upgrade All launcher available when no systems currently qualify", () => {
     const current = mockUseDashboardSystems();
     mockUseDashboardSystems.mockReturnValue({
@@ -321,6 +398,151 @@ describe("Dashboard", () => {
     expect(html).toContain('aria-label="Alpha: Available Updates"');
     expect(html).toContain('aria-label="Alpha: Installed Packages"');
     expect(html).toContain('aria-label="Alpha: Activity"');
+  });
+
+  test("shows hidden systems only in Edit mode and for searches that look for them", () => {
+    const systems = [{ id: 1, hidden: 0 }, { id: 2, hidden: 1 }];
+    const ids = (editMode: boolean, search = "") =>
+      selectDashboardSystems(systems, { editMode, search }).map((system) => system.id);
+    expect(ids(false)).toEqual([1]);
+    expect(ids(true)).toEqual([1, 2]);
+    expect(ids(false, "is:hidden")).toEqual([1, 2]);
+    expect(ids(false, "is:updates")).toEqual([1]);
+    // A search turns Edit mode off, so a status filter leaves hidden systems out again.
+    expect(ids(true, "is:updates")).toEqual([1]);
+  });
+
+  test("leaves hidden systems out until a search or is:hidden asks for them", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    mockUseDashboardSystems.mockReturnValue({
+      data: [base, { ...base, id: 2, name: "Shadow", hostname: "shadow.local", hidden: 1 }],
+      dataUpdatedAt: Date.now(),
+    });
+    const render = (entry: string) =>
+      renderToStaticMarkup(<MemoryRouter initialEntries={[entry]}><Dashboard /></MemoryRouter>);
+
+    expect(render("/dashboard")).not.toContain("Shadow");
+
+    const hiddenOnly = render("/dashboard?search=is%3Ahidden");
+    expect(hiddenOnly).toContain("Shadow");
+    expect(hiddenOnly).toContain(">Hidden<");
+    expect(hiddenOnly).not.toContain('href="/systems/1"');
+    // Hidden cards get a dashed border.
+    expect(hiddenOnly).toMatch(/class="[^"]*border-dashed[^"]*"><a[^>]*href="\/systems\/2"/);
+
+    expect(render("/dashboard?search=shad")).toContain("Shadow");
+    expect(render("/dashboard?search=is%3Aupdates")).not.toContain("Shadow");
+  });
+
+  test("lists exact host matches from host= links and keeps them in the search field", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    mockUseDashboardSystems.mockReturnValue({
+      data: [base, { ...base, id: 2, name: "Alpha Mirror", hostname: "alpha.local.example" }],
+      dataUpdatedAt: Date.now(),
+    });
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={["/dashboard?host=ALPHA.local"]}><Dashboard /></MemoryRouter>,
+    );
+    expect(html).toContain('value="host:ALPHA.local"');
+    expect(html).toContain('href="/systems/1"');
+    expect(html).not.toContain('href="/systems/2"');
+  });
+
+  test("shows host key, jump host and package issue badges and finds systems by them", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    mockUseDashboardSystems.mockReturnValue({
+      data: [
+        { ...base, hostKeyStatus: "verified", proxyJumpChain: [], packageIssueCount: 0 },
+        { ...base, id: 2, name: "Pending", hostKeyStatus: "needs_approval", proxyJumpChain: [], packageIssueCount: 0 },
+        { ...base, id: 3, name: "Unverified", hostKeyStatus: "verification_disabled", proxyJumpChain: [], packageIssueCount: 0 },
+        { ...base, id: 4, name: "Behind", hostKeyStatus: "verified", proxyJumpChain: [{ id: 9, name: "Bastion" }], packageIssueCount: 0 },
+        { ...base, id: 5, name: "Broken", hostKeyStatus: "verified", proxyJumpChain: [], packageIssueCount: 2 },
+      ],
+      dataUpdatedAt: Date.now(),
+    });
+    const render = (entry: string) =>
+      renderToStaticMarkup(<MemoryRouter initialEntries={[entry]}><Dashboard /></MemoryRouter>);
+    const cardIds = (html: string) =>
+      [...html.matchAll(/<a class="block p-4 rounded-xl" href="\/systems\/(\d+)"/g)].map((match) => Number(match[1]));
+
+    const html = render("/dashboard");
+    expect(html).toContain(">Needs approval<");
+    expect(html).toContain(">Verification off<");
+    expect(html).toContain(">via Bastion<");
+    expect(html).toContain(">pkg issue<");
+    // A verified host key is the norm and gets no badge.
+    expect(html).not.toContain(">Approved<");
+
+    expect(cardIds(render("/dashboard?search=needs%20approval"))).toEqual([2]);
+    expect(cardIds(render("/dashboard?search=verification%20off"))).toEqual([3]);
+    expect(cardIds(render("/dashboard?search=bastion"))).toEqual([4]);
+    expect(cardIds(render("/dashboard?search=pkg%20issue"))).toEqual([5]);
+  });
+
+  test("redirects dashboard links with redirect=1 only when the link's own lookup finds exactly one system", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    const fresh = [
+      base,
+      { ...base, id: 2, name: "Alpha Flatpak", hostname: "alpha.local", hidden: 1 },
+      { ...base, id: 3, name: "Gamma", hostname: "gamma.local", hidden: 1 },
+    ];
+    // The cache still gives gamma.local to another system: only the lookup counts.
+    mockUseDashboardSystems.mockReturnValue({
+      data: [{ ...base, id: 9, name: "Old Gamma", hostname: "gamma.local" }],
+      dataUpdatedAt: Date.now(),
+    });
+    mockUseDashboardLinkLookup.mockImplementation((linkKey: string | null) => ({
+      lookup: linkKey !== null ? { status: "done", systems: fresh } : null,
+      retry: vi.fn(),
+    }));
+    const render = (entry: string) =>
+      renderToStaticMarkup(<MemoryRouter initialEntries={[entry]}><Dashboard /></MemoryRouter>);
+
+    // A single match, hidden or not, renders the redirect instead of the dashboard.
+    for (const entry of ["/dashboard?host=gamma.local&redirect=1", "/dashboard?search=flatpak&redirect=true"]) {
+      expect(render(entry), entry).not.toContain('aria-label="Search systems"');
+    }
+    expect(mockUseDashboardLinkLookup).toHaveBeenCalledWith(expect.any(String));
+    // Several matches, including hidden ones, open the filtered dashboard.
+    expect(render("/dashboard?host=alpha.local&redirect=1")).toContain('aria-label="Search systems"');
+    // Without redirect=1 nothing redirects, and the dashboard shows the cached systems.
+    const plain = render("/dashboard?host=gamma.local");
+    expect(plain).toContain('aria-label="Search systems"');
+    expect(plain).toContain('href="/systems/9"');
+  });
+
+  test("shows the link's lookup state, not cached systems or the empty state, until it ends", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    const render = (status: "pending" | "failed", cached: System[]) => {
+      mockUseDashboardSystems.mockReturnValue({ data: cached, dataUpdatedAt: Date.now() });
+      mockUseDashboardLinkLookup.mockReturnValue({ lookup: { status }, retry: vi.fn() });
+      return renderToStaticMarkup(
+        <MemoryRouter initialEntries={["/dashboard?host=gamma.local&redirect=1"]}><Dashboard /></MemoryRouter>,
+      );
+    };
+    const cached = [{ ...base, id: 3, name: "Gamma", hostname: "gamma.local" }];
+
+    const pending = render("pending", cached);
+    expect(pending).toContain('role="status"');
+    expect(pending).toContain('aria-label="Search systems"');
+    expect(pending).not.toContain('href="/systems/3"');
+
+    const failed = render("failed", cached);
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain("Try again");
+    expect(failed).not.toContain('href="/systems/3"');
+
+    // With nothing cached, the lookup state stands in for "No systems configured yet".
+    for (const status of ["pending", "failed"] as const) {
+      const html = render(status, []);
+      expect(html).toContain(status === "pending" ? 'role="status"' : "Try again");
+      expect(html).not.toContain("No systems configured yet");
+    }
+    const noLink = (() => {
+      mockUseDashboardLinkLookup.mockReturnValue({ lookup: null, retry: vi.fn() });
+      return renderToStaticMarkup(<MemoryRouter initialEntries={["/dashboard"]}><Dashboard /></MemoryRouter>);
+    })();
+    expect(noLink).toContain("No systems configured yet");
   });
 
   test("filters dashboard groups, reveals collapsed matches, and disables editing during search", () => {

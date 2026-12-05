@@ -365,3 +365,52 @@ describe("SSHConnectionManager host-key aggregation", () => {
     expect(approved.success).toBe(true);
   });
 });
+
+describe("SSHConnectionManager ProxyJump forward stream", () => {
+  test("times out when the jump host never answers the channel open", async () => {
+    initEncryptor(randomBytes(32).toString("base64"));
+    const manager = initSSHManager(1, 0.05, 1, getEncryptor());
+    let lateCallback: ((err: Error | undefined, stream: unknown) => void) | undefined;
+    const lateStream = { closed: false, close() { this.closed = true; } };
+    const jumpClient = {
+      forwardOut: (
+        _srcIP: string,
+        _srcPort: number,
+        _dstIP: string,
+        _dstPort: number,
+        callback: (err: Error | undefined, stream: unknown) => void,
+      ) => {
+        lateCallback = callback;
+      },
+    };
+
+    await expect(
+      (manager as any).openForwardStream(jumpClient, "10.0.0.5", 2222)
+    ).rejects.toThrow("Jump host could not reach 10.0.0.5:2222 within 0.05s");
+
+    // A channel that opens after the timeout is closed, not leaked.
+    lateCallback?.(undefined, lateStream);
+    expect(lateStream.closed).toBe(true);
+  });
+
+  test("resolves with the stream when the channel opens in time", async () => {
+    initEncryptor(randomBytes(32).toString("base64"));
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    const stream = { close() {} };
+    const jumpClient = {
+      forwardOut: (
+        _srcIP: string,
+        _srcPort: number,
+        _dstIP: string,
+        _dstPort: number,
+        callback: (err: Error | undefined, stream: unknown) => void,
+      ) => {
+        callback(undefined, stream);
+      },
+    };
+
+    await expect(
+      (manager as any).openForwardStream(jumpClient, "10.0.0.5", 2222)
+    ).resolves.toBe(stream);
+  });
+});

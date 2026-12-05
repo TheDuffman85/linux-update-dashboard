@@ -5,8 +5,9 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { hiddenUpdates, settings, systems, updateCache, updateHistory } from "../../server/db/schema";
+import { dashboardGroups, hiddenUpdates, packageManagerIssues, settings, systems, updateCache, updateHistory } from "../../server/db/schema";
 import dashboardRoutes from "../../server/routes/dashboard";
+import { listSystems, listVisibleSystems } from "../../server/services/system-service";
 import { initEncryptor } from "../../server/security";
 import { eq } from "drizzle-orm";
 
@@ -65,6 +66,85 @@ describe("dashboard routes", () => {
     const systemsBody = await systemsRes.json();
     expect(systemsBody.systems).toHaveLength(1);
     expect(systemsBody.systems[0].name).toBe("Visible");
+  });
+
+  test("adds hidden systems to the dashboard systems with scope=all", async () => {
+    const base = { port: 22, authType: "password", username: "root", isReachable: 1 } as const;
+    getDb().insert(systems).values([
+      { ...base, name: "Visible", hostname: "visible.local", hidden: 0 },
+      { ...base, name: "Hidden", hostname: "hidden.local", hidden: 1 },
+    ]).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const body = await (await app.request("/api/dashboard/systems?scope=all")).json();
+    expect(body.systems.map((system: { name: string; hidden: number }) => [system.name, system.hidden]))
+      .toEqual([["Hidden", 1], ["Visible", 0]]);
+  });
+
+  test("never sends stored credentials or host keys, hidden systems included", async () => {
+    const base = { port: 22, authType: "password", username: "root" } as const;
+    const secrets = {
+      encryptedPassword: "enc-password",
+      encryptedPrivateKey: "enc-private-key",
+      encryptedKeyPassphrase: "enc-passphrase",
+      encryptedSudoPassword: "enc-sudo",
+      trustedHostKey: "AAAAC3NzaC1lZDI1NTE5AAAA",
+      trustedHostKeyAlgorithm: "ssh-ed25519",
+      lastNotifiedHash: "notified-hash",
+    };
+    // A custom field saved as plain text, as before the field became a secret.
+    const pkgManagerConfigs = JSON.stringify({
+      apt: { defaultUpgradeMode: "full-upgrade", autoHideKeptBackUpdates: true },
+      dnf: { defaultUpgradeMode: "distro-sync" },
+      custom: { token: "plain-secret" },
+    });
+    getDb().insert(systems).values([
+      { ...base, ...secrets, pkgManagerConfigs, name: "Visible", hostname: "visible.local", hidden: 0 },
+      { ...base, ...secrets, pkgManagerConfigs, name: "Hidden", hostname: "hidden.local", hidden: 1 },
+    ]).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const body = await (await app.request("/api/dashboard/systems?scope=all")).json();
+    expect(body.systems).toHaveLength(2);
+    for (const system of body.systems) {
+      for (const field of Object.keys(secrets).filter((key) => key !== "trustedHostKeyAlgorithm")) {
+        expect(system).not.toHaveProperty(field);
+      }
+      expect(system.trustedHostKeyAlgorithm).toBe("ssh-ed25519");
+      // Only what the dashboard reads: the default upgrade modes.
+      // A JSON string, as API clients have always read it.
+      expect(JSON.parse(system.pkgManagerConfigs)).toEqual({
+        apt: { defaultUpgradeMode: "full-upgrade" },
+        dnf: { defaultUpgradeMode: "distro-sync" },
+      });
+    }
+    expect(JSON.stringify(body)).not.toMatch(/enc-|AAAAC3Nza|notified-hash|plain-secret/);
+  });
+
+  test("lists systems everywhere in dashboard order, whatever their stored sort order", async () => {
+    const db = getDb();
+    const [second, first] = db.insert(dashboardGroups).values([
+      { name: "Second", sortOrder: 1 },
+      { name: "First", sortOrder: 0 },
+    ]).returning({ id: dashboardGroups.id }).all();
+    db.insert(settings).values({ key: "dashboard_ungrouped_sort_order", value: "2" }).run();
+    const base = { port: 22, authType: "password", username: "root" } as const;
+    db.insert(systems).values([
+      { ...base, name: "Loose", hostname: "a.local", sortOrder: 0, dashboardGroupId: null, dashboardOrder: 0 },
+      { ...base, name: "Second B", hostname: "b.local", sortOrder: 1, dashboardGroupId: second.id, dashboardOrder: 1 },
+      { ...base, name: "Second A", hostname: "c.local", sortOrder: 2, dashboardGroupId: second.id, dashboardOrder: 0, hidden: 1 },
+      { ...base, name: "First", hostname: "d.local", sortOrder: 3, dashboardGroupId: first.id, dashboardOrder: 0 },
+    ]).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const expected = ["First", "Second A", "Second B", "Loose"];
+    expect(listSystems().map((system) => system.name)).toEqual(expected);
+    expect(listVisibleSystems().map((system) => system.name)).toEqual(expected.filter((name) => name !== "Second A"));
+    const body = await (await app.request("/api/dashboard/systems?scope=all")).json();
+    expect(body.systems.map((system: { name: string }) => system.name)).toEqual(expected);
   });
 
   test("counts systems with services that need a restart", async () => {
@@ -127,6 +207,50 @@ describe("dashboard routes", () => {
     expect(systemsBody.systems[0].updateCount).toBe(2);
     expect(systemsBody.systems[0].securityCount).toBe(1);
     expect(systemsBody.systems[0].keptBackCount).toBe(1);
+  });
+
+  test("includes host key status, jump host chain and package issue count in dashboard systems", async () => {
+    const db = getDb();
+    const base = { port: 22, authType: "password", username: "root", isReachable: 1 } as const;
+    const bastion = db.insert(systems).values({
+      ...base,
+      name: "Bastion",
+      hostname: "bastion.local",
+      trustedHostKey: "AAAAC3NzaC1lZDI1NTE5AAAAIbastion",
+      trustedHostKeyAlgorithm: "ssh-ed25519",
+    }).returning({ id: systems.id }).get();
+    const behind = db.insert(systems).values({
+      ...base,
+      name: "Behind",
+      hostname: "behind.local",
+      proxyJumpSystemId: bastion.id,
+    }).returning({ id: systems.id }).get();
+    db.insert(systems).values({
+      ...base,
+      name: "Unverified",
+      hostname: "unverified.local",
+      hostKeyVerificationEnabled: 0,
+    }).run();
+    db.insert(packageManagerIssues).values({
+      systemId: behind.id,
+      pkgManager: "apt",
+      issueKey: "dpkg-interrupted",
+      title: "dpkg was interrupted",
+      message: "Run dpkg --configure -a",
+    }).run();
+
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+
+    const body = await (await app.request("/api/dashboard/systems")).json();
+    const byName = new Map(body.systems.map((system: { name: string }) => [system.name, system]));
+    expect(byName.get("Bastion")).toMatchObject({ hostKeyStatus: "verified", proxyJumpChain: [], packageIssueCount: 0 });
+    expect(byName.get("Behind")).toMatchObject({
+      hostKeyStatus: "needs_approval",
+      proxyJumpChain: [{ id: bastion.id, name: "Bastion" }],
+      packageIssueCount: 1,
+    });
+    expect(byName.get("Unverified")).toMatchObject({ hostKeyStatus: "verification_disabled", packageIssueCount: 0 });
   });
 
   test("excludes active hidden updates from dashboard counts", async () => {

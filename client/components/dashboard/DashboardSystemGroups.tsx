@@ -9,8 +9,8 @@ import type { DashboardGroup, System } from "../../lib/systems";
 import { getDashboardGroupScript } from "../../lib/group-scripts";
 import { useI18n } from "../../lib/i18n";
 import { Badge } from "../Badge";
-import { filterSystems } from "../../lib/system-search";
-import { filterSystemsByStatus, parseDashboardSearch } from "../../lib/dashboard-search";
+import { filterDashboardSystems } from "../../lib/dashboard-search";
+import { SystemActionsMenu, type SystemAction } from "../systems/SystemActions";
 import { hasCheckIssue, hasGroupRecoveryWarning, hasLifecycleWarning, isSystemUpToDate } from "../../lib/system-status";
 
 const COLLAPSED_GROUPS_STORAGE_KEY = "ludash.dashboard.collapsed-groups";
@@ -189,8 +189,12 @@ export function DashboardSystemGroups({
   canEdit = true,
   search = "",
   searchControl,
+  resultsOverride,
   onToggleEditMode,
   onCreateGroup,
+  onAddSystem,
+  onSystemAction,
+  loadingSystemId = null,
   onRenameGroup,
   onDeleteGroup,
   onUpgradeGroup,
@@ -216,8 +220,16 @@ export function DashboardSystemGroups({
   canEdit?: boolean;
   search?: string;
   searchControl?: ReactNode;
+  /** Shown in place of the systems, say while a link's lookup is still pending. */
+  resultsOverride?: ReactNode;
   onToggleEditMode: () => void;
   onCreateGroup: () => void;
+  /** Opens the add system form from edit mode. */
+  onAddSystem?: () => void;
+  /** Runs an action from a card's system actions in edit mode: edit, duplicate, delete, and so on. */
+  onSystemAction?: (action: SystemAction) => void;
+  /** The system whose settings are loading before its form opens. */
+  loadingSystemId?: number | null;
   onRenameGroup: (group: DashboardGroup) => void;
   onDeleteGroup: (group: DashboardGroup) => void;
   onUpgradeGroup?: (groupId: number | null, name: string) => void;
@@ -323,10 +335,10 @@ export function DashboardSystemGroups({
     localUngroupedUpdatePriority,
     t,
   ]);
-  const matchingSystems = useMemo(() => {
-    const { filters, text } = parseDashboardSearch(search);
-    return filterSystems(filterSystemsByStatus(localSystems, filters), text, t);
-  }, [localSystems, search, t]);
+  const matchingSystems = useMemo(
+    () => filterDashboardSystems(localSystems, search, t),
+    [localSystems, search, t],
+  );
   const matchingSystemIds = new Set(matchingSystems.map((system) => system.id));
   const visibleSections = searchActive
     ? sections.map((section) => ({
@@ -1318,7 +1330,9 @@ export function DashboardSystemGroups({
                     <div
                       data-dashboard-system-actions
                       draggable={false}
-                      className="flex min-w-0 flex-1 items-center gap-0.5"
+                      // Keeps its width, so on narrow cards the controls on the right wrap
+                      // to a new line instead of covering these buttons.
+                      className="flex shrink-0 items-center gap-0.5"
                     >
                       <div
                         data-dashboard-system-drag-handle
@@ -1400,8 +1414,20 @@ export function DashboardSystemGroups({
                           />
                         </svg>
                       </button>
+                      {onSystemAction && (
+                        <div className="ml-1">
+                          <SystemActionsMenu
+                            system={system}
+                            onSelect={onSystemAction}
+                            align="left"
+                            size="compact"
+                            loading={loadingSystemId === system.id}
+                            disabled={loadingSystemId !== null}
+                          />
+                        </div>
+                      )}
                     </div>
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                       {system.readOnly !== 1 && renderSystemUpgradeAllPreselectionControl(system)}
                       {renderSystemUpdatePriorityControl(system)}
                     </div>
@@ -1458,7 +1484,7 @@ export function DashboardSystemGroups({
             {searchControl}
           </div>
         )}
-        <div className={`flex flex-wrap items-center justify-end gap-2 ${searchControl ? "ml-auto shrink-0" : "flex-1"}`}>
+        <div className={`flex flex-wrap items-center justify-end gap-2 ${searchControl ? "ml-auto min-w-0 max-w-full shrink-0" : "min-w-0 flex-1"}`}>
           {editMode && (
             <button
               type="button"
@@ -1552,6 +1578,35 @@ export function DashboardSystemGroups({
                 : t("pages.dashboard.collapseAllGroups")}
             </button>
           )}
+          {/* Adding a system is not a layout change, so it stays outside Edit mode. */}
+          {canEdit && onAddSystem && (
+            <button
+              type="button"
+              onClick={onAddSystem}
+              // Outside Edit mode it matches the plain toolbar links beside it.
+              className={`inline-flex items-center gap-1.5 rounded-lg font-medium transition-colors ${
+                editMode
+                  ? "h-9 border border-blue-200 bg-white px-3 text-xs text-slate-700 shadow-sm hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  : "h-8 px-2 text-[11px] text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+              }`}
+            >
+              <svg
+                className={editMode ? "h-4 w-4" : "h-3.5 w-3.5"}
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 5v14m-7-7h14"
+                />
+              </svg>
+              {t("pages.dashboard.addSystem")}
+            </button>
+          )}
           {canEdit && (
           <button
             type="button"
@@ -1589,7 +1644,9 @@ export function DashboardSystemGroups({
           )}
         </div>
       </div>
-      {searchActive && matchingSystems.length === 0 ? (
+      {resultsOverride ? (
+        resultsOverride
+      ) : searchActive && matchingSystems.length === 0 ? (
         <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
           {t("pages.systemsList.noSystemsMatchSearch")}
         </div>

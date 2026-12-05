@@ -1,6 +1,6 @@
 {
   "source": "https://endoflife.date/api",
-  "generatedAt": "2026-11-29T23:15:12.260Z",
+  "generatedAt": "2026-12-04T21:25:56.783Z",
   "catalog": {
     "ubuntu": {
       "label": "Ubuntu",
@@ -600,6 +600,10 @@
     "alpine": {
       "label": "Alpine Linux",
       "entries": [
+        {
+          "cycle": "3.25",
+          "eol": "2028-11-01"
+        },
         {
           "cycle": "3.24",
           "eol": "2028-06-01"

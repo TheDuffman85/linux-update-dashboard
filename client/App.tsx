@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef } from "react";
-import { Routes, Route, Navigate } from "react-router";
+import { Routes, Route, Navigate, useLocation } from "react-router";
 import { BackToTop } from "./components/BackToTop";
 import { useAuth } from "./context/AuthContext";
 import { useToast } from "./context/ToastContext";
@@ -11,18 +11,33 @@ import {
 } from "./lib/i18n";
 import { useUpdatePreferences, useUpdateSettings } from "./lib/settings";
 import { useDocumentBranding } from "./lib/branding";
+import { quoteDashboardSearchText } from "./lib/dashboard-search";
 
 const Login = lazy(() => import("./pages/Login"));
 const Setup = lazy(() => import("./pages/Setup"));
 const PasswordChange = lazy(() => import("./pages/PasswordChange"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
-const SystemsList = lazy(() => import("./pages/SystemsList"));
 const SystemDetail = lazy(() => import("./pages/SystemDetail"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Notifications = lazy(() => import("./pages/Notifications"));
 const Schedules = lazy(() => import("./pages/Schedules"));
 const Credentials = lazy(() => import("./pages/Credentials"));
 const Scripts = lazy(() => import("./pages/Scripts"));
+
+// The Systems page was merged into the dashboard, which takes the same
+// host=, search= and redirect=1 parameters, so old links keep working. The
+// Systems page searched for `search=` as plain text: terms the dashboard would
+// read as filters (`is:updates`, `host:prod`) are quoted to keep that meaning.
+export function SystemsRedirect() {
+  const { search, hash } = useLocation();
+  const params = new URLSearchParams(search);
+  const legacySearch = params.get("search");
+  if (legacySearch === null) {
+    return <Navigate to={{ pathname: "/dashboard", search, hash }} replace />;
+  }
+  params.set("search", quoteDashboardSearchText(legacySearch));
+  return <Navigate to={{ pathname: "/dashboard", search: `?${params}`, hash }} replace />;
+}
 
 function PageLoader({ message }: { message?: string }) {
   return (
@@ -192,14 +207,7 @@ export default function App() {
             </AuthGuard>
           }
         />
-        <Route
-          path="/systems"
-          element={
-            <AuthGuard>
-              <SystemsList />
-            </AuthGuard>
-          }
-        />
+        <Route path="/systems" element={<SystemsRedirect />} />
         <Route
           path="/systems/:id"
           element={

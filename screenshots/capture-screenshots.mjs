@@ -291,9 +291,16 @@ async function main() {
       await screenshot(cdp, "1.png");
 
       await clickByText(cdp, "Edit mode");
+      await clickFirst(cdp, "button[aria-label='More actions for web-01']");
+      // The menu focuses its first item; a scripted click shows that as a keyboard focus ring.
+      await evaluate(cdp, "document.activeElement?.blur(), true");
+      await screenshot(cdp, "3.png");
+      await clickFirst(cdp, "button[aria-label='More actions for web-01']");
+
       await clickByText(cdp, "Group badges");
-      await screenshot(cdp, "14.png");
+      await clickByText(cdp, "Group upgrade");
       await clickByText(cdp, "Done");
+      await screenshot(cdp, "14.png");
 
       await clickByText(cdp, "Upgrade All");
       await screenshot(cdp, "12.png");
@@ -304,9 +311,7 @@ async function main() {
       await clickByText(cdp, "Sudoers Setup");
       await screenshot(cdp, "13.png");
 
-      await navigate(cdp, "/systems");
-      await screenshot(cdp, "3.png");
-
+      await navigate(cdp, "/systems/1");
       await clickFirst(cdp, "button[title='Edit system']");
       await screenshot(cdp, "4.png");
 

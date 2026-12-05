@@ -36,7 +36,7 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Package details:** one-line package descriptions in the update and installed-package lists, and a details view per package (description, homepage, license, size) read live from the host without sudo. See [Package details](#package-details).
 - **Repository sources:** view each system's APT, DNF/YUM, Pacman, APK, and Flatpak repository files with credentials masked, and optionally edit them through `sudoedit` with a diff review and activity history.
 - **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, remote reboot, and [custom actions](#custom-actions) of your own in the system menu.
-- **Dashboard organization:** create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
+- **Dashboard organization:** add and edit systems right from the dashboard, create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
 - **Per-system controls:** [read-only systems](#read-only-systems) that are only checked, hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
 - **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, run pre- and post-upgrade scripts around upgrades, and add custom actions to the system menu, on all systems or selected ones.
 - **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), custom action, and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
@@ -51,34 +51,34 @@ A self-hosted web app for managing Linux package updates across multiple servers
 
 <p>
   <a href="screenshots/1.png"><img src="screenshots/1.png" alt="Dashboard" width="48%"></a>
+  <a href="screenshots/3.png"><img src="screenshots/3.png" alt="Dashboard Edit mode with system actions, priorities, and a hidden system" width="48%"></a>
+</p>
+<p>
+  <a href="screenshots/14.png"><img src="screenshots/14.png" alt="Dashboard groups with status badges and group upgrades" width="48%"></a>
   <a href="screenshots/12.png"><img src="screenshots/12.png" alt="Upgrade All Systems" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/3.png"><img src="screenshots/3.png" alt="Systems List" width="48%"></a>
+  <a href="screenshots/2.png"><img src="screenshots/2.png" alt="System Detail" width="48%"></a>
   <a href="screenshots/4.png"><img src="screenshots/4.png" alt="Edit System" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/2.png"><img src="screenshots/2.png" alt="System Detail" width="48%"></a>
   <a href="screenshots/13.png"><img src="screenshots/13.png" alt="Sudoers Setup" width="48%"></a>
+  <a href="screenshots/11.png"><img src="screenshots/11.png" alt="Scripts" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/5.png"><img src="screenshots/5.png" alt="Credentials" width="48%"></a>
   <a href="screenshots/6.png"><img src="screenshots/6.png" alt="Add Credential" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/10.png"><img src="screenshots/10.png" alt="Schedules" width="48%"></a>
   <a href="screenshots/7.png"><img src="screenshots/7.png" alt="Notifications" width="48%"></a>
-</p>
-<p>
   <a href="screenshots/8.png"><img src="screenshots/8.png" alt="Add Notification" width="48%"></a>
-  <a href="screenshots/11.png"><img src="screenshots/11.png" alt="Scripts" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/9.png"><img src="screenshots/9.png" alt="Settings" width="48%"></a>
   <a href="screenshots/15.png"><img src="screenshots/15.png" alt="API tokens with permissions" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/14.png"><img src="screenshots/14.png" alt="Dashboard groups with upgrade priorities and status badges" width="48%"></a>
+  <a href="screenshots/10.png"><img src="screenshots/10.png" alt="Schedules" width="48%"></a>
 </p>
 
 > [!CAUTION]
@@ -311,21 +311,23 @@ The endpoint catalog lives in [API.md](API.md).
 
 ### Linking to systems
 
-Each system's page lives at `{LUDASH_BASE_URL}/systems/<id>`. To link to systems from another tool, such as a monitoring dashboard or a wiki, without looking up their IDs, open the systems list with one of these parameters:
+Each system's page lives at `{LUDASH_BASE_URL}/systems/<id>`. To link to systems from another tool, such as a monitoring dashboard or a wiki, without looking up their IDs, open the dashboard with one of these parameters:
 
 | Parameter | Effect |
 |---|---|
-| `host=<hostname>` | Lists the systems whose hostname or `hostname:port` matches the value exactly, ignoring case. System names are not matched. |
-| `search=<text>` | Opens the list with that text in the search field, matching the same columns as typing it there. |
-| `redirect=1` | Together with `host` or `search`: opens the system's page directly when exactly one system matches. With no match or several matches, the filtered list opens instead. |
+| `host=<hostname>` | Shows the systems whose hostname or `hostname:port` matches the value exactly, ignoring case. System names are not matched. It is the same as searching for `host:<hostname>`. |
+| `search=<text>` | Opens the dashboard with that text in the search field, including `is:` and `host:` filters. A term in double quotes, such as `"host:prod"`, is searched for as text. |
+| `redirect=1` | Together with `host` or `search`: opens the system's page directly when exactly one system matches. With no match or several matches, the filtered dashboard opens instead. |
 
 ```text
-{LUDASH_BASE_URL}/systems?host=web1.example.com
-{LUDASH_BASE_URL}/systems?host=web1.example.com:2222&redirect=1
-{LUDASH_BASE_URL}/systems?search=debian
+{LUDASH_BASE_URL}/dashboard?host=web1.example.com
+{LUDASH_BASE_URL}/dashboard?host=web1.example.com:2222&redirect=1
+{LUDASH_BASE_URL}/dashboard?search=debian
 ```
 
-Hostnames are not unique: the same host can be added several times, for example with different users for APT and Flatpak. Such links therefore open the list rather than picking one system. If both `host` and `search` are given, `host` is used. Editing the search field removes `host` and `redirect` from the address, so the current search can be bookmarked or shared.
+Hostnames are not unique: the same host can be added several times, for example with different users for APT and Flatpak. Such links therefore open the filtered dashboard rather than picking one system. Hidden systems are matched too. If both `host` and `search` are given, `host` is used. The search field is kept in the address as `search`, so the current search can be bookmarked or shared; editing it removes `host` and `redirect`.
+
+Links to `{LUDASH_BASE_URL}/systems`, where the former Systems page lived, open the dashboard with the same parameters. That page searched for `search` as plain text, so terms in it that the dashboard would read as filters are quoted on the way.
 
 ### Users and Profile
 
@@ -437,7 +439,7 @@ deb-get needs root for every action, including `show`. The generated sudoers fil
 
 ## Dashboard groups and Upgrade All priorities
 
-Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order.
+Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Other system lists, such as the system pickers of schedules and notifications, follow the same order. The **Add System** button beside the search field adds a system. In Edit mode, each card has the system page's actions: an edit button that opens the system's settings, and a menu with **Duplicate**, **Sudoers setup**, **Repository sources**, and **Delete**.
 
 Each group, including **Ungrouped**, has an **Upgrade priority** from `0` to `99` (default `1`):
 
@@ -455,7 +457,9 @@ Each system has an **Upgrade All** switch in dashboard Edit mode. Turning it off
 
 The **Group badges** toggle adds per-group summaries for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. The **Group upgrade** toggle adds an **Upgrade** button to each group that has systems with updates. Both preferences are stored in the browser and are disabled by default. Groups can be collapsed individually or all at once outside Edit mode without changing their display or upgrade priority.
 
-The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, and `is:unreachable`. Prefix a filter with `-` to exclude those systems. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
+The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, `is:unreachable`, `is:hidden`, `is:hostkey` (a host key that needs approval or has verification turned off), and `is:pkg-issue` (a package manager issue). Prefix a filter with `-` to exclude those systems. `host:<hostname>` shows the systems whose hostname or `hostname:port` matches exactly, ignoring case.
+
+Hidden systems are left out of the dashboard and its status cards, but a text or `host:` search finds them, and `is:hidden` lists them all. Edit mode shows them too, so they can be grouped, moved, and given an upgrade priority. Their cards have a dashed border. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
 
 ## Read-only systems
 
@@ -463,7 +467,7 @@ Turn on **Read-only system** in a system's settings to only monitor it. The dash
 
 This holds everywhere these actions can start:
 
-- The system page shows a read-only notice and hides the actions; dashboard cards and the systems list show a **Read-only** badge.
+- The system page shows a read-only notice and hides the actions; dashboard cards show a **Read-only** badge.
 - **Upgrade All**, group upgrades, and the Upgrade All modal leave the system out.
 - Update schedules still refresh it but do not upgrade it. Autoremove, reboot, and custom action schedules skip it and report `skipped N read-only`.
 - Telegram does not offer it for upgrades, and Home Assistant shows its update entity without an install button.
@@ -547,7 +551,7 @@ Importable custom package-manager bundles live in [`examples/`](examples/), incl
 
 Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{service}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`. Installed-package regexes can also capture a one-line `summary`.
 
-For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. The Systems page has a **Sudoers setup** action that generates a least-privilege `/etc/sudoers.d` allowlist for the selected system. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
+For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. The **Sudoers setup** action, in the actions menu on the system page and on each card in dashboard Edit mode, generates a least-privilege `/etc/sudoers.d` allowlist for the selected system. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
 
 **Read-only lookups** are the one exception to exact, active rules. Some lookups must run as root and take a different argument list every time, such as `deb-get show <app>`. The generated file lists these in their own active section as `<command> *`. Only commands on a fixed allowlist in the dashboard qualify, and only in check or inventory steps. A custom script that passes a variable to any other sudo command still gets a warning instead of a rule.
 
@@ -696,7 +700,7 @@ After an upgrade, running services can keep using the old version of a binary or
 
 Detection is off by default, because without root it needs a sudoers rule (see below). Without that rule, sudo refuses the scan on every refresh and logs each refusal, and many distributions mail root about it. Turn it on with **Enable** in the notice on the system page, or with **Detect services that need a restart** in the system's settings. The notice can be dismissed for one system, or for all systems with **Dismiss for all systems**; **Settings > General > Offer service restart detection** shows it again. Turning detection off discards the system's list.
 
-The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. The same change on a jump host discards the lists of every system that connects through it, and a refresh that was running through the old route is dropped. Dashboard cards and the systems list show the count, and `is:restart` filters for these systems.
+The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. The same change on a jump host discards the lists of every system that connects through it, and a refresh that was running through the old route is dropped. Dashboard cards show the count, and `is:restart` filters for these systems.
 
 Some services are listed but not preselected or counted, because a restart can drop sessions, networking, containers, guests, or cluster membership: D-Bus, `systemd-logind`, gettys, `user@` units, display managers, network services, Docker, containerd, Podman, libvirt, LXC, Proxmox cluster and HA services, Corosync, and `unattended-upgrades`. Edit the **Skip list** on the system page to change this per system. Patterns accept `*` and `?`, and the `.service` suffix is optional. When systemd itself (PID 1) or a process outside a service uses replaced files, the page says so; reboot, or run `systemctl daemon-reexec` for systemd.
 
@@ -739,7 +743,7 @@ updater ALL=(root) NOPASSWD: /usr/sbin/needrestart -b -m a
 
 ## Repository Sources
 
-The **Repository sources** action on the **Systems** page opens a modal with the repository files of the system's active package managers. The files are read over SSH as the SSH user, without sudo, each time the modal is opened or refreshed.
+The **Repository sources** action, in the actions menu on the system page and on each card in dashboard Edit mode, opens a modal with the repository files of the system's active package managers. The files are read over SSH as the SSH user, without sudo, each time the modal is opened or refreshed.
 
 | Manager | Files |
 | ------- | ----- |
@@ -788,7 +792,7 @@ If a sudo password is configured, it is sent only over the live SSH stdin stream
 
 ## Distribution Lifecycle Warnings
 
-The dashboard records `/etc/os-release` fields during refreshes and compares them with a bundled lifecycle catalog. Warnings appear on the dashboard, systems list, and system detail page when a release is near EOL, fully EOL, or in reduced support such as Debian LTS after regular Debian Security Support.
+The dashboard records `/etc/os-release` fields during refreshes and compares them with a bundled lifecycle catalog. Warnings appear on the dashboard and the system detail page when a release is near EOL, fully EOL, or in reduced support such as Debian LTS after regular Debian Security Support.
 
 Lifecycle warnings are shown alongside patch status. A fully patched system still counts as up to date while its release receives updates, including during reduced support such as Debian LTS. Only a fully EOL release is excluded, because a system with no updates available may simply have no more patches coming.
 

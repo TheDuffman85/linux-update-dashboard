@@ -286,19 +286,16 @@ function RepositorySourceFileBlock({
   );
 }
 
-/** Body of the repository sources modal on the Systems page. */
+/** Body of the repository sources modal. */
 export function RepositorySourcesPanel({
   systemId,
   readOnly = false,
   onEditingChange,
-  onOpenSystemSettings,
 }: {
   systemId: number;
   readOnly?: boolean;
   /** Reports whether a file is being edited, e.g. to keep the modal from closing. */
   onEditingChange?: (editing: boolean) => void;
-  /** Opens the system settings, where repository source editing is turned on. */
-  onOpenSystemSettings?: () => void;
 }) {
   const { t } = useI18n();
   const sources = useRepositorySources(systemId);
@@ -334,20 +331,9 @@ export function RepositorySourcesPanel({
       </div>
 
       {!readOnly && data && !data.editingEnabled && data.files.length > 0 ? (
-        <div className="flex flex-col gap-2 rounded-lg border border-border bg-slate-50 dark:bg-slate-800/60 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-slate-600 dark:text-slate-300">
-            {t("components.repositorySources.editingDisabledHint")}
-          </p>
-          {onOpenSystemSettings ? (
-            <button
-              type="button"
-              onClick={onOpenSystemSettings}
-              className={`self-start sm:self-auto shrink-0 ${secondaryButtonClass}`}
-            >
-              {t("components.repositorySources.openSystemSettings")}
-            </button>
-          ) : null}
-        </div>
+        <p className="rounded-lg border border-border bg-slate-50 dark:bg-slate-800/60 p-3 text-sm text-slate-600 dark:text-slate-300">
+          {t("components.repositorySources.editingDisabledHint")}
+        </p>
       ) : null}
 
       {!data && sources.isFetching ? (
