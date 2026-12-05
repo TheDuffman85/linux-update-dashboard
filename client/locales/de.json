@@ -125,7 +125,7 @@
   "components.systemForm.forName": "für {name}",
   "components.systemForm.fromSourceSystem": "(vom Quellsystem)",
   "components.systemForm.hideFromDashboard": "Im Dashboard ausblenden",
-  "components.systemForm.hideFromDashboardDescription": "Dieses System bleibt unter Systeme verfügbar, wird aber im Dashboard, in Benachrichtigungen und bei Alle aktualisieren ausgeblendet.",
+  "components.systemForm.hideFromDashboardDescription": "Blendet dieses System im Dashboard, in Benachrichtigungen und bei Alle aktualisieren aus. Eine Suche oder der Bearbeitungsmodus zeigt es weiterhin.",
   "components.systemForm.readOnly": "Schreibgeschütztes System",
   "components.systemForm.readOnlyDescription": "Dieses System nur auf Updates prüfen. Das Dashboard führt nichts aus, was es verändert: keine Upgrades, kein automatisches Entfernen, keine Neustarts, Dienstneustarts, Änderungen an Paketquellen, Paketmanager-Reparaturen oder eigenen Aktionen, auch nicht über Zeitpläne, „Alle upgraden“, Telegram und Home Assistant.",
   "components.systemForm.serviceRestartDetection": "Dienste erkennen, die einen Neustart brauchen",

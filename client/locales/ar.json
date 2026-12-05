@@ -125,7 +125,7 @@
   "components.systemForm.forName": "لـ {name}",
   "components.systemForm.fromSourceSystem": "(من النظام المصدر)",
   "components.systemForm.hideFromDashboard": "إخفاء من لوحة التحكم",
-  "components.systemForm.hideFromDashboardDescription": "يبقي هذا النظام متاحا في الأنظمة، لكنه يخفيه من لوحة التحكم والإشعارات وترقية الكل.",
+  "components.systemForm.hideFromDashboardDescription": "يخفي هذا النظام من لوحة التحكم والإشعارات وترقية الكل. يظل ظاهرا عند البحث وفي وضع التحرير.",
   "components.systemForm.readOnly": "نظام للقراءة فقط",
   "components.systemForm.readOnlyDescription": "التحقق من التحديثات فقط على هذا النظام. لا تشغّل لوحة التحكم أي شيء يغيّره: لا ترقيات ولا إزالة تلقائية ولا إعادة تشغيل ولا إعادة تشغيل للخدمات ولا تعديل لمصادر المستودعات ولا إصلاح لمدير الحزم ولا إجراءات مخصصة، بما في ذلك من الجداول الزمنية وترقية الكل وTelegram وHome Assistant.",
   "components.systemForm.serviceRestartDetection": "اكتشاف الخدمات التي تحتاج إلى إعادة تشغيل",

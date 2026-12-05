@@ -261,6 +261,36 @@ const baseSystem = {
     isReachable: 0,
     lastSeenAt: "2026-06-05 06:40:00",
   },
+  {
+    // Hidden and left out of Upgrade All: only Edit mode and searches show it.
+    id: 5,
+    sortOrder: 5,
+    name: "lab-debian",
+    hostname: "lab-debian.lan",
+    credentialId: 1,
+    username: "ops",
+    pkgManager: "apt",
+    detectedPkgManagers: JSON.stringify(["apt"]),
+    pkgManagerConfigs: JSON.stringify({}),
+    osName: "Debian GNU/Linux",
+    osVersion: "13 (trixie)",
+    kernel: "6.12.38+deb13-amd64",
+    hostnameRemote: "lab-debian",
+    uptime: "9 days, 2 hours",
+    uptimeSeconds: 784800,
+    arch: "x86_64",
+    cpuCores: "2",
+    memory: "3.8 GiB",
+    disk: "22% of 60 GiB",
+    bootId: "boot-lab-debian",
+    excludeFromUpgradeAll: 1,
+    dashboardGroupId: null,
+    dashboardOrder: 1,
+    hidden: 1,
+    needsReboot: 0,
+    isReachable: 1,
+    lastSeenAt: recent,
+  },
 ].forEach((system) => insertSystem.run({ ...baseSystem, ...system }));
 
 const insertUpdate = db.prepare(`
@@ -356,6 +386,20 @@ insertHistory.run(
   "SSH connection timed out after 30 seconds.",
   "2026-06-05 06:39:40",
   "2026-06-05 06:40:10",
+);
+insertHistory.run(
+  5,
+  "check",
+  "system",
+  0,
+  JSON.stringify([]),
+  "ludash refresh",
+  null,
+  "success",
+  "System is up to date.",
+  null,
+  "2026-06-05 09:58:03",
+  "2026-06-05 09:58:11",
 );
 
 const insertSchedule = db.prepare(`

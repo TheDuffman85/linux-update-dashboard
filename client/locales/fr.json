@@ -125,7 +125,7 @@
   "components.systemForm.forName": "pour {name}",
   "components.systemForm.fromSourceSystem": "(depuis le système source)",
   "components.systemForm.hideFromDashboard": "Masquer du tableau de bord",
-  "components.systemForm.hideFromDashboardDescription": "Garde ce système disponible dans Systèmes, mais le masque du tableau de bord, des notifications et de Tout mettre à niveau.",
+  "components.systemForm.hideFromDashboardDescription": "Masque ce système du tableau de bord, des notifications et de Tout mettre à niveau. Une recherche ou le Mode édition l'affiche toujours.",
   "components.systemForm.readOnly": "Système en lecture seule",
   "components.systemForm.readOnlyDescription": "Vérifier uniquement les mises à jour de ce système. Le tableau de bord n'exécute rien qui le modifie : ni mises à niveau, suppression automatique, redémarrages, redémarrages de services, modifications des sources de dépôts, réparations du gestionnaire de paquets ou actions personnalisées, y compris via les planifications, Tout mettre à niveau, Telegram et Home Assistant.",
   "components.systemForm.serviceRestartDetection": "Détecter les services à redémarrer",

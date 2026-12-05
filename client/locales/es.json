@@ -125,7 +125,7 @@
   "components.systemForm.forName": "para {name}",
   "components.systemForm.fromSourceSystem": "(desde el sistema origen)",
   "components.systemForm.hideFromDashboard": "Ocultar del panel",
-  "components.systemForm.hideFromDashboardDescription": "Mantiene este sistema disponible en Sistemas, pero lo oculta del panel, las notificaciones y Actualizar todo.",
+  "components.systemForm.hideFromDashboardDescription": "Oculta este sistema del panel, las notificaciones y Actualizar todo. Una búsqueda o el Modo de edición lo siguen mostrando.",
   "components.systemForm.readOnly": "Sistema de solo lectura",
   "components.systemForm.readOnlyDescription": "Solo buscar actualizaciones en este sistema. El panel no ejecuta nada que lo modifique: ni actualizaciones, eliminación automática, reinicios, reinicios de servicios, ediciones de orígenes de repositorios, reparaciones del gestor de paquetes ni acciones personalizadas, tampoco desde programaciones, Actualizar todo, Telegram o Home Assistant.",
   "components.systemForm.serviceRestartDetection": "Detectar servicios que necesitan reiniciarse",

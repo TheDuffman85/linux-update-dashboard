@@ -36,7 +36,7 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Package details:** one-line package descriptions in the update and installed-package lists, and a details view per package (description, homepage, license, size) read live from the host without sudo. See [Package details](#package-details).
 - **Repository sources:** view each system's APT, DNF/YUM, Pacman, APK, and Flatpak repository files with credentials masked, and optionally edit them through `sudoedit` with a diff review and activity history.
 - **Granular maintenance:** refresh, upgrade all, priority-based Upgrade All batches, selected-package upgrades, full upgrades, autoremove, cancellation, service restarts, remote reboot, and [custom actions](#custom-actions) of your own in the system menu.
-- **Dashboard organization:** create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
+- **Dashboard organization:** add and edit systems right from the dashboard, create collapsible groups, arrange systems for a clear fleet overview, display per-group health badges, and set explicit Upgrade All priorities.
 - **Per-system controls:** [read-only systems](#read-only-systems) that are only checked, hidden systems, system duplication, default Upgrade All preselection, package-manager toggles/config, kept-back and pinned package auto-hide, script overrides, ProxyJump, and host-key trust approval.
 - **Script customization:** inspect built-in SSH command scripts, copy them into editable custom scripts, define parser settings, import/export custom package managers, assign overrides per system, run pre- and post-upgrade scripts around upgrades, and add custom actions to the system menu, on all systems or selected ones.
 - **Scheduling:** cron-based refresh, update, autoremove, reboot (optionally only when required), custom action, and notification schedules with scoped systems, cache rules, priority-based Upgrade All waves, and schedule run history.
@@ -51,31 +51,34 @@ A self-hosted web app for managing Linux package updates across multiple servers
 
 <p>
   <a href="screenshots/1.png"><img src="screenshots/1.png" alt="Dashboard" width="48%"></a>
+  <a href="screenshots/3.png"><img src="screenshots/3.png" alt="Dashboard Edit mode with system actions, priorities, and a hidden system" width="48%"></a>
+</p>
+<p>
+  <a href="screenshots/14.png"><img src="screenshots/14.png" alt="Dashboard groups with status badges and group upgrades" width="48%"></a>
   <a href="screenshots/12.png"><img src="screenshots/12.png" alt="Upgrade All Systems" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/14.png"><img src="screenshots/14.png" alt="Dashboard groups with upgrade priorities and status badges" width="48%"></a>
+  <a href="screenshots/2.png"><img src="screenshots/2.png" alt="System Detail" width="48%"></a>
   <a href="screenshots/4.png"><img src="screenshots/4.png" alt="Edit System" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/2.png"><img src="screenshots/2.png" alt="System Detail" width="48%"></a>
   <a href="screenshots/13.png"><img src="screenshots/13.png" alt="Sudoers Setup" width="48%"></a>
+  <a href="screenshots/11.png"><img src="screenshots/11.png" alt="Scripts" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/5.png"><img src="screenshots/5.png" alt="Credentials" width="48%"></a>
   <a href="screenshots/6.png"><img src="screenshots/6.png" alt="Add Credential" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/10.png"><img src="screenshots/10.png" alt="Schedules" width="48%"></a>
   <a href="screenshots/7.png"><img src="screenshots/7.png" alt="Notifications" width="48%"></a>
-</p>
-<p>
   <a href="screenshots/8.png"><img src="screenshots/8.png" alt="Add Notification" width="48%"></a>
-  <a href="screenshots/11.png"><img src="screenshots/11.png" alt="Scripts" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/9.png"><img src="screenshots/9.png" alt="Settings" width="48%"></a>
   <a href="screenshots/15.png"><img src="screenshots/15.png" alt="API tokens with permissions" width="48%"></a>
+</p>
+<p>
+  <a href="screenshots/10.png"><img src="screenshots/10.png" alt="Schedules" width="48%"></a>
 </p>
 
 > [!CAUTION]

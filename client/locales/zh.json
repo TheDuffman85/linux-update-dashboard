@@ -125,7 +125,7 @@
   "components.systemForm.forName": "用于 {name}",
   "components.systemForm.fromSourceSystem": "（来自源系统）",
   "components.systemForm.hideFromDashboard": "从仪表板隐藏",
-  "components.systemForm.hideFromDashboardDescription": "此系统仍可在系统页使用，但会从仪表板、通知和全部升级中隐藏。",
+  "components.systemForm.hideFromDashboardDescription": "从仪表板、通知和全部升级中隐藏此系统。搜索或编辑模式中仍会显示。",
   "components.systemForm.readOnly": "只读系统",
   "components.systemForm.readOnlyDescription": "仅检查此系统的更新。仪表板不会运行任何会更改它的操作：不升级、不自动移除、不重启、不重启服务、不编辑仓库源、不修复包管理器，也不运行自定义操作，包括来自计划、全部升级、Telegram 和 Home Assistant 的操作。",
   "components.systemForm.serviceRestartDetection": "检测需要重启的服务",

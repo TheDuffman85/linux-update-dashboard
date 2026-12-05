@@ -125,7 +125,7 @@
   "components.systemForm.forName": "{name} 用",
   "components.systemForm.fromSourceSystem": "(元のシステムから)",
   "components.systemForm.hideFromDashboard": "ダッシュボードから非表示",
-  "components.systemForm.hideFromDashboardDescription": "このシステムはシステム一覧には残し、ダッシュボード、通知、すべてアップグレードからは非表示にします。",
+  "components.systemForm.hideFromDashboardDescription": "このシステムをダッシュボード、通知、すべてアップグレードから非表示にします。検索または編集モードでは引き続き表示されます。",
   "components.systemForm.readOnly": "読み取り専用システム",
   "components.systemForm.readOnlyDescription": "このシステムでは更新の確認のみを行います。ダッシュボードはシステムを変更する処理を一切実行しません。アップグレード、自動削除、再起動、サービスの再起動、リポジトリソースの編集、パッケージマネージャーの修復、カスタムアクションは、スケジュール、すべてアップグレード、Telegram、Home Assistant からも実行されません。",
   "components.systemForm.serviceRestartDetection": "再起動が必要なサービスを検出",

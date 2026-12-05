@@ -125,7 +125,7 @@
   "components.systemForm.forName": "для {name}",
   "components.systemForm.fromSourceSystem": "(из исходной системы)",
   "components.systemForm.hideFromDashboard": "Скрыть с панели",
-  "components.systemForm.hideFromDashboardDescription": "Система останется доступной в разделе Системы, но будет скрыта с панели, из уведомлений и из Обновить все.",
+  "components.systemForm.hideFromDashboardDescription": "Скрывает систему с панели, из уведомлений и из Обновить все. Поиск и режим редактирования по-прежнему её показывают.",
   "components.systemForm.readOnly": "Система только для чтения",
   "components.systemForm.readOnlyDescription": "Только проверять обновления в этой системе. Панель не запускает ничего, что её изменяет: ни обновления, ни автоудаление, ни перезагрузки, ни перезапуск служб, ни правку источников репозиториев, ни исправление менеджера пакетов, ни пользовательские действия, в том числе из расписаний, «Обновить все», Telegram и Home Assistant.",
   "components.systemForm.serviceRestartDetection": "Находить службы, которым нужен перезапуск",

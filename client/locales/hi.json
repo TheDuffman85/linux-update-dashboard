@@ -125,7 +125,7 @@
   "components.systemForm.forName": "{name} के लिए",
   "components.systemForm.fromSourceSystem": "(स्रोत सिस्टम से)",
   "components.systemForm.hideFromDashboard": "डैशबोर्ड से छिपाएं",
-  "components.systemForm.hideFromDashboardDescription": "यह सिस्टम सिस्टम सूची में उपलब्ध रहेगा, लेकिन डैशबोर्ड, सूचनाओं और सभी अपग्रेड से छिपा रहेगा.",
+  "components.systemForm.hideFromDashboardDescription": "यह सिस्टम डैशबोर्ड, सूचनाओं और सभी अपग्रेड से छिपा रहेगा. खोज या संपादन मोड में यह फिर भी दिखेगा.",
   "components.systemForm.readOnly": "केवल-पढ़ने वाला सिस्टम",
   "components.systemForm.readOnlyDescription": "इस सिस्टम पर केवल अपडेट जांचें। डैशबोर्ड इसे बदलने वाला कुछ भी नहीं चलाता: कोई अपग्रेड, स्वतः हटाना, रीबूट, सेवा पुनरारंभ, रिपॉजिटरी स्रोत संपादन, पैकेज मैनेजर मरम्मत या कस्टम एक्शन नहीं, शेड्यूल, सभी अपग्रेड करें, Telegram और Home Assistant से भी नहीं।",
   "components.systemForm.serviceRestartDetection": "उन सेवाओं का पता लगाएं जिन्हें पुनः आरंभ की आवश्यकता है",

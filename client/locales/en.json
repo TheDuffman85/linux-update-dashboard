@@ -125,7 +125,7 @@
   "components.systemForm.forName": "for {name}",
   "components.systemForm.fromSourceSystem": "(from source system)",
   "components.systemForm.hideFromDashboard": "Hide from Dashboard",
-  "components.systemForm.hideFromDashboardDescription": "Keeps this system available in Systems, but hides it from the dashboard, notifications, and Upgrade All.",
+  "components.systemForm.hideFromDashboardDescription": "Hides this system from the dashboard, notifications, and Upgrade All. A search or Edit mode still shows it.",
   "components.systemForm.readOnly": "Read-only system",
   "components.systemForm.readOnlyDescription": "Only check this system for updates. Nothing that changes it runs from the dashboard: no upgrades, autoremove, reboots, service restarts, repository source edits, package manager repairs, or custom actions, including from schedules, Upgrade All, Telegram, and Home Assistant.",
   "components.systemForm.serviceRestartDetection": "Detect services that need a restart",
