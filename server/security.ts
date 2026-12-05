@@ -30,6 +30,14 @@ export class CredentialEncryptor {
     }
   }
 
+  /**
+   * The derived key, as a base64 key that opens the same values when given to
+   * `new CredentialEncryptor(...)`. Backups carry it, inside their own encryption.
+   */
+  exportKey(): string {
+    return this.key.toString("base64");
+  }
+
   encrypt(plaintext: string): string {
     const iv = randomBytes(IV_LENGTH);
     const cipher = createCipheriv(ALGORITHM, this.key, iv);

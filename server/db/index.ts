@@ -2958,6 +2958,15 @@ export function getDb(): BetterSQLite3Database<typeof schema> {
   return _db;
 }
 
+/**
+ * Writes a consistent copy of the open database to `destination` with SQLite's
+ * online backup, so it can run while the dashboard keeps reading and writing.
+ */
+export async function backupDatabaseTo(destination: string): Promise<void> {
+  if (!_sqlite) throw new Error("Database not initialized");
+  await _sqlite.backup(destination);
+}
+
 export function closeDatabase(): void {
   if (_sqlite) {
     _sqlite.close();
