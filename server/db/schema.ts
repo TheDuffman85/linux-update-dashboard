@@ -231,6 +231,8 @@ export const dashboardGroups = sqliteTable("dashboard_groups", {
   name: text("name").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
   updatePriority: integer("update_priority").notNull().default(1),
+  /** One of `DASHBOARD_GROUP_COLORS`, or null when the group has no color. */
+  color: text("color"),
   /**
    * A pre-upgrade script that runs once on `preUpgradeSystemId` before a batch
    * upgrades any system of the group, for example to stop a cluster manager.

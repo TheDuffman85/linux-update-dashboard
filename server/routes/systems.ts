@@ -35,6 +35,11 @@ import {
   parseServiceRestartInfo,
 } from "../../shared/service-restart";
 import type { ApiTokenPermission } from "../../shared/api-token-permissions";
+import {
+  DASHBOARD_GROUP_COLORS,
+  type DashboardGroupColor,
+  isDashboardGroupColor,
+} from "../../shared/dashboard-group-colors";
 import { resolveSystemCredential } from "../services/credential-service";
 import { getActivityHistoryLimit } from "../services/settings-service";
 import {
@@ -633,8 +638,11 @@ systems.put("/dashboard-groups/:id", async (c) => {
   if (!body || typeof body.name !== "string") {
     return c.json({ error: "name is required" }, 400);
   }
+  if (body.color !== undefined && body.color !== null && !isDashboardGroupColor(body.color)) {
+    return c.json({ error: `color must be null, a #rrggbb hex color, or one of: ${DASHBOARD_GROUP_COLORS.join(", ")}` }, 400);
+  }
   try {
-    systemService.updateDashboardGroup(id, body.name);
+    systemService.updateDashboardGroup(id, body.name, body.color as DashboardGroupColor | null | undefined);
   } catch (error) {
     if (error instanceof systemService.DashboardGroupInUseError) return c.json({ error: error.message }, 409);
     const message = error instanceof Error ? error.message : "Failed to update dashboard group";

@@ -12,6 +12,7 @@ import { Badge } from "../Badge";
 import { filterDashboardSystems } from "../../lib/dashboard-search";
 import { SystemActionsMenu, type SystemAction } from "../systems/SystemActions";
 import { hasCheckIssue, hasGroupRecoveryWarning, hasLifecycleWarning, isSystemUpToDate } from "../../lib/system-status";
+import { dashboardGroupColorDisplay, dashboardGroupColorLabel } from "../../lib/dashboard-group-colors";
 
 const COLLAPSED_GROUPS_STORAGE_KEY = "ludash.dashboard.collapsed-groups";
 const GROUP_BADGES_STORAGE_KEY = "ludash.dashboard.group-badges";
@@ -980,11 +981,25 @@ export function DashboardSystemGroups({
   const renderSection = (section: DashboardSection, sectionIndex: number) => {
     const isCollapsed = !editMode && !searchActive && collapsedGroups.has(section.key);
     const statusBadges = getGroupStatusBadges(section.systems, t);
+    const groupColor = section.group?.color ?? null;
+    const colorDisplay = dashboardGroupColorDisplay(groupColor);
+    const colorDot = colorDisplay && groupColor ? (
+      <span
+        data-dashboard-group-color={groupColor}
+        className={`h-2.5 w-2.5 shrink-0 rounded-full ${colorDisplay.swatch.className}`}
+        style={colorDisplay.swatch.style}
+        title={dashboardGroupColorLabel(groupColor, t)}
+        aria-hidden="true"
+      />
+    ) : null;
     return (
       <section
         key={section.key}
         data-dashboard-group-key={section.key}
-        className="rounded-xl border border-border bg-slate-50/50 p-3 dark:bg-slate-800/40"
+        className={`rounded-xl border border-border bg-slate-50/50 p-3 dark:bg-slate-800/40 ${
+          colorDisplay?.accent.className ?? ""
+        }`}
+        style={colorDisplay?.accent.style}
         onDragOver={(event) => editMode && !busy && event.preventDefault()}
         onDrop={(event) =>
           editMode && !busy && handleDrop(event, section.groupId, section.key)
@@ -1103,6 +1118,7 @@ export function DashboardSystemGroups({
             )}
             {editMode ? (
               <div className="flex min-w-0 items-center gap-2">
+                {colorDot}
                 <h2 className="truncate text-sm font-semibold text-slate-700 dark:text-slate-100">
                   {section.name}
                 </h2>
@@ -1138,6 +1154,7 @@ export function DashboardSystemGroups({
                     d="m6 9 6 6 6-6"
                   />
                 </svg>
+                {colorDot}
                 <h2 className="truncate text-sm font-semibold text-slate-700 dark:text-slate-100">
                   {section.name}
                 </h2>
@@ -1213,8 +1230,8 @@ export function DashboardSystemGroups({
                 onClick={() => section.group && onRenameGroup(section.group)}
                 disabled={busy || !section.group}
                 className="rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
-                title={t("pages.dashboard.editGroupName")}
-                aria-label={t("pages.dashboard.editGroupName")}
+                title={t("pages.dashboard.editGroup")}
+                aria-label={t("pages.dashboard.editGroup")}
               >
                 <svg
                   className="h-4 w-4"

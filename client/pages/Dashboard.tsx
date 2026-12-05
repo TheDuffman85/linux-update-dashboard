@@ -42,6 +42,12 @@ import {
 import type { DashboardStatusFilter } from "../lib/dashboard-search";
 import { getLifecycleBadge } from "../lib/system-search";
 import { getHostKeyStatusBadgeLabel } from "../lib/host-key-status";
+import {
+  DASHBOARD_GROUP_COLORS,
+  dashboardGroupColorDisplay,
+  dashboardGroupColorLabel,
+  isDashboardGroupCustomColor,
+} from "../lib/dashboard-group-colors";
 import { deriveSystemUpdateState, getSystemStatusDotClass, hasGroupRecoveryWarning, isPostAutoremoveRecheck, isPostUpgradeRecheck, shouldClearLocalUpgrade } from "../lib/system-status";
 
 /**
@@ -908,12 +914,14 @@ export default function Dashboard() {
     if (!renameDashboardGroup) return;
     const name = renameDashboardGroup.name.trim();
     if (!name) return;
-    if (name === dashboardGroups.find((group) => group.id === renameDashboardGroup.id)?.name) {
+    const stored = dashboardGroups.find((group) => group.id === renameDashboardGroup.id);
+    const color = renameDashboardGroup.color ?? null;
+    if (name === stored?.name && color === (stored?.color ?? null)) {
       setRenameDashboardGroup(null);
       return;
     }
     updateDashboardGroup.mutate(
-      { groupId: renameDashboardGroup.id, name },
+      { groupId: renameDashboardGroup.id, name, color },
       {
         onSuccess: () => setRenameDashboardGroup(null),
         onError: (err) => addToast(err.message, "danger"),
@@ -1330,7 +1338,7 @@ export default function Dashboard() {
       <Modal
         open={!!renameDashboardGroup}
         onClose={() => setRenameDashboardGroup(null)}
-        title={t("pages.dashboard.renameGroup")}
+        title={t("pages.dashboard.editGroup")}
       >
         <div className="space-y-4">
           <label className="block">
@@ -1351,6 +1359,98 @@ export default function Dashboard() {
               className="w-full rounded-lg border border-border bg-white px-3 py-2 text-sm outline-none transition-colors focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:bg-slate-900"
             />
           </label>
+          <fieldset data-dashboard-group-color-picker>
+            <legend className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">
+              {t("pages.dashboard.groupColorLabel")}
+            </legend>
+            <div className="flex flex-wrap items-center gap-2">
+              {[null, ...DASHBOARD_GROUP_COLORS].map((color) => {
+                const selected = (renameDashboardGroup?.color ?? null) === color;
+                const label = color
+                  ? dashboardGroupColorLabel(color, t)
+                  : t("pages.dashboard.groupColorNone");
+                return (
+                  <button
+                    key={color ?? "none"}
+                    type="button"
+                    data-dashboard-group-color-option={color ?? "none"}
+                    onClick={() =>
+                      setRenameDashboardGroup((current) =>
+                        current ? { ...current, color } : current,
+                      )
+                    }
+                    aria-pressed={selected}
+                    aria-label={label}
+                    title={label}
+                    className={`flex h-7 w-7 items-center justify-center rounded-full border-2 transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+                      selected
+                        ? "border-slate-900 ring-2 ring-white dark:border-white dark:ring-slate-900"
+                        : "border-transparent hover:border-slate-300 dark:hover:border-slate-600"
+                    }`}
+                  >
+                    {color ? (
+                      <span className={`h-5 w-5 rounded-full ${dashboardGroupColorDisplay(color)?.swatch.className ?? ""}`} />
+                    ) : (
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-slate-400 text-slate-400">
+                        <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                          <path strokeLinecap="round" strokeWidth={2.5} d="M6 18 18 6" />
+                        </svg>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {(() => {
+                const current = renameDashboardGroup?.color ?? null;
+                const customColor = isDashboardGroupCustomColor(current) ? current : null;
+                const label = customColor
+                  ? dashboardGroupColorLabel(customColor, t)
+                  : t("pages.dashboard.groupColorCustom");
+                return (
+                  <label
+                    data-dashboard-group-color-option="custom"
+                    title={label}
+                    className={`relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-2 transition-shadow focus-within:ring-2 focus-within:ring-blue-500/40 ${
+                      customColor
+                        ? "border-slate-900 ring-2 ring-white dark:border-white dark:ring-slate-900"
+                        : "border-transparent hover:border-slate-300 dark:hover:border-slate-600"
+                    }`}
+                  >
+                    <span
+                      className="flex h-5 w-5 items-center justify-center rounded-full text-white"
+                      style={
+                        customColor
+                          ? { backgroundColor: customColor }
+                          : {
+                              background:
+                                "conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444)",
+                            }
+                      }
+                    >
+                      {!customColor && (
+                        <svg className="h-3 w-3 drop-shadow" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                          <path strokeLinecap="round" strokeWidth={3} d="M12 5v14M5 12h14" />
+                        </svg>
+                      )}
+                    </span>
+                    <input
+                      type="color"
+                      aria-label={label}
+                      value={customColor ?? "#3b82f6"}
+                      onChange={(event) => {
+                        const value = event.target.value.toLowerCase();
+                        if (!isDashboardGroupCustomColor(value)) return;
+                        setRenameDashboardGroup((current) =>
+                          current ? { ...current, color: value } : current,
+                        );
+                      }}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </label>
+                );
+              })()}
+            </div>
+          </fieldset>
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
             <button
               type="button"
