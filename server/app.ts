@@ -6,7 +6,9 @@ import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { upgradeWebSocket } from "@hono/node-server";
 import { authMiddleware } from "./middleware/auth";
+import { BACKUP_RESTORE_UPLOAD_PATH, MAX_BACKUP_UPLOAD_BYTES } from "../shared/backup";
 import { csrfMiddleware } from "./middleware/csrf";
+import { isRestoring } from "./services/backup-service";
 import { getSessionToken } from "./auth/session";
 import {
   getPublicRequestOrigin,
@@ -85,13 +87,29 @@ export function createApp() {
     await next();
   });
 
-  app.use(
-    "/api/*",
-    bodyLimit({
-      maxSize: 1024 * 1024,
-      onError: (c) => c.json({ error: "Request body is too large" }, 413),
-    }),
+  // A backup to restore holds the whole database, so its upload gets a larger limit.
+  const defaultBodyLimit = bodyLimit({
+    maxSize: 1024 * 1024,
+    onError: (c) => c.json({ error: "Request body is too large" }, 413),
+  });
+  const backupUploadBodyLimit = bodyLimit({
+    maxSize: MAX_BACKUP_UPLOAD_BYTES,
+    onError: (c) => c.json({ error: "The backup file is too large" }, 413),
+  });
+  app.use("/api/*", (c, next) =>
+    c.req.path === BACKUP_RESTORE_UPLOAD_PATH && c.req.method === "POST"
+      ? backupUploadBodyLimit(c, next)
+      : defaultBodyLimit(c, next),
   );
+
+  // While a backup is being restored, the database is closed: answer nothing else.
+  app.use("/api/*", async (c, next) => {
+    if (isRestoring()) {
+      c.header("Retry-After", "5");
+      return c.json({ error: "The dashboard is restoring a backup", code: "restoring" }, 503);
+    }
+    await next();
+  });
 
   // Cookies use SameSite and CSRF tokens, but also reject cross-site browser
   // mutations before they reach an authenticated handler. Non-browser clients
