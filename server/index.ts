@@ -21,6 +21,7 @@ import { logger } from "./logger";
 import * as notificationRuntime from "./services/notification-runtime";
 import * as upgradeBatchService from "./services/upgrade-batch-service";
 import { migrateEncryptionSalt, migrateLegacyAuthTags } from "./encryption-migration";
+import { applyPendingRestore, recordRestoreOutcome, setRestartHandler } from "./services/backup-service";
 import { syncSSHManagerWithSettings } from "./services/settings-service";
 import {
   startSessionSocketRecheck,
@@ -52,9 +53,32 @@ logger.info("Initializing encryption");
 const salt = getEncryptionSalt(config.dbPath, config.encryptionKey);
 initEncryptor(config.encryptionKey, salt);
 
+/** Restores a backup uploaded from Settings. The database must be closed. */
+function restorePendingBackup(): void {
+  const restore = applyPendingRestore(config.dbPath);
+  recordRestoreOutcome(restore);
+  if (restore.status === "restored") {
+    logger.info("Restored the backup uploaded from Settings", {
+      backupCreatedAt: restore.summary.createdAt,
+      parts: restore.parts.join(", "),
+      previousDataKeptIn: restore.keptDir,
+    });
+  } else if (restore.status === "discarded") {
+    logger.info("Discarded an uploaded backup whose parts to restore were never chosen");
+  } else if (restore.status === "failed") {
+    logger.error("Could not restore the backup uploaded from Settings; the current data was kept", {
+      error: restore.error,
+      backupKeptIn: restore.keptAs,
+    });
+  }
+}
+
+// A backup uploaded from Settings is restored now, before the database is opened.
+restorePendingBackup();
+
 // Initialize core systems
 logger.info("Initializing database");
-const db = initDatabase(config.dbPath);
+initDatabase(config.dbPath);
 try { chmodSync(config.dbPath, 0o600); } catch { /* Windows */ }
 migrateEncryptionSalt(config.encryptionKey, salt);
 migrateLegacyAuthTags();
@@ -113,6 +137,33 @@ const server = serve({
 logger.info("Starting notification runtimes");
 notificationRuntime.start().catch((error) => {
   logger.error("Notification runtime failed to start", { error: String(error) });
+});
+
+// "Restart and restore now" in Settings: stop everything that uses the database,
+// restore the backup, and start it all again. The process keeps running, so this
+// works without a supervisor to start it again; API requests wait meanwhile.
+setRestartHandler(async () => {
+  logger.warn("Restarting to restore a backup");
+  scheduler.stop();
+  await notificationRuntime.stop().catch(() => {});
+  stopSessionSocketRecheck();
+  closeDatabase();
+  try {
+    restorePendingBackup();
+  } finally {
+    initDatabase(config.dbPath);
+    try { chmodSync(config.dbPath, 0o600); } catch { /* Windows */ }
+    migrateLegacyAuthTags();
+    syncSSHManagerWithSettings();
+    void configureOidcFromSettings();
+    startSessionSocketRecheck();
+    scheduler.start();
+    upgradeBatchService.resumeUpgradeBatches();
+    notificationRuntime.start().catch((error) => {
+      logger.error("Notification runtime failed to start", { error: String(error) });
+    });
+    logger.info("Restarted after the restore");
+  }
 });
 
 // Graceful shutdown

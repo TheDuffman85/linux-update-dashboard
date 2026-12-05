@@ -98,6 +98,12 @@ To add a system with host-key verification:
 | PUT    | `/api/settings/branding/logo/dark` | Upload a logo used while the dark theme is active, as `{ "dataUrl": "..." }`. |
 | DELETE | `/api/settings/branding/logo/dark` | Remove the dark mode logo so the main logo is used in both themes.            |
 | PUT    | `/api/settings/branding/theme`     | Set the colors as `{ "theme": { "light": {...}, "dark": {...} } }`.           |
+| POST   | `/api/settings/backup`             | Download a backup of the whole dashboard, encrypted with `{ "password": "..." }`. |
+| GET    | `/api/settings/backup/restore`     | The uploaded backup waiting for the next start, as `{ "pending": {...} }`, or `{ "pending": null }`. |
+| POST   | `/api/settings/backup/restore`     | Upload a backup as a multipart form with `file` and `password`. It is decrypted and checked now. |
+| PUT    | `/api/settings/backup/restore`     | Choose the parts to restore at the next start, as `{ "parts": [...] }`.     |
+| POST   | `/api/settings/backup/restore/apply` | Restart now to restore the backup whose parts are chosen; `202`.            |
+| DELETE | `/api/settings/backup/restore`     | Cancel the restore waiting for the next start.                                |
 
 `GET /api/settings` also returns `managedSettings`, which maps each setting
 pinned by an environment variable to that variable's name (for example
@@ -128,6 +134,38 @@ notifications, and the Telegram bot photo keep using the main logo.
 generated, and `neutral` is one of `slate`, `gray`, `zinc`, `neutral`, or
 `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting
 instead. Sending all values as `null` restores the default colors.
+
+The backup endpoints are for administrators only; read-only users and API
+tokens get `403`. A backup is encrypted with AES-256-GCM, with a key derived
+from its password with scrypt; the password must be at least 8 characters
+(`400` with `code: "weak_password"` otherwise). Inside is a consistent copy of
+the SQLite database and the key its secrets are encrypted with, so a backup can
+be restored on another instance: the secrets are encrypted again with that
+instance's `LUDASH_ENCRYPTION_KEY`.
+
+`POST /api/settings/backup/restore` accepts up to 256 MiB. It returns
+`{ "pending": { "stagedAt", "summary", "parts": null } }`, where `summary` is
+`{ "createdAt", "appVersion", "counts": { "systems", "groups", "credentials", "schedules", "notifications", "scripts", "users" } }`.
+A file that cannot be restored is rejected with `400` and a `code`:
+`invalid_archive` (not a backup), `wrong_password` (wrong password, or a
+damaged file), or `invalid_database` (the database in it is damaged).
+
+`parts` in `PUT /api/settings/backup/restore` are some of `systems` (with
+groups, credentials, and update history), `schedules`, `notifications`,
+`scripts`, `users` (with passkeys and API tokens), and `settings`. Each one
+replaces the same part of the dashboard at the next start; the others are kept.
+Restored schedules and notifications are linked to the current systems with
+the same name, host, and port when `systems` is not restored. Restoring
+`users` signs everyone out. An upload whose parts are never chosen is discarded
+at the next start.
+
+`POST /api/settings/backup/restore/apply` restores without waiting for the
+next start: the dashboard stops its background work, closes the database,
+restores, and starts again in the same process. Meanwhile every `/api` request,
+`/api/health` included, is answered with `503` and `code: "restoring"`.
+`GET /api/settings/backup/restore` also returns `lastRestore`, how the last
+restore since the dashboard started went:
+`{ "status": "restored", "finishedAt", "parts" }`, `{ "status": "failed", "finishedAt", "error" }`, or `null`.
 
 `GET /api/app-update` is available to all API tokens. It
 returns the current version and branch, the latest remote version, whether an

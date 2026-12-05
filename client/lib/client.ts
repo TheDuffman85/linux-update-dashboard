@@ -32,8 +32,22 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
+  const res = await apiRequest(path, options);
+  return res.json();
+}
+
+/**
+ * Sends an API request with the session cookie and CSRF token and returns the raw
+ * response, for bodies that are not JSON such as file downloads and uploads.
+ * Throws an `ApiError` when the response is not OK.
+ */
+export async function apiRequest(
+  path: string,
+  options: RequestInit = {}
+): Promise<Response> {
   const headers = new Headers(options.headers || {});
-  if (!headers.has("Content-Type")) {
+  // A form sets its own multipart type, with the boundary.
+  if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
   if (methodIsUnsafe(options.method)) {
@@ -60,7 +74,7 @@ export async function apiFetch<T>(
     );
   }
 
-  return res.json();
+  return res;
 }
 
 // Poll a background job until it completes
