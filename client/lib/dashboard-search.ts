@@ -7,7 +7,9 @@ import type { System } from "./systems";
  * (or `-is:<filter>` to exclude). The predicates mirror the counts returned
  * by `/api/dashboard/stats`, so clicking a stat card shows exactly the
  * systems it counts. `is:hidden` has no card: it lists the hidden systems,
- * which the cards do not count.
+ * which the cards do not count. `is:hostkey` (a host key that needs approval
+ * or is not verified) and `is:pkg-issue` (a package manager issue) have no
+ * card either.
  */
 export type DashboardStatusFilter =
   | "uptodate"
@@ -17,10 +19,12 @@ export type DashboardStatusFilter =
   | "os-warning"
   | "issues"
   | "unreachable"
-  | "hidden";
+  | "hidden"
+  | "hostkey"
+  | "pkg-issue";
 
 type FilterableSystem = Pick<System, "updateCount" | "isReachable" | "needsReboot" | "osLifecycleStatus" | "lastCheck"> &
-  Partial<Pick<System, "serviceRestartCount" | "hidden">>;
+  Partial<Pick<System, "serviceRestartCount" | "hidden" | "hostKeyStatus" | "packageIssueCount">>;
 
 const FILTER_ALIASES: Record<string, DashboardStatusFilter> = {
   uptodate: "uptodate",
@@ -37,10 +41,18 @@ const FILTER_ALIASES: Record<string, DashboardStatusFilter> = {
   unreachable: "unreachable",
   offline: "unreachable",
   hidden: "hidden",
+  hostkey: "hostkey",
+  "host-key": "hostkey",
+  "pkg-issue": "pkg-issue",
+  "pkg-issues": "pkg-issue",
+  "package-issue": "pkg-issue",
+  "package-issues": "pkg-issue",
 };
 
 const FILTER_TOKEN = /^(-?)is:([a-z-]+)$/i;
 const HOST_TOKEN = /^host:(.+)$/i;
+// A term in double quotes is text, whatever it looks like: `"host:prod"` finds a system named so.
+const QUOTED_TOKEN = /^"(.+)"$/;
 
 const FILTER_PREDICATES: Record<DashboardStatusFilter, (system: FilterableSystem) => boolean> = {
   uptodate: isSystemUpToDate,
@@ -51,6 +63,9 @@ const FILTER_PREDICATES: Record<DashboardStatusFilter, (system: FilterableSystem
   issues: hasCheckIssue,
   unreachable: (s) => s.isReachable === -1,
   hidden: (s) => s.hidden === 1,
+  // A system without a status yet is not flagged.
+  hostkey: (s) => s.hostKeyStatus === "needs_approval" || s.hostKeyStatus === "verification_disabled",
+  "pkg-issue": (s) => (s.packageIssueCount ?? 0) > 0,
 };
 
 export interface ParsedDashboardSearch {
@@ -62,7 +77,7 @@ export interface ParsedDashboardSearch {
 
 /**
  * Splits `is:` filter and `host:` tokens from the free-text part of a search.
- * Unknown `is:` values stay text.
+ * Unknown `is:` values stay text, and so does any term in double quotes.
  */
 export function parseDashboardSearch(search: string): ParsedDashboardSearch {
   const filters: ParsedDashboardSearch["filters"] = [];
@@ -70,14 +85,34 @@ export function parseDashboardSearch(search: string): ParsedDashboardSearch {
   const text: string[] = [];
   for (const token of search.trim().split(/\s+/)) {
     if (!token) continue;
+    const quoted = QUOTED_TOKEN.exec(token)?.[1];
+    if (quoted !== undefined) {
+      text.push(quoted);
+      continue;
+    }
     const match = FILTER_TOKEN.exec(token);
-    const filter = match ? FILTER_ALIASES[match[2].toLowerCase()] : undefined;
+    const alias = match?.[2].toLowerCase();
+    // Own keys only: `is:constructor` must not find Object.prototype.constructor.
+    const filter = alias !== undefined && Object.hasOwn(FILTER_ALIASES, alias) ? FILTER_ALIASES[alias] : undefined;
     const host = HOST_TOKEN.exec(token)?.[1];
     if (match && filter) filters.push({ filter, negated: match[1] === "-" });
     else if (host) hosts.push(host);
     else text.push(token);
   }
   return { filters, hosts, text: text.join(" ") };
+}
+
+/**
+ * Writes plain text as search terms that match it as text: a term the search
+ * would read as a filter, a `host:` lookup or a quoted term is put in quotes.
+ */
+export function quoteDashboardSearchText(text: string): string {
+  return text
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((term) => (parseDashboardSearch(term).text === term ? term : `"${term}"`))
+    .join(" ");
 }
 
 /**
@@ -132,7 +167,7 @@ export function isDashboardStatusFilterActive(search: string, filter: DashboardS
  */
 export function toggleDashboardStatusFilter(search: string, filter: DashboardStatusFilter | null): string {
   const { hosts, text } = parseDashboardSearch(search);
-  const rest = [...hosts.map((host) => `host:${host}`), text].filter(Boolean).join(" ");
+  const rest = [...hosts.map((host) => `host:${host}`), quoteDashboardSearchText(text)].filter(Boolean).join(" ");
   if (filter === null || isDashboardStatusFilterActive(search, filter)) return rest;
   return [`is:${filter}`, rest].filter(Boolean).join(" ");
 }

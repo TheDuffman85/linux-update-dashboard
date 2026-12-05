@@ -15,6 +15,7 @@ import { validatePackageName } from "../ssh/parsers/types";
 import * as outputStream from "../services/output-stream";
 import { logger } from "../logger";
 import { resolveSudoersPreview } from "../services/sudoers-preview";
+import { deriveDisplayedHostKeyStatus } from "../services/host-key-status";
 import {
   clearPackageInfoCache,
   fetchPackageInfo,
@@ -696,40 +697,6 @@ systems.delete("/dashboard-groups/:id", async (c) => {
   }
   return c.json({ status: "ok" });
 });
-
-function isHostKeyFailure(summary: updateService.LastCheckSummary | null | undefined): boolean {
-  const error = summary?.error ?? "";
-  return /HostKeyVerificationError|SSH host key approval required|SSH host key verification failed/i.test(
-    error
-  );
-}
-
-function deriveDisplayedHostKeyStatus(
-  system: Record<string, unknown>,
-  lastCheck: updateService.LastCheckSummary | null | undefined
-): "verified" | "verification_disabled" | "needs_approval" {
-  const baseStatus = systemService.deriveConnectionHostKeyStatus({
-    id: system.id as number | undefined,
-    hostKeyVerificationEnabled: system.hostKeyVerificationEnabled as number | null,
-    trustedHostKey: system.trustedHostKey as string | null,
-    proxyJumpSystemId: system.proxyJumpSystemId as number | null,
-  });
-
-  if (baseStatus === "verification_disabled" || !isHostKeyFailure(lastCheck)) {
-    return baseStatus;
-  }
-
-  const trustedAt =
-    typeof system.hostKeyTrustedAt === "string" ? system.hostKeyTrustedAt : null;
-  const checkCompletedAt =
-    typeof lastCheck?.completedAt === "string" ? lastCheck.completedAt : null;
-
-  if (trustedAt && checkCompletedAt && trustedAt > checkCompletedAt) {
-    return baseStatus;
-  }
-
-  return "needs_approval";
-}
 
 // List all systems
 systems.get("/", (c) => {

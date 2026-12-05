@@ -74,9 +74,12 @@ export function SystemActionModals({
   onActionChange,
   onCreated,
   onDeleted,
+  returnFocusTo = null,
 }: {
   action: SystemAction | null;
   onActionChange: (action: SystemAction | null) => void;
+  /** Where a dialog returns the focus when the focus was lost before it opened. */
+  returnFocusTo?: HTMLElement | null;
   /** Runs after a system was added or duplicated, unless its dialog was left meanwhile. */
   onCreated?: (id: number) => void;
   /** Runs after `system` was deleted. */
@@ -165,6 +168,7 @@ export function SystemActionModals({
         onClose={close}
         title={duplicateSource ? t("pages.systemsList.duplicateSystem2") : t("pages.systemsList.addSystem")}
         dismissible={!createSystem.isPending}
+        returnFocusTo={returnFocusTo}
       >
         <SystemForm
           key={duplicateSource?.id ?? "new"}
@@ -186,6 +190,7 @@ export function SystemActionModals({
         onClose={close}
         title={t("pages.systemsList.editSystem2")}
         dismissible={!updateSystem.isPending}
+        returnFocusTo={returnFocusTo}
       >
         {kind === "edit" && system && (
           <SystemForm

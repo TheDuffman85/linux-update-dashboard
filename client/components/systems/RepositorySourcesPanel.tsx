@@ -286,7 +286,7 @@ function RepositorySourceFileBlock({
   );
 }
 
-/** Body of the repository sources modal on the Systems page. */
+/** Body of the repository sources modal. */
 export function RepositorySourcesPanel({
   systemId,
   readOnly = false,

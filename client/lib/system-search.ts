@@ -41,7 +41,7 @@ export function getLifecycleBadge(
   return null;
 }
 
-// Exact, case-insensitive lookup used by `/systems?host=` links from external tools.
+// Exact, case-insensitive lookup used by `/dashboard?host=` links from external tools.
 // Hostnames are not unique, so callers must handle zero or several matches.
 export function findSystemsByHost<T extends Pick<System, "hostname" | "port">>(
   systems: T[],

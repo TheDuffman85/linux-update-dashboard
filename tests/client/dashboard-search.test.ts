@@ -5,6 +5,7 @@ import {
   filterSystemsByStatus,
   isDashboardStatusFilterActive,
   parseDashboardSearch,
+  quoteDashboardSearchText,
   toggleDashboardStatusFilter,
 } from "../../client/lib/dashboard-search";
 
@@ -42,6 +43,34 @@ describe("dashboard status search", () => {
       .toEqual(["unreachable", "updates"]);
   });
 
+  test("reads a term in double quotes as text", () => {
+    expect(parseDashboardSearch('"host:prod" "is:updates" -is:reboot "" db')).toEqual({
+      filters: [{ filter: "reboot", negated: true }],
+      hosts: [],
+      text: 'host:prod is:updates "" db',
+    });
+  });
+
+  test("quotes the terms that would not be read as text", () => {
+    expect(quoteDashboardSearchText("  host:prod   web is:updates -is:reboot is:bogus \"x\" \"\" ")).toBe(
+      '"host:prod" web "is:updates" "-is:reboot" is:bogus ""x"" ""',
+    );
+    for (const text of ["host:prod", "is:updates web", '"quoted"', '"""']) {
+      expect(parseDashboardSearch(quoteDashboardSearchText(text))).toEqual({ filters: [], hosts: [], text });
+    }
+    expect(toggleDashboardStatusFilter('"host:prod" web', "updates")).toBe('is:updates "host:prod" web');
+  });
+
+  test("keeps names of inherited object properties as text", () => {
+    expect(parseDashboardSearch("is:constructor -is:valueof is:tostring")).toEqual({
+      filters: [],
+      hosts: [],
+      text: "is:constructor -is:valueof is:tostring",
+    });
+    expect(() => filterSystemsByStatus([system(1)], parseDashboardSearch("is:constructor").filters))
+      .not.toThrow();
+  });
+
   test("filters with the same rules as the dashboard stats", () => {
     const systems = [
       system(1),
@@ -65,6 +94,25 @@ describe("dashboard status search", () => {
     expect(run("is:updates is:issues")).toEqual([]);
     expect(run("-is:uptodate -is:unreachable")).toEqual([2, 3, 6, 7]);
     expect(run("")).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  test("filters host key and package manager problems, which have no card", () => {
+    const systems = [
+      system(1, { hostKeyStatus: "verified", packageIssueCount: 0 }),
+      system(2, { hostKeyStatus: "needs_approval" }),
+      system(3, { hostKeyStatus: "verification_disabled" }),
+      system(4, { hostKeyStatus: "verified", packageIssueCount: 2 }),
+      system(5),
+    ];
+    const run = (search: string) => ids(filterSystemsByStatus(systems, parseDashboardSearch(search).filters));
+
+    expect(run("is:hostkey")).toEqual([2, 3]);
+    expect(run("is:host-key")).toEqual([2, 3]);
+    expect(run("is:pkg-issue")).toEqual([4]);
+    expect(run("is:package-issues")).toEqual([4]);
+    expect(run("-is:hostkey -is:pkg-issue")).toEqual([1, 5]);
+    // They look for problems, so they leave hidden systems out like the card filters do.
+    expect(dashboardSearchIncludesHidden("is:hostkey")).toBe(false);
   });
 
   test("toggles a single card filter while keeping free text", () => {

@@ -3,7 +3,10 @@ import * as systemService from "../services/system-service";
 import * as cacheService from "../services/cache-service";
 import * as updateService from "../services/update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
+import * as packageIssueService from "../services/package-manager-issue-service";
+import { deriveDisplayedHostKeyStatus } from "../services/host-key-status";
 import { parseServiceRestartInfo } from "../../shared/service-restart";
+import { parsePackageManagerConfigs, type PackageManagerConfigs } from "../package-manager-configs";
 
 const dashboard = new Hono();
 
@@ -32,6 +35,47 @@ function hasLifecycleWarning(system: { osLifecycleStatus?: string | null }): boo
     system.osLifecycleStatus === "support_ending" ||
     system.osLifecycleStatus === "support_ended"
   );
+}
+
+type DashboardSystemRow = ReturnType<typeof systemService.listSystemsWithUpdateCounts>[number];
+
+// The columns /systems sends. An allowlist, so a new column, and above all a
+// stored credential or host key, stays on the server until it is added here.
+// Package manager settings are sent apart, by dashboardPackageManagerConfigs.
+const DASHBOARD_SYSTEM_FIELDS = [
+  "id", "sortOrder", "name", "hostname", "port", "credentialId", "proxyJumpSystemId",
+  "authType", "username", "hostKeyVerificationEnabled", "trustedHostKeyAlgorithm",
+  "trustedHostKeyFingerprintSha256", "hostKeyTrustedAt", "pkgManager", "detectedPkgManagers",
+  "disabledPkgManagers", "pkgManagerSecretRefs", "autoHideKeptBackUpdates",
+  "osId", "osIdLike", "osName", "osVersion", "osVersionCodename", "kernel", "hostnameRemote",
+  "uptime", "uptimeSeconds", "arch", "cpuCores", "memory", "disk", "bootId",
+  "rebootDismissedBootId", "rebootDismissedUptimeSeconds", "rebootDismissedAt",
+  "osLifecycleDismissedKey", "osLifecycleDismissedAt", "rootUserBannerDismissed",
+  "rootUserBannerDismissedHostKeyFingerprintSha256", "repositorySourceEditingEnabled",
+  "excludeFromUpgradeAll", "readOnly", "dashboardGroupId", "dashboardOrder", "updatePriority",
+  "hidden", "needsReboot", "serviceRestartCount", "serviceRestartSkipPatterns",
+  "serviceRestartEnabled", "serviceRestartNeedrestart", "serviceRestartBannerDismissed",
+  "serviceRestartWarningDismissed", "postUpgradePendingAt", "systemInfoUpdatedAt", "isReachable",
+  "lastSeenAt", "createdAt", "updatedAt", "updateCount", "securityCount", "keptBackCount",
+] as const satisfies ReadonlyArray<keyof DashboardSystemRow>;
+
+function pickDashboardSystemFields(system: DashboardSystemRow) {
+  const picked = {} as Pick<DashboardSystemRow, (typeof DASHBOARD_SYSTEM_FIELDS)[number]>;
+  for (const field of DASHBOARD_SYSTEM_FIELDS) {
+    (picked as Record<string, unknown>)[field] = system[field];
+  }
+  return picked;
+}
+
+// The raw settings can hold a custom manager's values, a secret saved as plain text before
+// its field became a secret among them. The dashboard only reads the default upgrade modes.
+// Sent as a JSON string, as the stored column always was.
+function dashboardPackageManagerConfigs(value: string | null): string | null {
+  const configs = parsePackageManagerConfigs(value);
+  const picked: PackageManagerConfigs = {};
+  if (configs?.apt?.defaultUpgradeMode) picked.apt = { defaultUpgradeMode: configs.apt.defaultUpgradeMode };
+  if (configs?.dnf?.defaultUpgradeMode) picked.dnf = { defaultUpgradeMode: configs.dnf.defaultUpgradeMode };
+  return Object.keys(picked).length > 0 ? JSON.stringify(picked) : null;
 }
 
 // Systems come in dashboard order. Hidden systems are left out unless asked for.
@@ -98,13 +142,18 @@ dashboard.get("/stats", (c) => {
 dashboard.get("/systems", (c) => {
   // `scope=all` adds hidden systems, so the dashboard search can find them.
   const allSystems = listDashboardSystems({ includeHidden: c.req.query("scope") === "all" });
-  const lastChecks = updateService.getLatestCompletedChecks(
-    allSystems.map((system) => system.id),
-  );
+  const systemIds = allSystems.map((system) => system.id);
+  const lastChecks = updateService.getLatestCompletedChecks(systemIds);
+  const issueCounts = packageIssueService.getVisiblePackageManagerIssueCounts(systemIds);
 
   const systemsWithMeta = allSystems.map((s) => withLifecycle({
-    ...s,
+    ...pickDashboardSystemFields(s),
+    pkgManagerConfigs: dashboardPackageManagerConfigs(s.pkgManagerConfigs),
     serviceRestartInfo: parseServiceRestartInfo(s.serviceRestartInfo),
+    // The same status, jump host and issue count as GET /api/systems, for the cards and the search.
+    hostKeyStatus: deriveDisplayedHostKeyStatus(s as Record<string, unknown>, lastChecks.get(s.id) ?? null),
+    proxyJumpChain: systemService.getProxyJumpChain({ proxyJumpSystemId: s.proxyJumpSystemId }),
+    packageIssueCount: issueCounts.get(s.id) ?? 0,
     lastCheck: lastChecks.get(s.id) ?? null,
     cacheAge: cacheService.getCacheAge(s.id),
     cacheTimestamp: cacheService.getCacheTimestamp(s.id),

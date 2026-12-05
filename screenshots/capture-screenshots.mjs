@@ -304,9 +304,7 @@ async function main() {
       await clickByText(cdp, "Sudoers Setup");
       await screenshot(cdp, "13.png");
 
-      await navigate(cdp, "/systems");
-      await screenshot(cdp, "3.png");
-
+      await navigate(cdp, "/systems/1");
       await clickFirst(cdp, "button[title='Edit system']");
       await screenshot(cdp, "4.png");
 

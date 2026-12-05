@@ -189,6 +189,7 @@ export function DashboardSystemGroups({
   canEdit = true,
   search = "",
   searchControl,
+  resultsOverride,
   onToggleEditMode,
   onCreateGroup,
   onAddSystem,
@@ -219,6 +220,8 @@ export function DashboardSystemGroups({
   canEdit?: boolean;
   search?: string;
   searchControl?: ReactNode;
+  /** Shown in place of the systems, say while a link's lookup is still pending. */
+  resultsOverride?: ReactNode;
   onToggleEditMode: () => void;
   onCreateGroup: () => void;
   /** Opens the add system form from edit mode. */
@@ -1521,29 +1524,6 @@ export function DashboardSystemGroups({
               {t("pages.dashboard.groupUpgrade")}
             </button>
           )}
-          {editMode && onAddSystem && (
-            <button
-              type="button"
-              onClick={onAddSystem}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <svg
-                className="h-4 w-4"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 5v14m-7-7h14"
-                />
-              </svg>
-              {t("pages.dashboard.addSystem")}
-            </button>
-          )}
           {editMode && (
             <button
               type="button"
@@ -1598,6 +1578,35 @@ export function DashboardSystemGroups({
                 : t("pages.dashboard.collapseAllGroups")}
             </button>
           )}
+          {/* Adding a system is not a layout change, so it stays outside Edit mode. */}
+          {canEdit && onAddSystem && (
+            <button
+              type="button"
+              onClick={onAddSystem}
+              // Outside Edit mode it matches the plain toolbar links beside it.
+              className={`inline-flex items-center gap-1.5 rounded-lg font-medium transition-colors ${
+                editMode
+                  ? "h-9 border border-blue-200 bg-white px-3 text-xs text-slate-700 shadow-sm hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  : "h-8 px-2 text-[11px] text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+              }`}
+            >
+              <svg
+                className={editMode ? "h-4 w-4" : "h-3.5 w-3.5"}
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 5v14m-7-7h14"
+                />
+              </svg>
+              {t("pages.dashboard.addSystem")}
+            </button>
+          )}
           {canEdit && (
           <button
             type="button"
@@ -1635,7 +1644,9 @@ export function DashboardSystemGroups({
           )}
         </div>
       </div>
-      {searchActive && matchingSystems.length === 0 ? (
+      {resultsOverride ? (
+        resultsOverride
+      ) : searchActive && matchingSystems.length === 0 ? (
         <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
           {t("pages.systemsList.noSystemsMatchSearch")}
         </div>

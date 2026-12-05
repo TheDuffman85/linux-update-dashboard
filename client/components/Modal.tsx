@@ -44,12 +44,18 @@ export function Modal({
   title,
   children,
   dismissible = true,
+  returnFocusTo = null,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   children: ReactNode;
   dismissible?: boolean;
+  /**
+   * Gets the focus back on close when nothing had it at open: say, the button that
+   * opened the dialog was disabled while its data loaded, which drops the focus.
+   */
+  returnFocusTo?: HTMLElement | null;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -67,7 +73,7 @@ export function Modal({
   const wasOpenRef = useRef(false);
   if (open && !wasOpenRef.current && typeof document !== "undefined") {
     const active = document.activeElement;
-    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : returnFocusTo;
   }
   wasOpenRef.current = open;
 

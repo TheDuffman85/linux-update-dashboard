@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { Link, Navigate, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
@@ -9,7 +9,7 @@ import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGr
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
-import { useDashboardStats, useDashboardSystems } from "../lib/dashboard";
+import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
 import { useRefreshCache, useUpgradeAllBatch } from "../lib/updates";
 import {
   useCreateDashboardGroup,
@@ -41,6 +41,7 @@ import {
 } from "../lib/dashboard-search";
 import type { DashboardStatusFilter } from "../lib/dashboard-search";
 import { getLifecycleBadge } from "../lib/system-search";
+import { getHostKeyStatusBadgeLabel } from "../lib/host-key-status";
 import { deriveSystemUpdateState, getSystemStatusDotClass, hasGroupRecoveryWarning, isPostAutoremoveRecheck, isPostUpgradeRecheck, shouldClearLocalUpgrade } from "../lib/system-status";
 
 /**
@@ -394,12 +395,13 @@ function getStatsGridClass(stats: { needsReboot: number; servicesNeedRestart: nu
   return STATS_GRID_CLASSES[optionalCards];
 }
 
-function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly" | "hidden">; upgrading: boolean; checking: boolean }) {
+function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly" | "hidden"> & Partial<Pick<System, "hostKeyStatus" | "proxyJumpChain" | "packageIssueCount">>; upgrading: boolean; checking: boolean }) {
   const { t } = useI18n();
   const updateState = deriveSystemUpdateState(system, { upgrading, checking });
   const maintaining = updateState === "maintaining";
   const dotColor = getSystemStatusDotClass(updateState);
   const lifecycleBadge = getLifecycleBadge(system, t, { capitalized: true });
+  const proxyJump = system.proxyJumpChain?.[0];
 
   const sectionLinks = [
     { id: SYSTEM_SECTION_IDS.availableUpdates, label: t("pages.systemDetail.availableUpdates"), Icon: AvailableUpdatesIcon },
@@ -468,6 +470,19 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
             )}
             {lifecycleBadge && (
               <Badge variant={lifecycleBadge.variant} small>{lifecycleBadge.label}</Badge>
+            )}
+            {/* A verified host key is the norm, so only the states that need attention get a badge. */}
+            {system.hostKeyStatus === "needs_approval" && (
+              <Badge variant="info" small>{getHostKeyStatusBadgeLabel(system.hostKeyStatus, t)}</Badge>
+            )}
+            {system.hostKeyStatus === "verification_disabled" && (
+              <Badge variant="warning" small>{getHostKeyStatusBadgeLabel(system.hostKeyStatus, t)}</Badge>
+            )}
+            {proxyJump && (
+              <Badge variant="muted" small>{t("pages.systemsList.viaName", { name: proxyJump.name })}</Badge>
+            )}
+            {(system.packageIssueCount ?? 0) > 0 && (
+              <Badge variant="danger" small>{t("pages.systemsList.pkgIssue")}</Badge>
             )}
             {(system.serviceRestartCount ?? 0) > 0 && (
               <Badge variant="warning" small>{t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}</Badge>
@@ -556,22 +571,33 @@ export default function Dashboard() {
       return params;
     }, { replace: true });
   };
-  const searchedSystems = allSystems && selectDashboardSystems(allSystems, { editMode: false, search: systemSearch });
   // `redirect=1` opens the system directly when the link matches exactly one system.
   const redirectRequested = ["1", "true"].includes(searchParams.get("redirect") ?? "");
-  const redirectMatches = redirectRequested && searchedSystems && systemSearch.trim()
-    ? filterDashboardSystems(searchedSystems, systemSearch, t)
+  // Only the link's own request decides: the cached systems, or a load that began before
+  // the link was opened, can still give its host to a system that no longer has it. Each
+  // navigation to such a link, Back and Forward included, looks it up again.
+  const location = useLocation();
+  const { lookup: linkLookup, retry: retryLinkLookup } = useDashboardLinkLookup(
+    redirectRequested ? location.key : null,
+  );
+  const linkSystems = linkLookup?.status === "done" ? linkLookup.systems : null;
+  const redirectMatches = linkSystems && systemSearch.trim()
+    ? filterDashboardSystems(
+      selectDashboardSystems(linkSystems, { editMode: false, search: systemSearch }),
+      systemSearch,
+      t,
+    )
     : [];
   const redirectTarget = redirectMatches.length === 1 ? redirectMatches[0] : null;
   useEffect(() => {
-    if (!redirectRequested || !allSystems || redirectTarget) return;
+    if (!linkSystems || redirectTarget) return;
     // Only redirect when the link is opened, not when a later refresh narrows the matches.
     setSearchParams((previous) => {
       const params = new URLSearchParams(previous);
       params.delete("redirect");
       return params;
     }, { replace: true });
-  }, [allSystems, redirectRequested, redirectTarget, setSearchParams]);
+  }, [linkSystems, redirectTarget, setSearchParams]);
   const hasStatusFilter = parseDashboardSearch(systemSearch).filters.length > 0;
   const statFilterProps = (filter: DashboardStatusFilter) => ({
     active: isDashboardStatusFilterActive(systemSearch, filter),
@@ -597,6 +623,9 @@ export default function Dashboard() {
   const [confirmGroupPostTarget, setConfirmGroupPostTarget] = useState<DashboardGroup | null>(null);
   const [systemAction, setSystemAction] = useState<SystemAction | null>(null);
   const [loadingEditSystemId, setLoadingEditSystemId] = useState<number | null>(null);
+  // The button an edit or duplicate started from. It is disabled while the system loads,
+  // which drops the focus, so the dialog is told where to give it back.
+  const [systemActionOpener, setSystemActionOpener] = useState<HTMLElement | null>(null);
   const editRequestRef = useRef(0);
   const fetchSystem = useFetchSystem();
 
@@ -608,6 +637,7 @@ export default function Dashboard() {
   // Any newer action (Add, another Edit, closing a dialog) supersedes a pending edit load.
   const changeSystemAction = (action: SystemAction | null) => {
     cancelPendingEdit();
+    setSystemActionOpener(null);
     setSystemAction(action);
   };
 
@@ -622,6 +652,24 @@ export default function Dashboard() {
     if (otherDialogOpen) cancelPendingEdit();
   }, [otherDialogOpen]);
 
+  // And so does leaving Edit mode, by Done or by searching: the buttons an edit starts
+  // from are gone, and a form opening later would come out of nowhere.
+  const systemActionsShown = dashboardGroupEditMode && !isReadOnly && !systemSearch.trim();
+  useEffect(() => {
+    if (!systemActionsShown) cancelPendingEdit();
+  }, [systemActionsShown]);
+
+  // A failed load opens no dialog to give the focus back, and the disabled button lost it:
+  // once the button is enabled again, it gets the focus back, unless the user moved on.
+  const focusAfterFailedLoadRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (loadingEditSystemId !== null) return;
+    const opener = focusAfterFailedLoadRef.current;
+    focusAfterFailedLoadRef.current = null;
+    const active = document.activeElement;
+    if (opener?.isConnected && (!active || active === document.body)) opener.focus();
+  }, [loadingEditSystemId]);
+
   // Dashboard systems lack fields the system form needs, so editing and duplicating
   // load the full one first. The other actions only need its ID and name.
   const handleSystemAction = async (action: SystemAction) => {
@@ -631,6 +679,10 @@ export default function Dashboard() {
     }
     const { kind, system } = action;
     const request = ++editRequestRef.current;
+    // Before the load disables it.
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    setSystemActionOpener(opener);
     setLoadingEditSystemId(system.id);
     try {
       const fullSystem = await fetchSystem(system.id);
@@ -639,6 +691,7 @@ export default function Dashboard() {
       }
     } catch (err) {
       if (request === editRequestRef.current) {
+        focusAfterFailedLoadRef.current = opener;
         addToast(err instanceof Error ? err.message : String(err), "danger");
       }
     } finally {
@@ -966,6 +1019,26 @@ export default function Dashboard() {
     return <Navigate to={`/systems/${redirectTarget.id}`} replace />;
   }
 
+  // Until the link's lookup ends, no system is shown: a click on a cached one could open
+  // a system the link no longer means. A failed lookup says so and offers a retry.
+  const linkLookupPanel = linkLookup?.status === "pending" ? (
+    <div role="status" className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500 dark:text-slate-400">
+      <span className="spinner spinner-sm" />
+      {t("pages.dashboard.linkLookupPending")}
+    </div>
+  ) : linkLookup?.status === "failed" ? (
+    <div role="alert" className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+      <p className="mb-3">{t("pages.dashboard.linkLookupFailed")}</p>
+      <button
+        type="button"
+        onClick={retryLinkLookup}
+        className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+      >
+        {t("pages.dashboard.linkLookupRetry")}
+      </button>
+    </div>
+  ) : undefined;
+
   return (
     <Layout
       title={t("pages.dashboard.dashboard")}
@@ -1019,10 +1092,13 @@ export default function Dashboard() {
       )}
 
       {/* System cards grid. A group's recovery warning is shown even when all its
-          systems are hidden, since batches upgrade hidden systems too. */}
+          systems are hidden, since batches upgrade hidden systems too. While a
+          link's lookup is pending or failed, its state replaces the systems, and
+          the empty state as well: neither is known yet. */}
       {allSystems && displayedSystems && (allSystems.length > 0 || dashboardGroups.some(hasGroupRecoveryWarning)) ? (
         <DashboardSystemGroups
           search={systemSearch}
+          resultsOverride={linkLookupPanel}
           searchControl={
             <SearchField
               value={systemSearch}
@@ -1091,7 +1167,7 @@ export default function Dashboard() {
             />
           )}
         />
-      ) : (
+      ) : linkLookupPanel ?? (
         <div className="text-center py-16">
           <p className="text-slate-500 dark:text-slate-400 mb-4">{t("pages.dashboard.noSystemsConfiguredYet")}</p>
           {!isReadOnly && (
@@ -1359,7 +1435,11 @@ export default function Dashboard() {
         </div>
       </Modal>
 
-      <SystemActionModals action={systemAction} onActionChange={changeSystemAction} />
+      <SystemActionModals
+        action={systemAction}
+        onActionChange={changeSystemAction}
+        returnFocusTo={systemActionOpener}
+      />
     </Layout>
   );
 }
