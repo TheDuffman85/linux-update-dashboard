@@ -65,7 +65,7 @@ function scan(units: string[]): ServiceRestartInfo {
 function nrScan(
   status: NeedrestartScan["status"],
   services: string[],
-  flags: Partial<Pick<NeedrestartScan, "managerNeedsReexec" | "userManagers">> = {},
+  flags: Partial<Pick<NeedrestartScan, "managerNeedsReexec" | "userManagers" | "reboot">> = {},
 ): NeedrestartScan {
   return { status, services, managerNeedsReexec: false, userManagers: false, ...flags };
 }
@@ -238,6 +238,16 @@ describe("service restart detection", () => {
       expect(run({ uid: 1000, sudo: "allow", needrestart: "exit 255\n" })).toEqual(nrScan("not_started", []));
       // As root it cannot be sudo, so a start failure is a failure.
       expect(run({ uid: 0, needrestart: "exit 1\n" })).toEqual(nrScan("failed", []));
+      // Kernel and microcode status lines pass through; other batch lines do not.
+      const withStatus = `${header}echo "NEEDRESTART-KCUR: 6.18.64+"\necho "NEEDRESTART-KEXP: 6.18.67+"\n` +
+        'echo "NEEDRESTART-KSTA: 3"\necho "NEEDRESTART-UCSTA: 2"\necho "NEEDRESTART-UCCUR: 0x003d"\n' +
+        'echo "NEEDRESTART-UCEXP: 0x003e"\necho "NEEDRESTART-SESS: 1000 @ session #2"\n';
+      expect(run({ uid: 0, needrestart: withStatus })).toEqual(nrScan("ok", found, {
+        reboot: {
+          kernel: { current: "6.18.64+", expected: "6.18.67+" },
+          microcode: { current: "0x003d", expected: "0x003e" },
+        },
+      }));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -257,6 +267,61 @@ describe("service restart detection", () => {
     expect(isNeedrestartProblem("missing")).toBe(true);
     expect(isNeedrestartProblem("ok")).toBe(false);
     expect(parseNeedrestartScan(output("bogus", ["x.service"]))).toEqual(nrScan("failed", []));
+  });
+
+  test("reads kernel and microcode updates that need a reboot from needrestart", () => {
+    const output = (status: string, lines: string[]) =>
+      ["===NEEDRESTART===", `STATUS=${status}`, ...lines, "nginx.service"].join("\n");
+    // The two outputs from the issue: a self-built kernel, and Proxmox with new microcode.
+    const custom = ["NEEDRESTART-KCUR: 6.18.64+", "NEEDRESTART-KEXP: 6.18.67+", "NEEDRESTART-KSTA: 3",
+      "NEEDRESTART-UCSTA: 1", "NEEDRESTART-UCCUR: 0x00f8", "NEEDRESTART-UCEXP: 0x00f8"];
+    expect(parseNeedrestartScan(output("ok", custom))).toEqual(nrScan("ok", ["nginx.service"], {
+      reboot: { kernel: { current: "6.18.64+", expected: "6.18.67+" } },
+    }));
+    const pve = ["NEEDRESTART-KCUR: 7.0.14-30-pve", "NEEDRESTART-KEXP: 7.0.14-32-pve", "NEEDRESTART-KSTA: 3",
+      "NEEDRESTART-UCSTA: 2", "NEEDRESTART-UCCUR: 0x003d", "NEEDRESTART-UCEXP: 0x003e"];
+    expect(parseNeedrestartScan(output("ok", pve))?.reboot).toEqual({
+      kernel: { current: "7.0.14-30-pve", expected: "7.0.14-32-pve" },
+      microcode: { current: "0x003d", expected: "0x003e" },
+    });
+    // An ABI compatible upgrade keeps the release name.
+    expect(parseNeedrestartScan(output("ok", ["NEEDRESTART-KSTA: 2", "NEEDRESTART-KCUR: 6.1.0-30-amd64",
+      "NEEDRESTART-KEXP: 6.1.0-30-amd64"]))?.reboot)
+      .toEqual({ kernel: { current: "6.1.0-30-amd64", expected: "6.1.0-30-amd64" } });
+    // Unknown and current states flag nothing.
+    for (const lines of [["NEEDRESTART-KSTA: 0", "NEEDRESTART-UCSTA: 0"], ["NEEDRESTART-KSTA: 1", "NEEDRESTART-UCSTA: 1"], []]) {
+      expect(parseNeedrestartScan(output("ok", lines))).toEqual(nrScan("ok", ["nginx.service"]));
+    }
+    // Unexpected versions are not stored. A pending microcode update still
+    // counts; a kernel upgrade whose versions cannot be compared does not.
+    expect(parseNeedrestartScan(output("ok", ["NEEDRESTART-KSTA: 3", "NEEDRESTART-KCUR: <script>",
+      "NEEDRESTART-KEXP: 6.1.0-31-amd64", "NEEDRESTART-UCSTA: 2", "NEEDRESTART-UCCUR: 0x003d; reboot"]))?.reboot)
+      .toEqual({ microcode: { current: "", expected: "" } });
+    // needrestart expects the image it would boot, which may be another variant:
+    // Arch running linux-lts with a newer linux kernel installed.
+    for (const expected of ["6.12.8-arch1-1", "6.6.60-1-lts"]) {
+      expect(parseNeedrestartScan(output("ok", ["NEEDRESTART-KSTA: 3", "NEEDRESTART-KCUR: 6.6.69-1-lts",
+        `NEEDRESTART-KEXP: ${expected}`]))?.reboot).toBeUndefined();
+    }
+    expect(parseNeedrestartScan(output("ok", ["NEEDRESTART-KSTA: 3", "NEEDRESTART-KCUR: 6.6.69-1-lts",
+      "NEEDRESTART-KEXP: 6.6.70-1-lts"]))?.reboot)
+      .toEqual({ kernel: { current: "6.6.69-1-lts", expected: "6.6.70-1-lts" } });
+    // A same-release rebuild counts whatever its name looks like.
+    expect(parseNeedrestartScan(output("ok", ["NEEDRESTART-KSTA: 2", "NEEDRESTART-KCUR: 6.18.67-1",
+      "NEEDRESTART-KEXP: 6.18.67-1"]))?.reboot).toEqual({ kernel: { current: "6.18.67-1", expected: "6.18.67-1" } });
+    // Git suffixes of self-built kernels do not hide a version upgrade.
+    expect(parseNeedrestartScan(output("ok", ["NEEDRESTART-KSTA: 3", "NEEDRESTART-KCUR: 6.18.64-00001-g292a089d78d3",
+      "NEEDRESTART-KEXP: 6.18.67-00002-g837b1e2a1234"]))?.reboot?.kernel).toBeDefined();
+    // An ABI compatible upgrade of another variant does not count either.
+    expect(parseNeedrestartScan(output("ok", ["NEEDRESTART-KSTA: 2", "NEEDRESTART-KCUR: 6.6.69-1-lts",
+      "NEEDRESTART-KEXP: 6.12.8-arch1-1"]))?.reboot).toBeUndefined();
+    // A needrestart that did not run reports nothing.
+    expect(parseNeedrestartScan(output("failed", pve))).toEqual(nrScan("failed", []));
+    expect(parseNeedrestartScan(output("not_started", pve))).toEqual(nrScan("not_started", []));
+
+    const merged = mergeNeedrestartScan(scan([]), parseNeedrestartScan(output("ok", pve)));
+    expect(merged.needrestartReboot?.microcode).toEqual({ current: "0x003d", expected: "0x003e" });
+    expect(mergeNeedrestartScan(scan([]), nrScan("ok", [])).needrestartReboot).toBeUndefined();
   });
 
   test("keeps needrestart's PID 1 and user manager entries out of the services", () => {
@@ -882,6 +947,98 @@ describe("restartServices", () => {
       ["nginx.service", false],
     ]);
     expect(system?.serviceRestartCount).toBe(2);
+  });
+
+  test("flags a reboot for a kernel or microcode update needrestart reports", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    let needrestart = "===NEEDRESTART===\nSTATUS=ok\nNEEDRESTART-UCSTA: 2\nNEEDRESTART-UCCUR: 0x003d\nNEEDRESTART-UCEXP: 0x003e\n";
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command === NEEDRESTART_SCAN_SCRIPT) return { stdout: needrestart, stderr: "", exitCode: 0 };
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) return { stdout: restartSection([]), stderr: "", exitCode: 0 };
+      return { stdout: `${OS_SECTION}\n===BOOT_ID===\nboot-a\n`, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    let system = systemService.getSystem(systemId);
+    expect(system?.needsReboot).toBe(1);
+    expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.needrestartReboot)
+      .toEqual({ microcode: { current: "0x003d", expected: "0x003e" } });
+
+    // A dismissed reboot stays dismissed on the same boot.
+    systemService.dismissNeedsReboot(systemId);
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    expect(systemService.getSystem(systemId)?.needsReboot).toBe(0);
+    getDb().update(systems)
+      .set({ rebootDismissedAt: null, rebootDismissedBootId: null, rebootDismissedUptimeSeconds: null })
+      .where(eq(systems.id, systemId))
+      .run();
+
+    // A failed needrestart run does not keep the flag from an earlier one.
+    needrestart = "===NEEDRESTART===\nSTATUS=failed\nNEEDRESTART-UCSTA: 2\n";
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    system = systemService.getSystem(systemId);
+    expect(system?.needsReboot).toBe(0);
+    expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.needrestartReboot).toBeUndefined();
+  });
+
+  test("ignores needrestart's reboot finding when it was turned off during the refresh", async () => {
+    for (const column of ["serviceRestartNeedrestart", "serviceRestartEnabled"] as const) {
+      const systemId = createSystem([]);
+      getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+      const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+      (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+        if (command === NEEDRESTART_SCAN_SCRIPT) {
+          getDb().update(systems).set({ [column]: 0 }).where(eq(systems.id, systemId)).run();
+          // A finding the parser keeps, so only the settings check can drop it.
+          return {
+            stdout: "===NEEDRESTART===\nSTATUS=ok\nNEEDRESTART-KCUR: 6.1.0-30-amd64\n" +
+              "NEEDRESTART-KEXP: 6.1.0-31-amd64\nNEEDRESTART-KSTA: 3\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (command === SERVICE_RESTART_SCAN_SCRIPT) return { stdout: restartSection([]), stderr: "", exitCode: 0 };
+        return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+      };
+
+      const notification = await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+
+      const system = systemService.getSystem(systemId);
+      expect(system?.needsReboot).toBe(0);
+      expect(notification).toBeUndefined();
+      expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.needrestartReboot).toBeUndefined();
+      getDb().delete(systems).where(eq(systems.id, systemId)).run();
+    }
+  });
+
+  test("does not keep needrestart's reboot finding when a later scan fails", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    let scanFails = false;
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command === NEEDRESTART_SCAN_SCRIPT) {
+        return { stdout: "===NEEDRESTART===\nSTATUS=ok\nNEEDRESTART-UCSTA: 2\n", stderr: "", exitCode: 0 };
+      }
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) {
+        if (scanFails) throw new Error("Command timed out");
+        return { stdout: restartSection(["SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libssl.so.3"]), stderr: "", exitCode: 0 };
+      }
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    expect(systemService.getSystem(systemId)?.needsReboot).toBe(1);
+
+    scanFails = true;
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    const system = systemService.getSystem(systemId);
+    const info = systemService.parseServiceRestartInfo(system?.serviceRestartInfo);
+    expect(info).toMatchObject({ stale: true, services: [{ unit: "nginx.service" }] });
+    expect(info?.needrestartReboot).toBeUndefined();
+    expect(system?.needsReboot).toBe(0);
   });
 
   test("does not launch needrestart when it was turned off during the scan", async () => {

@@ -1,4 +1,6 @@
 import type {
+  NeedrestartReboot,
+  NeedrestartRebootItem,
   NeedrestartStatus,
   ServiceRestartInfo,
   ServiceRestartProcess,
@@ -127,7 +129,8 @@ export const NEEDRESTART_COMMAND = "/usr/sbin/needrestart -b -m a";
  * Runs needrestart, when installed, on systems that opted in. It checks what
  * the /proc scan cannot see, such as Python or Perl daemons whose scripts
  * changed. It runs as its own command because the sudo password is sent once
- * per command. Only the service names leave the host.
+ * per command. Only the service names and needrestart's kernel and CPU
+ * microcode status lines leave the host.
  */
 export const NEEDRESTART_SCAN_SCRIPT = `# Ask needrestart which services need a restart, including interpreted daemons.
 echo "===NEEDRESTART==="
@@ -162,6 +165,8 @@ if [ "$ludash_nr_status" = ok ] || [ "$ludash_nr_status" = partial ]; then
   fi
 fi
 echo "STATUS=$ludash_nr_status"
+# Kernel and CPU microcode status; only root runs print them.
+printf '%s\\n' "$ludash_nr" | grep -E '^NEEDRESTART-(KSTA|KCUR|KEXP|UCSTA|UCCUR|UCEXP):' | head -n 12
 printf '%s\\n' "$ludash_nr" | sed -n 's/^NEEDRESTART-SVC: *//p' | head -n 200`;
 
 // Each section is intentionally independent so a missing tool (e.g. hostname
@@ -229,7 +234,19 @@ else
 fi
 
 echo "===INSTALLED_KERNELS==="
-ls -1 /lib/modules 2>/dev/null`;
+ls -1 /lib/modules 2>/dev/null
+
+# Kernels whose boot image is installed too; modules can be installed first.
+echo "===INSTALLED_KERNEL_IMAGES==="
+for ludash_k in /lib/modules/*; do
+  ludash_v=\${ludash_k##*/}
+  for ludash_i in "/boot/vmlinuz-$ludash_v" "/boot/vmlinux-$ludash_v" "/boot/bzImage-$ludash_v" "/boot/Image-$ludash_v" "/boot/kernel-$ludash_v" "$ludash_k/vmlinuz"; do
+    if [ -e "$ludash_i" ]; then
+      echo "$ludash_v"
+      break
+    fi
+  done
+done`;
 
 export type NeedsRestartingStatus =
   | "required"
@@ -255,6 +272,8 @@ export interface SystemInfo {
   rebootRequiredPackages: string[];
   needsRestartingStatus: NeedsRestartingStatus;
   installedKernels: string[];
+  /** Installed kernels with a boot image in /boot or their modules directory. */
+  installedKernelImages: string[];
   needsReboot: boolean;
   /** Null when the script printed no service-restart section. */
   serviceRestart: ServiceRestartInfo | null;
@@ -282,14 +301,76 @@ const KERNEL_VERSION_COLLATOR = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 
+const PLAIN_KERNEL_PATTERN = /^\d+(?:\.\d+)+\+?$/;
+
+/**
+ * What Linux's setlocalversion appends to a self-built kernel: with
+ * CONFIG_LOCALVERSION_AUTO, the commits since the release tag and the commit
+ * hash, as in 6.18.64-00001-g292a089d78d3; a shallow checkout has no count.
+ * "-dirty" marks local changes, after the hash or on its own at a release tag.
+ */
+const KERNEL_GIT_DESCRIBE_PATTERN = /(?:-(\d+))?-g[0-9a-f]{7,40}(?:-dirty)?$/;
+const KERNEL_DIRTY_PATTERN = /-dirty$/;
+
+interface KernelRelease {
+  /** The release without what setlocalversion appended, and a plain one without its "+". */
+  base: string;
+  /** Commits since the release tag; null when the release does not say. */
+  commits: number | null;
+  /** setlocalversion appended something, so the kernel was built from a source tree. */
+  selfBuilt: boolean;
+}
+
+function parseKernelRelease(kernel: string): KernelRelease {
+  let base = kernel.trim();
+  let commits: number | null = null;
+  let selfBuilt = false;
+  const git = KERNEL_GIT_DESCRIBE_PATTERN.exec(base);
+  if (git) {
+    base = base.slice(0, git.index);
+    commits = git[1] !== undefined ? Number.parseInt(git[1], 10) : null;
+    selfBuilt = true;
+  } else if (KERNEL_DIRTY_PATTERN.test(base)) {
+    base = base.replace(KERNEL_DIRTY_PATTERN, "");
+    selfBuilt = true;
+  }
+  // Linux appends "+" for a checkout past its release tag, so builds of one
+  // line can gain or lose it; it says nothing about which one is newer.
+  if (PLAIN_KERNEL_PATTERN.test(base)) {
+    if (base.endsWith("+")) selfBuilt = true;
+    base = base.replace(/\+$/, "");
+  }
+  return { base, commits, selfBuilt };
+}
+
+/**
+ * Positive when `a` is newer than `b`. Builds of one release are told apart
+ * only by their commit counts, and only when both are known: a build without
+ * one may be older or newer.
+ */
+function compareKernelReleases(a: KernelRelease, b: KernelRelease): number {
+  const byBase = KERNEL_VERSION_COLLATOR.compare(a.base, b.base);
+  if (byBase !== 0) return byBase;
+  return a.commits !== null && b.commits !== null ? a.commits - b.commits : 0;
+}
+
+/** Self-built kernels: plain versions, or ones setlocalversion added to. */
+function isSelfBuiltKernel(kernel: string): boolean {
+  const release = parseKernelRelease(kernel);
+  return release.selfBuilt || PLAIN_KERNEL_PATTERN.test(release.base);
+}
+
 function normalizeKernelFamily(kernel: string): string {
-  const trimmed = kernel.trim();
+  const trimmed = parseKernelRelease(kernel).base;
   if (!trimmed) return "";
 
   const match = trimmed.match(/(?:[-+.][A-Za-z][A-Za-z0-9_+-]*)+$/);
-  if (!match) return "";
+  if (match) return match[0].toLowerCase().replace(/\d+/g, "#");
 
-  return match[0].toLowerCase().replace(/\d+/g, "#");
+  // Self-built kernels often carry no distribution suffix.
+  if (PLAIN_KERNEL_PATTERN.test(trimmed)) return "plain";
+
+  return "";
 }
 
 function buildRaspberryPiOsName(osFields: Record<string, string>): string {
@@ -357,18 +438,21 @@ export function hasPendingKernelUpdate(
   const runningFamily = normalizeKernelFamily(running);
   if (!runningFamily) return false;
 
-  const familyKernels = [...new Set(installedKernels
+  const runningRelease = parseKernelRelease(running);
+  return installedKernels
     .map((kernel) => kernel.trim())
-    .filter((kernel) => kernel && normalizeKernelFamily(kernel) === runningFamily))];
+    .filter((kernel) => kernel && normalizeKernelFamily(kernel) === runningFamily)
+    .some((kernel) => compareKernelReleases(parseKernelRelease(kernel), runningRelease) > 0);
+}
 
-  if (!familyKernels.includes(running)) {
-    familyKernels.push(running);
-  }
-
-  if (familyKernels.length <= 1) return false;
-
-  familyKernels.sort((a, b) => KERNEL_VERSION_COLLATOR.compare(a, b));
-  return familyKernels[familyKernels.length - 1] !== running;
+/**
+ * Installed kernels to compare with the running one. Distribution packages
+ * install the image with the modules, but a self-built kernel's modules can be
+ * installed before its image, so those count only once the image is there.
+ */
+export function installedKernelsForRebootCheck(info: Pick<SystemInfo, "installedKernels" | "installedKernelImages">): string[] {
+  const images = new Set(info.installedKernelImages);
+  return info.installedKernels.filter((kernel) => !isSelfBuiltKernel(kernel) || images.has(kernel));
 }
 
 function parseDbTimestampAsUtcMillis(value: string | null | undefined): number | null {
@@ -421,7 +505,7 @@ export function resolveRebootRequired(
     return true;
   }
 
-  if (hasPendingKernelUpdate(info.kernel, info.installedKernels)) {
+  if (hasPendingKernelUpdate(info.kernel, installedKernelsForRebootCheck(info))) {
     return true;
   }
 
@@ -514,6 +598,7 @@ export function parseSystemInfo(stdout: string): SystemInfo {
     rebootRequiredPackages: [],
     needsRestartingStatus: "unsupported",
     installedKernels: [],
+    installedKernelImages: [],
     needsReboot: false,
     serviceRestart: null,
   };
@@ -611,6 +696,10 @@ export function parseSystemInfo(stdout: string): SystemInfo {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
+  info.installedKernelImages = (sections["INSTALLED_KERNEL_IMAGES"] || "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
 
   if ("RESTART_SERVICES" in sections) {
     info.serviceRestart = parseServiceRestartSection(sections["RESTART_SERVICES"]);
@@ -647,6 +736,8 @@ export function parseServiceRestartScan(stdout: string): ServiceRestartInfo | nu
 
 export interface NeedrestartScan {
   status: NeedrestartStatus;
+  /** Kernel or microcode updates needrestart says need a reboot; absent when none. */
+  reboot?: NeedrestartReboot;
   services: string[];
   /** needrestart reported PID 1 (`systemd-manager`, or `sysv-init` without systemd). */
   managerNeedsReexec: boolean;
@@ -662,11 +753,58 @@ export interface NeedrestartScan {
 const NEEDRESTART_MANAGER_NAMES = new Set(["systemd-manager", "sysv-init"]);
 const NEEDRESTART_USER_MANAGER_NAME = "systemd-user";
 
+const NEEDRESTART_STATUS_LINE = /^NEEDRESTART-(KSTA|KCUR|KEXP|UCSTA|UCCUR|UCEXP):\s*(.*)$/;
+const KERNEL_RELEASE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+~-]{0,63}$/;
+const MICROCODE_REVISION_PATTERN = /^0x[0-9a-fA-F]{1,16}$/;
+
+function needrestartRebootItem(current: string | undefined, expected: string | undefined, pattern: RegExp): NeedrestartRebootItem {
+  const valid = (value: string | undefined) => (value && pattern.test(value) ? value : "");
+  return { current: valid(current), expected: valid(expected) };
+}
+
+/**
+ * Whether needrestart's kernel finding means the running kernel is outdated.
+ * needrestart compares the running kernel with the image it would boot, which
+ * may be another variant: on Arch, linux-lts runs while /boot also holds the
+ * newer linux kernel, so status 3 alone does not mean the running line has an
+ * update. A version upgrade counts only when the expected kernel is a newer
+ * release in the running kernel's family, and an ABI compatible upgrade only
+ * when the expected kernel, if named, is in that family.
+ */
+function needrestartKernelOutdated(status: string | undefined, kernel: NeedrestartRebootItem): boolean {
+  if (status === "3") {
+    return !!kernel.current && !!kernel.expected && hasPendingKernelUpdate(kernel.current, [kernel.expected]);
+  }
+  if (status === "2") {
+    // A rebuild keeps the release name, which then names the running kernel.
+    if (!kernel.expected || kernel.expected === kernel.current) return true;
+    const family = normalizeKernelFamily(kernel.current);
+    return !!family && family === normalizeKernelFamily(kernel.expected);
+  }
+  return false;
+}
+
+/**
+ * Reads needrestart's kernel and microcode status lines. Kernel status 2 is an
+ * ABI compatible upgrade, 3 a version upgrade; microcode status 2 is obsolete.
+ * 0 is unknown and 1 current: both, like a missing line, flag nothing.
+ */
+function parseNeedrestartReboot(fields: Map<string, string>): NeedrestartReboot | undefined {
+  const reboot: NeedrestartReboot = {};
+  const kernel = needrestartRebootItem(fields.get("KCUR"), fields.get("KEXP"), KERNEL_RELEASE_PATTERN);
+  if (needrestartKernelOutdated(fields.get("KSTA"), kernel)) reboot.kernel = kernel;
+  if (fields.get("UCSTA") === "2") {
+    reboot.microcode = needrestartRebootItem(fields.get("UCCUR"), fields.get("UCEXP"), MICROCODE_REVISION_PATTERN);
+  }
+  return reboot.kernel || reboot.microcode ? reboot : undefined;
+}
+
 /** Parses the output of NEEDRESTART_SCAN_SCRIPT; null when it printed no section. */
 export function parseNeedrestartScan(stdout: string): NeedrestartScan | null {
   const marker = stdout.indexOf("===NEEDRESTART===");
   if (marker < 0) return null;
   const result: NeedrestartScan = { status: "failed", services: [], managerNeedsReexec: false, userManagers: false };
+  const statusFields = new Map<string, string>();
   for (const rawLine of stdout.slice(marker + "===NEEDRESTART===".length).split("\n")) {
     const line = rawLine.replace(/\r$/, "").trim();
     if (/^===[A-Z_]+===$/.test(line)) break;
@@ -675,6 +813,11 @@ export function parseNeedrestartScan(stdout: string): NeedrestartScan | null {
       if (status === "ok" || status === "partial" || status === "not_started" || status === "missing") {
         result.status = status;
       }
+      continue;
+    }
+    const statusLine = NEEDRESTART_STATUS_LINE.exec(line);
+    if (statusLine) {
+      if (!statusFields.has(statusLine[1])) statusFields.set(statusLine[1], statusLine[2].trim());
       continue;
     }
     if (NEEDRESTART_MANAGER_NAMES.has(line)) {
@@ -690,6 +833,9 @@ export function parseNeedrestartScan(stdout: string): NeedrestartScan | null {
     result.services = [];
     result.managerNeedsReexec = false;
     result.userManagers = false;
+  } else {
+    const reboot = parseNeedrestartReboot(statusFields);
+    if (reboot) result.reboot = reboot;
   }
   return result;
 }
@@ -705,6 +851,7 @@ export function mergeNeedrestartScan(
 ): ServiceRestartInfo {
   const merged: ServiceRestartInfo = { ...info, needrestart: needrestart?.status ?? "failed" };
   if (!needrestart) return merged;
+  if (needrestart.reboot) merged.needrestartReboot = needrestart.reboot;
   if (needrestart.managerNeedsReexec) merged.managerNeedsReexec = true;
   // User managers run in user sessions, which are left to the users that own
   // them, as the /proc scan does with every process under user.slice.

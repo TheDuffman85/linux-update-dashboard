@@ -345,7 +345,7 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
         id: "service-restart-needrestart",
         category: "system_info",
         label: "Ask needrestart which services need a restart",
-        purpose: "Runs needrestart in batch mode, which only reports, and advanced mode, which lists services even where easy mode is configured; it also checks interpreted daemons such as Python",
+        purpose: "Runs needrestart in batch mode, which only reports, and advanced mode, which lists services even where easy mode is configured; it also checks interpreted daemons such as Python, and whether a kernel or CPU microcode update needs a reboot",
         pkgManager: null,
         command: NEEDRESTART_SCAN_SCRIPT,
       });

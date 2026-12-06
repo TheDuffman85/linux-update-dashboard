@@ -1456,7 +1456,7 @@ function proxyJumpChainKey(system: { proxyJumpSystemId?: number | null }): strin
 
 /** A scan without what needrestart added, for when needrestart is turned off. */
 function withoutNeedrestart(info: ServiceRestartInfo): ServiceRestartInfo {
-  const { needrestart: _needrestart, ...rest } = info;
+  const { needrestart: _needrestart, needrestartReboot: _needrestartReboot, ...rest } = info;
   return { ...rest, services: info.services.filter((service) => !service.needrestartOnly) };
 }
 
@@ -1755,14 +1755,6 @@ export async function updateSystemInfo(
     const result = await sshManager.runCommand(conn, step.command, undefined, sudoPassword);
     stdout += `${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}\n`;
   }
-  // Don't bail on non-zero exit: individual sections may fail on minimal
-  // containers (e.g. missing hostname) while the rest still provides data.
-  const parsed = parseSystemInfoWithScript(stdout, script, previous);
-  if (!parsed) return undefined;
-
-  const { info } = parsed;
-  const now = new Date().toISOString().replace("T", " ").slice(0, 19);
-  const db = getDb();
   // Re-read now: the system may have been edited during the scan. No await
   // follows before the write below, so another edit cannot slip in between.
   const current = getSystem(systemId);
@@ -1786,9 +1778,23 @@ export async function updateSystemInfo(
     if (scanned.status !== warningDismissed) warningDismissed = null;
   } else if (scanEnabled) {
     const kept = parseServiceRestartInfo(current.serviceRestartInfo);
+    // What needrestart said about the kernel and microcode may predate a reboot,
+    // so a kept list does not carry it.
+    if (kept) delete kept.needrestartReboot;
     serviceRestart = kept ? { ...kept, stale: true } : null;
   }
 
+  // Don't bail on non-zero exit: individual sections may fail on minimal
+  // containers (e.g. missing hostname) while the rest still provides data.
+  // Only a needrestart run from this refresh counts, and only while the
+  // settings still ask for it: what is stored below is what counts.
+  const needrestartReboot = !!scanned && !!serviceRestart?.needrestartReboot;
+  const parsed = parseSystemInfoWithScript(stdout, script, previous, needrestartReboot);
+  if (!parsed) return undefined;
+
+  const { info } = parsed;
+  const now = new Date().toISOString().replace("T", " ").slice(0, 19);
+  const db = getDb();
   db.update(systems)
     .set({
       osName: info.osName,
