@@ -3058,6 +3058,8 @@ export function parseSystemInfoWithScript(
   stdout: string,
   script: ScriptDefinition | null,
   previous: PreviousRebootState | null | undefined,
+  /** needrestart reported a kernel or CPU microcode update that needs a reboot. */
+  needrestartReboot = false,
 ): { info: SystemInfo; needsReboot: boolean; dismissalExpired: boolean } | null {
   if (!stdout.includes("===OS===") && !script?.systemInfoConfig?.fieldSections) return null;
   const usesBuiltinParser =
@@ -3067,9 +3069,10 @@ export function parseSystemInfoWithScript(
     isUnmodifiedBuiltinCopy(script);
   const customInfo = usesBuiltinParser ? null : applySystemInfoConfig(stdout, script.systemInfoConfig);
   const info = customInfo ?? parseSystemInfo(stdout);
-  const rawNeedsReboot = script?.systemInfoConfig?.rebootRequiredRegex
+  // needrestart is a separate opt-in, so it counts whatever the script detects.
+  const rawNeedsReboot = needrestartReboot || (script?.systemInfoConfig?.rebootRequiredRegex
     ? compileValidatedRegex(script.systemInfoConfig.rebootRequiredRegex, "systemInfoConfig.rebootRequiredRegex").test(stdout)
-    : resolveRebootRequired(previous, info);
+    : resolveRebootRequired(previous, info));
   const rebootDismissal = resolveRebootDismissal(previous, info, rawNeedsReboot);
   return {
     info,

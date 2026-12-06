@@ -56,6 +56,23 @@ export type NeedrestartStatus =
   /** needrestart exited with an error or printed no batch output. */
   | "failed";
 
+/**
+ * An update needrestart found that only a reboot applies. Either version is
+ * empty when needrestart did not print it or printed something unexpected.
+ */
+export interface NeedrestartRebootItem {
+  current: string;
+  expected: string;
+}
+
+/** What needrestart reported that needs a reboot; each part only when pending. */
+export interface NeedrestartReboot {
+  /** The running kernel is older than the installed one (NEEDRESTART-KSTA 2 or 3). */
+  kernel?: NeedrestartRebootItem;
+  /** The loaded CPU microcode is older than the installed one (NEEDRESTART-UCSTA 2). */
+  microcode?: NeedrestartRebootItem;
+}
+
 /** needrestart results that leave its part of the check incomplete. */
 export function isNeedrestartProblem(value: unknown): value is Exclude<NeedrestartStatus, "ok"> {
   return value === "partial" || value === "not_started" || value === "missing" || value === "failed";
@@ -73,6 +90,8 @@ export interface ServiceRestartInfo {
   otherProcesses: ServiceRestartProcess[];
   /** Set when the system also asks needrestart; absent otherwise. */
   needrestart?: NeedrestartStatus;
+  /** Set when needrestart reported a kernel or microcode update that needs a reboot. */
+  needrestartReboot?: NeedrestartReboot;
   /**
    * Set once services were restarted from this scan. Restarted services are
    * removed, but the rest is unconfirmed until the next scan replaces it.

@@ -22,6 +22,7 @@ import {
   shouldShowRootUserInfoBanner,
   shouldShowServiceRestartBanner,
   getServiceRestartWarning,
+  needrestartRebootReasons,
   toggleSelectedPackageName,
   resolveCurrentActivitySession,
   shouldShowAutoremoveAction,
@@ -155,6 +156,23 @@ describe("ServiceRestartWarningBanner", () => {
     expect(unsupported).toContain("Service restart check not available");
     expect(unsupported).not.toContain("Sudoers Setup");
     expect(unsupported).toContain("Dismiss");
+  });
+
+  test("names the kernel and microcode updates needrestart says need a reboot", () => {
+    const t = (key: string, values?: TranslationValues) => translateForLanguage("en", key, values);
+    expect(needrestartRebootReasons(undefined, t)).toEqual([]);
+    expect(needrestartRebootReasons({
+      kernel: { current: "6.18.64+", expected: "6.18.67+" },
+      microcode: { current: "0x003d", expected: "0x003e" },
+    }, t)).toEqual([
+      "Kernel 6.18.64+ is running, but 6.18.67+ is installed.",
+      "CPU microcode 0x003d is loaded, but 0x003e is installed.",
+    ]);
+    // Same release (an ABI compatible update) or unknown versions: no versions named.
+    expect(needrestartRebootReasons({ kernel: { current: "6.1.0-30-amd64", expected: "6.1.0-30-amd64" } }, t))
+      .toEqual(["needrestart found a newer kernel than the running one."]);
+    expect(needrestartRebootReasons({ microcode: { current: "", expected: "" } }, t))
+      .toEqual(["needrestart found newer CPU microcode than the loaded one."]);
   });
 
   test("warns about each problem until that problem is dismissed", () => {

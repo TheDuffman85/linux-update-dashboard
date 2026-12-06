@@ -1,5 +1,10 @@
 import { describe, test, expect } from "vitest";
+import { execFileSync } from "child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import {
+  SYSTEM_INFO_CMD,
   hasPendingKernelUpdate,
   parseSystemInfo,
   resolveRebootDismissal,
@@ -13,6 +18,7 @@ function buildSystemInfo(options: {
   needsRestarting?: "required" | "not_required" | "unsupported";
   kernel?: string;
   installedKernels?: string[];
+  installedKernelImages?: string[];
 }) {
   const needsRestartingOutput = options.needsRestarting === "required"
     ? "1"
@@ -45,6 +51,8 @@ ${options.rebootFile ?? "PRESENT"}
 ${needsRestartingOutput}
 ===INSTALLED_KERNELS===
 ${(options.installedKernels ?? [options.kernel ?? "6.1.0-30-amd64"]).join("\n")}
+===INSTALLED_KERNEL_IMAGES===
+${(options.installedKernelImages ?? []).join("\n")}
 `);
 }
 
@@ -248,6 +256,51 @@ describe("hasPendingKernelUpdate", () => {
     ).toBe(true);
   });
 
+  test("detects newer self-built kernels without a distribution suffix", () => {
+    expect(hasPendingKernelUpdate("6.18.64+", ["6.18.64+", "6.18.67+"])).toBe(true);
+    expect(hasPendingKernelUpdate("6.18.64", ["6.18.64", "6.18.67"])).toBe(true);
+    expect(hasPendingKernelUpdate("6.18.67+", ["6.18.64+", "6.18.67+"])).toBe(false);
+    // Builds of one line can gain or lose the "+", which says nothing about age.
+    expect(hasPendingKernelUpdate("6.18.64+", ["6.18.64+", "6.18.67"])).toBe(true);
+    expect(hasPendingKernelUpdate("6.18.64", ["6.18.64", "6.18.67+"])).toBe(true);
+    expect(hasPendingKernelUpdate("6.18.64", ["6.18.64", "6.18.64+"])).toBe(false);
+    expect(hasPendingKernelUpdate("6.18.64+", ["6.18.64"])).toBe(false);
+    expect(hasPendingKernelUpdate("6.18.64+", ["6.18.64+", "6.18.67-amd64"])).toBe(false);
+  });
+
+  test("compares commit counts of self-built kernels only when both are known", () => {
+    // A shallow checkout gives no count, so either build may be newer.
+    expect(hasPendingKernelUpdate("6.18.64-g292a089d78d3", ["6.18.64-00002-g837b1e2a1234"])).toBe(false);
+    expect(hasPendingKernelUpdate("6.18.64-00002-g837b1e2a1234", ["6.18.64-g292a089d78d3"])).toBe(false);
+    expect(hasPendingKernelUpdate("6.18.64+", ["6.18.64-00002-g837b1e2a1234"])).toBe(false);
+    // A newer release still counts, whatever the counts.
+    expect(hasPendingKernelUpdate("6.18.64-g292a089d78d3", ["6.18.67-g837b1e2a1234"])).toBe(true);
+    expect(hasPendingKernelUpdate("6.18.64-00009-g292a089d78d3", ["6.18.67-00001-g837b1e2a1234"])).toBe(true);
+  });
+
+  test("treats a release tag with local changes as that release", () => {
+    expect(hasPendingKernelUpdate("6.18.64-dirty", ["6.18.64-dirty", "6.18.67"])).toBe(true);
+    expect(hasPendingKernelUpdate("6.18.64", ["6.18.64", "6.18.67-dirty"])).toBe(true);
+    expect(hasPendingKernelUpdate("6.18.64-dirty", ["6.18.64"])).toBe(false);
+    expect(hasPendingKernelUpdate("6.18.64", ["6.18.64-dirty"])).toBe(false);
+  });
+
+  test("ignores the git commit hash of kernels built with CONFIG_LOCALVERSION_AUTO", () => {
+    const running = "6.18.64-00001-g292a089d78d3";
+    expect(hasPendingKernelUpdate(running, [running, "6.18.67-00002-g837b1e2a1234"])).toBe(true);
+    expect(hasPendingKernelUpdate(running, [running, "6.18.64-00003-g837b1e2a1234-dirty"])).toBe(true);
+    // Another commit with the same distance from the tag is no newer.
+    expect(hasPendingKernelUpdate(running, [running, "6.18.64-00001-g837b1e2a1234"])).toBe(false);
+    expect(hasPendingKernelUpdate("6.18.67-00002-g837b1e2a1234", [running])).toBe(false);
+    // A local version before the git suffix stays its own family.
+    expect(hasPendingKernelUpdate("6.18.64-custom-00001-g292a089d78d3", ["6.18.67-custom-00002-g837b1e2a1234"]))
+      .toBe(true);
+    expect(hasPendingKernelUpdate("6.18.64-custom-00001-g292a089d78d3", ["6.18.67-00002-g837b1e2a1234"]))
+      .toBe(false);
+    // Distribution suffixes that merely start with "g" are not commit hashes.
+    expect(hasPendingKernelUpdate("6.8.0-45-generic", ["6.8.0-45-generic", "6.8.0-47-generic"])).toBe(true);
+  });
+
   test("ignores unrelated kernel families", () => {
     expect(
       hasPendingKernelUpdate("6.6.74+rpt-rpi-v8", [
@@ -258,7 +311,50 @@ describe("hasPendingKernelUpdate", () => {
   });
 });
 
+describe("installed kernel images", () => {
+  test("lists only kernels whose image is in /boot or their modules directory", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ludash-kernels-"));
+    try {
+      for (const kernel of ["6.1.0-30-amd64", "6.12.8-arch1-1", "6.18.64+", "6.18.67+"]) {
+        mkdirSync(join(dir, "modules", kernel), { recursive: true });
+      }
+      mkdirSync(join(dir, "boot"));
+      writeFileSync(join(dir, "boot", "vmlinuz-6.1.0-30-amd64"), "");
+      writeFileSync(join(dir, "boot", "vmlinuz-6.18.64+"), "");
+      writeFileSync(join(dir, "modules", "6.12.8-arch1-1", "vmlinuz"), "");
+      const section = SYSTEM_INFO_CMD.slice(SYSTEM_INFO_CMD.indexOf('echo "===INSTALLED_KERNEL_IMAGES==="'))
+        .replaceAll("/lib/modules", join(dir, "modules"))
+        .replaceAll("/boot/", `${join(dir, "boot")}/`);
+      const info = parseSystemInfo(`===OS===\nNAME="Debian"\n${execFileSync("/bin/sh", ["-c", section]).toString()}`);
+      expect(info.installedKernelImages.sort()).toEqual(["6.1.0-30-amd64", "6.12.8-arch1-1", "6.18.64+"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("resolveRebootRequired", () => {
+  test("waits for a self-built kernel's image, not only its modules", () => {
+    const options = {
+      rebootFile: "ABSENT" as const,
+      kernel: "6.18.64+",
+      installedKernels: ["6.18.64+", "6.18.67+"],
+    };
+    expect(resolveRebootRequired(null, buildSystemInfo(options))).toBe(false);
+    expect(resolveRebootRequired(null, buildSystemInfo({ ...options, installedKernelImages: ["6.18.64+"] })))
+      .toBe(false);
+    expect(resolveRebootRequired(null, buildSystemInfo({ ...options, installedKernelImages: ["6.18.64+", "6.18.67+"] })))
+      .toBe(true);
+    // Distribution kernels install image and modules together, and some, such
+    // as Raspberry Pi OS, keep the image under a name without the version.
+    expect(resolveRebootRequired(null, buildSystemInfo({
+      rebootFile: "ABSENT",
+      kernel: "6.6.74+rpt-rpi-v8",
+      installedKernels: ["6.6.74+rpt-rpi-v8", "6.6.80+rpt-rpi-v8"],
+    }))).toBe(true);
+  });
+
+
   test("honors reboot-required file on first observation", () => {
     const info = parseSystemInfo(`===OS===
 NAME="Debian"

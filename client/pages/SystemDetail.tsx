@@ -10,7 +10,7 @@ import { TerminalText } from "../components/TerminalText";
 import { SystemActionModals, SystemActionsMenu, type SystemAction } from "../components/systems/SystemActions";
 import { ServiceRestartPanel } from "../components/systems/ServiceRestartPanel";
 import { PackageInfoModal } from "../components/systems/PackageInfoModal";
-import { isServiceRestartScanProblem, type ServiceRestartScanProblem } from "../../shared/service-restart";
+import { isServiceRestartScanProblem, type NeedrestartReboot, type ServiceRestartScanProblem } from "../../shared/service-restart";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -1431,6 +1431,20 @@ export function HostKeyVerificationBanner({
       </button>
     </div>
   );
+}
+
+/** Why needrestart says the system needs a reboot; empty when it reported nothing. */
+export function needrestartRebootReasons(reboot: NeedrestartReboot | undefined, t: Translate): string[] {
+  const reasons: string[] = [];
+  for (const kind of ["kernel", "microcode"] as const) {
+    const item = reboot?.[kind];
+    if (!item) continue;
+    // An ABI compatible kernel update keeps the release name, so naming both would read as no change.
+    reasons.push(item.current && item.expected && item.current !== item.expected
+      ? t(`pages.systemDetail.rebootReason.${kind}`, { current: item.current, expected: item.expected })
+      : t(`pages.systemDetail.rebootReason.${kind}Unknown`));
+  }
+  return reasons;
 }
 
 /** The scan problem to warn about, or null when there is none or it was dismissed. */
@@ -3519,7 +3533,10 @@ function SystemDetailPage() {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
           </svg>
           <span className="font-medium">{t("pages.systemDetail.rebootRequired")}</span>
-          <span className="text-amber-600 dark:text-amber-500 flex-1">{t("pages.systemDetail.rebootRequiredDescription")}</span>
+          <span className="text-amber-600 dark:text-amber-500 flex-1">
+            {needrestartRebootReasons(system.serviceRestartInfo?.needrestartReboot, t).join(" ") ||
+              t("pages.systemDetail.rebootRequiredDescription")}
+          </span>
           {!isReadOnly && (
           <>
           {!systemReadOnly && (
