@@ -55,6 +55,7 @@ import { AppLogo } from "../components/AppLogo";
 import { BrandingColorsSettings } from "../components/BrandingColorsSettings";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { UsersSettings } from "../components/UsersSettings";
+import { BackupSettings } from "../components/BackupSettings";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
 import { Modal } from "../components/Modal";
 import { useToast } from "../context/ToastContext";
@@ -208,6 +209,7 @@ const SETTINGS_TABS = [
   "users",
   "api-tokens",
   "branding",
+  "backup",
 ] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 // Read-only users only manage their own account.
@@ -482,6 +484,12 @@ export default function Settings() {
       id: "branding",
       label: t("pages.settings.branding"),
       icon: "M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8zM13 6.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0M17 10.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0M6 12.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0M8 7.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0",
+    },
+    {
+      id: "backup",
+      label: t("pages.settings.backup"),
+      // Lucide's Archive.
+      icon: "M3 3h18v5H3zM5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4",
     },
   ];
   const settingsTabs = allSettingsTabs.filter((tab) =>
@@ -1710,6 +1718,12 @@ export default function Settings() {
           )}
 
           <OidcLinkSettings />
+        </TabPanel>
+      )}
+
+      {activeTab === "backup" && isAdmin && (
+        <TabPanel idPrefix="settings" id="backup">
+          <BackupSettings />
         </TabPanel>
       )}
 
