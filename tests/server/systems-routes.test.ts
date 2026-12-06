@@ -293,6 +293,67 @@ describe("systems reorder route", () => {
     });
   });
 
+  test("sets, keeps, and clears a dashboard group color", async () => {
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const created = await app.request("/api/systems/dashboard-groups", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Production" }),
+    });
+    const { id } = await created.json() as { id: number };
+    const put = (body: unknown) =>
+      app.request(`/api/systems/dashboard-groups/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const listedColor = async () => {
+      const response = await app.request("/api/systems/dashboard-groups");
+      const body = await response.json() as { groups: Array<{ id: number; color: string | null }> };
+      return body.groups.find((group) => group.id === id)?.color;
+    };
+
+    expect(await listedColor()).toBeNull();
+    expect((await put({ name: "Production", color: "teal" })).status).toBe(200);
+    expect(await listedColor()).toBe("teal");
+    // Renaming without a color keeps the current one.
+    expect((await put({ name: "Prod" })).status).toBe(200);
+    expect(await listedColor()).toBe("teal");
+    for (const invalid of ["chartreuse", "#f00", "#ff00001", "ff0000", "#gg0000", "red; background: x", 42]) {
+      expect((await put({ name: "Prod", color: invalid })).status).toBe(400);
+    }
+    expect(await listedColor()).toBe("teal");
+    // A custom hex color is accepted and stored in lower case.
+    expect((await put({ name: "Prod", color: "#1A2B3C" })).status).toBe(200);
+    expect(await listedColor()).toBe("#1a2b3c");
+    expect((await put({ name: "Prod", color: null })).status).toBe(200);
+    expect(await listedColor()).toBeNull();
+  });
+
+  test("changes a group color while its post-upgrade script is pending", async () => {
+    const db = getDb();
+    const group = db.insert(dashboardGroups).values({ name: "Production", sortOrder: 0 })
+      .returning({ id: dashboardGroups.id }).get();
+    db.update(dashboardGroups)
+      .set({ postUpgradePendingAt: "2026-01-01 00:00:00" })
+      .where(eq(dashboardGroups.id, group.id))
+      .run();
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const put = (body: unknown) =>
+      app.request(`/api/systems/dashboard-groups/${group.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // A pending post-upgrade script blocks a rename, but not a color change.
+    expect((await put({ name: "Renamed", color: "red" })).status).toBe(409);
+    expect((await put({ name: "Production", color: "red" })).status).toBe(200);
+    expect(db.select().from(dashboardGroups).where(eq(dashboardGroups.id, group.id)).get()?.color).toBe("red");
+  });
+
   test("reorders systems within the same dashboard group", async () => {
     const db = getDb();
     const group = db

@@ -4,6 +4,7 @@ import { ApiError, apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
 import type { HostKeyStatus } from "./host-key-status";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
+import type { DashboardGroupColor } from "../../shared/dashboard-group-colors";
 
 export interface ActiveOperation {
   type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "group_pre_upgrade" | "group_post_upgrade" | "custom_action";
@@ -135,6 +136,8 @@ export interface DashboardGroup {
   name: string;
   sortOrder: number;
   updatePriority: number;
+  /** The color the group is marked with on the dashboard, or null for none. */
+  color?: DashboardGroupColor | null;
   /** Runs once on `preUpgradeSystemId` before a batch upgrades the group's systems. */
   preUpgradeScriptId?: string | null;
   preUpgradeSystemId?: number | null;
@@ -688,10 +691,19 @@ export function useCreateDashboardGroup() {
 export function useUpdateDashboardGroup() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ groupId, name }: { groupId: number; name: string }) =>
+    mutationFn: ({
+      groupId,
+      name,
+      color,
+    }: {
+      groupId: number;
+      name: string;
+      /** Null clears the color; leaving it out keeps the current one. */
+      color?: DashboardGroupColor | null;
+    }) =>
       apiFetch(`/systems/dashboard-groups/${groupId}`, {
         method: "PUT",
-        body: JSON.stringify({ name }),
+        body: JSON.stringify(color === undefined ? { name } : { name, color }),
       }),
     onSuccess: () => invalidateDashboardGroupQueries(qc),
   });

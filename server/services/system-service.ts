@@ -32,6 +32,11 @@ import {
   type ServiceRestartScanProblem,
 } from "../../shared/service-restart";
 import {
+  type DashboardGroupColor,
+  isDashboardGroupColor,
+  normalizeDashboardGroupColor,
+} from "../../shared/dashboard-group-colors";
+import {
   NEEDRESTART_SCAN_SCRIPT,
   SERVICE_RESTART_SCAN_SCRIPT,
   mergeNeedrestartScan,
@@ -359,10 +364,21 @@ export class DashboardGroupInUseError extends Error {
   }
 }
 
-export function updateDashboardGroup(groupId: number, name: string): void {
+/**
+ * Renames a group and, when `color` is given, sets its color (null clears it).
+ * Leaving `color` out keeps the current one.
+ */
+export function updateDashboardGroup(
+  groupId: number,
+  name: string,
+  color?: DashboardGroupColor | null,
+): void {
   const trimmedName = name.trim();
   if (!trimmedName || trimmedName.length > 100) {
     throw new Error("Group name is required (max 100 chars)");
+  }
+  if (color !== undefined && color !== null && !isDashboardGroupColor(color)) {
+    throw new Error("Unknown group color");
   }
   const db = getDb();
   const current = db
@@ -399,6 +415,7 @@ export function updateDashboardGroup(groupId: number, name: string): void {
     .update(dashboardGroups)
     .set({
       name: trimmedName,
+      ...(color !== undefined ? { color: color === null ? null : normalizeDashboardGroupColor(color) } : {}),
       updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
     })
     .where(eq(dashboardGroups.id, groupId))
