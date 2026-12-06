@@ -13,6 +13,13 @@ import { filterDashboardSystems } from "../../lib/dashboard-search";
 import { SystemActionsMenu, type SystemAction } from "../systems/SystemActions";
 import { hasCheckIssue, hasGroupRecoveryWarning, hasLifecycleWarning, isSystemUpToDate } from "../../lib/system-status";
 import { dashboardGroupColorDisplay, dashboardGroupColorLabel } from "../../lib/dashboard-group-colors";
+import {
+  dropIndexBeside,
+  placeSystemForDrop,
+  reorderSectionsForDrop,
+  sameDropTarget,
+  type DashboardDropTarget,
+} from "../../lib/dashboard-drag";
 
 const COLLAPSED_GROUPS_STORAGE_KEY = "ludash.dashboard.collapsed-groups";
 const GROUP_BADGES_STORAGE_KEY = "ludash.dashboard.group-badges";
@@ -147,8 +154,20 @@ function getGroupStatusBadges(
   return badges.filter((badge) => badge.count > 0);
 }
 
-function groupKey(groupId: number | null): string {
-  return groupId === null ? UNGROUPED_KEY : String(groupId);
+/** True when the pointer is in the first half of the element it is over. */
+function isPointerBefore(event: DragEvent<HTMLElement>): boolean {
+  const element = event.currentTarget;
+  const rect = element.getBoundingClientRect();
+  // Cards sit side by side in a grid of several columns, so there the halves are
+  // left and right; groups and a single column of cards stack top to bottom.
+  const grid = element.parentElement;
+  const columns = grid
+    ? getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean)
+        .length
+    : 0;
+  return columns > 1
+    ? event.clientX < rect.left + rect.width / 2
+    : event.clientY < rect.top + rect.height / 2;
 }
 
 function cloneSystems(systems: System[]): System[] {
@@ -280,6 +299,11 @@ export function DashboardSystemGroups({
     setSavingUpgradeAllPreselectionSystemIds,
   ] = useState<Set<number>>(() => new Set());
   const [dragItem, setDragItem] = useState<DragItem | null>(null);
+  // Set once the pointer is over a place to drop; until then the dragged item
+  // stays where it was, so the browser's drag image is taken from it.
+  const [dropTarget, setDropTarget] = useState<DashboardDropTarget | null>(
+    null,
+  );
 
   useEffect(() => setLocalGroups(groups), [groups]);
   useEffect(
@@ -411,7 +435,13 @@ export function DashboardSystemGroups({
     event.dataTransfer.setData("text/plain", `${item.kind}:${item.id}`);
   };
 
-  const finishDrag = () => setDragItem(null);
+  const finishDrag = () => {
+    setDragItem(null);
+    setDropTarget(null);
+  };
+
+  const updateDropTarget = (next: DashboardDropTarget) =>
+    setDropTarget((current) => (sameDropTarget(current, next) ? current : next));
 
   const persistGroupOrder = async (next: DashboardSection[]) => {
     const nextGroupKeys = next.map((section) => section.key);
@@ -459,20 +489,6 @@ export function DashboardSystemGroups({
     await persistGroupOrder(next);
   };
 
-  const reorderGroups = async (targetGroupKey: string) => {
-    if (
-      busy ||
-      !dragItem ||
-      dragItem.kind !== "group" ||
-      dragItem.id === targetGroupKey
-    )
-      return;
-    const targetIndex = sections.findIndex(
-      (section) => section.key === targetGroupKey,
-    );
-    await moveGroup(dragItem.id, targetIndex);
-  };
-
   const persistSystemOrder = async (
     orderedSections: Array<{ groupId: number | null; systems: System[] }>,
   ) => {
@@ -496,70 +512,6 @@ export function DashboardSystemGroups({
           : t("pages.dashboard.failedToSaveSystemGroups"),
       );
     }
-  };
-
-  const moveSystem = async (
-    targetGroupId: number | null,
-    targetSystemId: number | null,
-    event: DragEvent,
-  ) => {
-    if (busy || !dragItem || dragItem.kind !== "system") return;
-    const sourceSystem = localSystems.find(
-      (system) => system.id === dragItem.id,
-    );
-    if (!sourceSystem || sourceSystem.id === targetSystemId) return;
-
-    const sectionByKey = new Map(
-      sections.map((section) => [
-        groupKey(section.groupId),
-        [...section.systems],
-      ]),
-    );
-    const sourceKey = groupKey(
-      sourceSystem.dashboardGroupId !== null &&
-        localGroups.some((group) => group.id === sourceSystem.dashboardGroupId)
-        ? sourceSystem.dashboardGroupId
-        : null,
-    );
-    const sourceSystems = sectionByKey.get(sourceKey);
-    const targetKey = groupKey(targetGroupId);
-    const targetSystems = sectionByKey.get(targetKey);
-    if (!sourceSystems || !targetSystems) return;
-
-    const sourceIndex = sourceSystems.findIndex(
-      (system) => system.id === sourceSystem.id,
-    );
-    if (sourceIndex >= 0) sourceSystems.splice(sourceIndex, 1);
-    const existingTargetIndex = targetSystems.findIndex(
-      (system) => system.id === sourceSystem.id,
-    );
-    if (existingTargetIndex >= 0) targetSystems.splice(existingTargetIndex, 1);
-
-    let insertIndex = targetSystems.length;
-    if (targetSystemId !== null) {
-      const targetIndex = targetSystems.findIndex(
-        (system) => system.id === targetSystemId,
-      );
-      if (targetIndex >= 0) {
-        const targetElement = event.currentTarget as HTMLElement;
-        const rect = targetElement.getBoundingClientRect();
-        insertIndex =
-          event.clientY > rect.top + rect.height / 2
-            ? targetIndex + 1
-            : targetIndex;
-      }
-    }
-    targetSystems.splice(
-      Math.min(insertIndex, targetSystems.length),
-      0,
-      sourceSystem,
-    );
-
-    const orderedSections = sections.map((section) => ({
-      groupId: section.groupId,
-      systems: sectionByKey.get(groupKey(section.groupId)) ?? [],
-    }));
-    await persistSystemOrder(orderedSections);
   };
 
   const moveSystemByOffset = async (
@@ -961,24 +913,341 @@ export function DashboardSystemGroups({
     );
   };
 
-  const handleDrop = (
-    event: DragEvent,
-    targetGroupId: number | null,
-    targetGroupKey: string,
-    targetSystemId: number | null = null,
-  ) => {
+  // Dropping anywhere in the groups list applies the position the preview shows.
+  const commitDrop = (event: DragEvent) => {
     event.preventDefault();
-    event.stopPropagation();
-    if (busy || !dragItem) return;
-    if (dragItem.kind === "group") {
-      void reorderGroups(targetGroupKey);
-    } else if (dragItem.kind === "system") {
-      void moveSystem(targetGroupId, targetSystemId, event);
-    }
+    const item = dragItem;
+    const target = dropTarget;
     finishDrag();
+    if (busy || !item || !target) return;
+    if (item.kind === "group" && target.kind === "group") {
+      const next = reorderSectionsForDrop(sections, item.id, target.index);
+      if (next) void persistGroupOrder(next);
+    } else if (item.kind === "system" && target.kind === "system") {
+      const next = placeSystemForDrop(sections, item.id, target);
+      if (next) void persistSystemOrder(next);
+    }
   };
 
-  const renderSection = (section: DashboardSection, sectionIndex: number) => {
+  const handleSectionDragOver = (
+    event: DragEvent<HTMLElement>,
+    section: DashboardSection,
+  ) => {
+    if (!editMode || busy || !dragItem) return;
+    event.preventDefault();
+    if (dragItem.kind === "group") {
+      if (section.key === dragItem.id) return;
+      const index = sections
+        .filter((candidate) => candidate.key !== dragItem.id)
+        .findIndex((candidate) => candidate.key === section.key);
+      if (index < 0) return;
+      updateDropTarget({
+        kind: "group",
+        index: dropIndexBeside(index, isPointerBefore(event)),
+      });
+      return;
+    }
+    // Over a gap or the header of another group, the system goes to its end.
+    // Within the group it is already in, gaps keep the current position, so the
+    // preview does not jump while the pointer crosses between cards.
+    const currentKey =
+      dropTarget?.kind === "system"
+        ? dropTarget.groupKey
+        : sections.find((candidate) =>
+            candidate.systems.some((system) => system.id === dragItem.id),
+          )?.key;
+    if (section.key === currentKey) return;
+    updateDropTarget({
+      kind: "system",
+      groupKey: section.key,
+      index: section.systems.filter((system) => system.id !== dragItem.id)
+        .length,
+    });
+  };
+
+  const handleSystemDragOver = (
+    event: DragEvent<HTMLElement>,
+    section: DashboardSection,
+    system: System,
+  ) => {
+    // Groups are placed by the section the pointer is over.
+    if (!editMode || busy || dragItem?.kind !== "system") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (system.id === dragItem.id) return;
+    const index = section.systems
+      .filter((candidate) => candidate.id !== dragItem.id)
+      .findIndex((candidate) => candidate.id === system.id);
+    if (index < 0) return;
+    updateDropTarget({
+      kind: "system",
+      groupKey: section.key,
+      index: dropIndexBeside(index, isPointerBefore(event)),
+    });
+  };
+
+  // The preview stands where the drop would land; over it nothing moves.
+  const holdDropPreview = (event: DragEvent) => {
+    if (!editMode || busy || !dragItem) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  /**
+   * The card a system is shown in. `preview` is the copy that stands where a
+   * dragged system would land.
+   */
+  const renderSystemCard = (
+    section: DashboardSection,
+    system: System,
+    systemIndex: number,
+    preview = false,
+  ) => {
+    const isDragSource =
+      !preview && dragItem?.kind === "system" && dragItem.id === system.id;
+    return (
+      <div
+        key={system.id}
+        data-dashboard-system-id={preview ? undefined : system.id}
+        draggable={!preview && editMode && !busy}
+        onDragStart={(event) => {
+          if (
+            (event.target as HTMLElement).closest(
+              "[data-dashboard-system-actions], [data-dashboard-system-upgrade-priority], [data-dashboard-system-upgrade-all-preselection]",
+            )
+          ) {
+            event.preventDefault();
+            return;
+          }
+          if (!editMode || busy) {
+            event.preventDefault();
+            return;
+          }
+          beginDrag(event, { kind: "system", id: system.id });
+        }}
+        onDragEnd={finishDrag}
+        onDragEnter={(event) => handleSystemDragOver(event, section, system)}
+        onDragOver={(event) => handleSystemDragOver(event, section, system)}
+        className={
+          editMode
+            ? `cursor-grab rounded-xl bg-slate-100 p-1.5 ring-1 ring-dashed ring-slate-400 dark:bg-slate-900/40 dark:ring-slate-500${
+                isDragSource && dropTarget ? " hidden" : ""
+              }`
+            : undefined
+        }
+        title={
+          editMode
+            ? t("pages.dashboard.dragToReorderSystem")
+            : undefined
+        }
+      >
+        {editMode && (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5">
+            <div
+              data-dashboard-system-actions
+              draggable={false}
+              // Keeps its width, so on narrow cards the controls on the right wrap
+              // to a new line instead of covering these buttons.
+              className="flex shrink-0 items-center gap-0.5"
+            >
+              <div
+                data-dashboard-system-drag-handle
+                className="flex items-center justify-start p-1 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                title={t("pages.dashboard.dragToReorderSystem")}
+              >
+                <svg
+                  className="h-3.5 w-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01"
+                  />
+                </svg>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void moveSystemByOffset(section, system.id, -1)
+                }
+                disabled={busy || systemIndex === 0}
+                className="rounded p-1 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
+                title={t("pages.dashboard.moveSystemUpForName", {
+                  name: system.name,
+                })}
+                aria-label={t("pages.dashboard.moveSystemUpForName", {
+                  name: system.name,
+                })}
+              >
+                <svg
+                  className="h-3.5 w-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="m6 15 6-6 6 6"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void moveSystemByOffset(section, system.id, 1)
+                }
+                disabled={
+                  busy || systemIndex === section.systems.length - 1
+                }
+                className="rounded p-1 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
+                title={t("pages.dashboard.moveSystemDownForName", {
+                  name: system.name,
+                })}
+                aria-label={t("pages.dashboard.moveSystemDownForName", {
+                  name: system.name,
+                })}
+              >
+                <svg
+                  className="h-3.5 w-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="m6 9 6 6 6-6"
+                  />
+                </svg>
+              </button>
+              {onSystemAction && (
+                <div className="ml-1">
+                  <SystemActionsMenu
+                    system={system}
+                    onSelect={onSystemAction}
+                    align="left"
+                    size="compact"
+                    loading={loadingSystemId === system.id}
+                    disabled={loadingSystemId !== null}
+                  />
+                </div>
+              )}
+            </div>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+              {system.readOnly !== 1 && renderSystemUpgradeAllPreselectionControl(system)}
+              {renderSystemUpdatePriorityControl(system)}
+            </div>
+          </div>
+        )}
+        {renderSystem(system)}
+      </div>
+    );
+  };
+
+  /** A group's cards, with the drop preview where a dragged system would land. */
+  const renderSystemCards = (section: DashboardSection) => {
+    const draggedSystem =
+      dragItem?.kind === "system" &&
+      dropTarget?.kind === "system" &&
+      dropTarget.groupKey === section.key
+        ? localSystems.find((system) => system.id === dragItem.id)
+        : undefined;
+    const cards = section.systems.map((system, systemIndex) =>
+      renderSystemCard(section, system, systemIndex),
+    );
+    if (!draggedSystem || dropTarget?.kind !== "system") return cards;
+    const others = section.systems.filter(
+      (system) => system.id !== draggedSystem.id,
+    );
+    const before = others[dropTarget.index];
+    const insertAt = before
+      ? section.systems.indexOf(before)
+      : section.systems.length;
+    const sourceSection = sections.find((candidate) =>
+      candidate.systems.some((system) => system.id === draggedSystem.id),
+    );
+    const preview = (
+      <div
+        key={`drop-preview-system-${draggedSystem.id}`}
+        data-dashboard-drop-preview="system"
+        onDragEnter={holdDropPreview}
+        onDragOver={holdDropPreview}
+        className="rounded-xl bg-blue-50 shadow-lg shadow-blue-500/20 outline-2 outline-offset-2 outline-blue-500 dark:bg-blue-950/30 dark:shadow-blue-400/15 dark:outline-blue-400"
+      >
+        <div
+          inert
+          aria-hidden="true"
+          className="pointer-events-none select-none opacity-60"
+        >
+          {renderSystemCard(
+            sourceSection ?? section,
+            draggedSystem,
+            sourceSection?.systems.indexOf(draggedSystem) ?? 0,
+            true,
+          )}
+        </div>
+      </div>
+    );
+    cards.splice(insertAt, 0, preview);
+    return cards;
+  };
+
+  /** The groups, with the drop preview where a dragged group would land. */
+  const renderSections = () => {
+    const nodes = displayedSections.map((section, sectionIndex) =>
+      renderSection(section, sectionIndex),
+    );
+    if (dragItem?.kind !== "group" || dropTarget?.kind !== "group") return nodes;
+    const sourceIndex = displayedSections.findIndex(
+      (section) => section.key === dragItem.id,
+    );
+    if (sourceIndex < 0) return nodes;
+    const before = displayedSections.filter(
+      (section) => section.key !== dragItem.id,
+    )[dropTarget.index];
+    const insertAt = before
+      ? displayedSections.indexOf(before)
+      : displayedSections.length;
+    nodes.splice(
+      insertAt,
+      0,
+      <div
+        key="drop-preview-group"
+        data-dashboard-drop-preview="group"
+        onDragEnter={holdDropPreview}
+        onDragOver={holdDropPreview}
+        className="rounded-xl shadow-lg shadow-blue-500/20 outline-2 outline-offset-2 outline-blue-500 dark:shadow-blue-400/15 dark:outline-blue-400"
+      >
+        <div
+          inert
+          aria-hidden="true"
+          className="pointer-events-none select-none opacity-60"
+        >
+          {renderSection(displayedSections[sourceIndex], sourceIndex, true)}
+        </div>
+      </div>,
+    );
+    return nodes;
+  };
+
+  /** `preview` is the copy that stands where a dragged group would land. */
+  const renderSection = (
+    section: DashboardSection,
+    sectionIndex: number,
+    preview = false,
+  ) => {
+    const isDragSource =
+      !preview && dragItem?.kind === "group" && dragItem.id === section.key;
     const isCollapsed = !editMode && !searchActive && collapsedGroups.has(section.key);
     const statusBadges = getGroupStatusBadges(section.systems, t);
     const groupColor = section.group?.color ?? null;
@@ -995,19 +1264,17 @@ export function DashboardSystemGroups({
     return (
       <section
         key={section.key}
-        data-dashboard-group-key={section.key}
+        data-dashboard-group-key={preview ? undefined : section.key}
         className={`rounded-xl border border-border bg-slate-50/50 p-3 dark:bg-slate-800/40 ${
           colorDisplay?.accent.className ?? ""
-        }`}
+        }${isDragSource && dropTarget ? " hidden" : ""}`}
         style={colorDisplay?.accent.style}
-        onDragOver={(event) => editMode && !busy && event.preventDefault()}
-        onDrop={(event) =>
-          editMode && !busy && handleDrop(event, section.groupId, section.key)
-        }
+        onDragEnter={(event) => handleSectionDragOver(event, section)}
+        onDragOver={(event) => handleSectionDragOver(event, section)}
       >
         <div
           data-dashboard-group-drag-header={editMode || undefined}
-          draggable={editMode && !busy}
+          draggable={!preview && editMode && !busy}
           onDragStart={(event) => {
             if (
               (event.target as HTMLElement).closest(
@@ -1299,160 +1566,10 @@ export function DashboardSystemGroups({
         {renderGroupPostUpgradePending(section)}
         {!isCollapsed && (
           <div
-            id={`dashboard-group-content-${section.key}`}
+            id={preview ? undefined : `dashboard-group-content-${section.key}`}
             className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
           >
-            {section.systems.map((system, systemIndex) => (
-              <div
-                key={system.id}
-                data-dashboard-system-id={system.id}
-                draggable={editMode && !busy}
-                onDragStart={(event) => {
-                  if (
-                    (event.target as HTMLElement).closest(
-                      "[data-dashboard-system-actions], [data-dashboard-system-upgrade-priority], [data-dashboard-system-upgrade-all-preselection]",
-                    )
-                  ) {
-                    event.preventDefault();
-                    return;
-                  }
-                  if (!editMode || busy) {
-                    event.preventDefault();
-                    return;
-                  }
-                  beginDrag(event, { kind: "system", id: system.id });
-                }}
-                onDragEnd={finishDrag}
-                onDragOver={(event) =>
-                  editMode && !busy && event.preventDefault()
-                }
-                onDrop={(event) =>
-                  editMode &&
-                  !busy &&
-                  handleDrop(event, section.groupId, section.key, system.id)
-                }
-                className={
-                  editMode
-                    ? "cursor-grab rounded-xl bg-slate-100 p-1.5 ring-1 ring-dashed ring-slate-400 dark:bg-slate-900/40 dark:ring-slate-500"
-                    : undefined
-                }
-                title={
-                  editMode
-                    ? t("pages.dashboard.dragToReorderSystem")
-                    : undefined
-                }
-              >
-                {editMode && (
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5">
-                    <div
-                      data-dashboard-system-actions
-                      draggable={false}
-                      // Keeps its width, so on narrow cards the controls on the right wrap
-                      // to a new line instead of covering these buttons.
-                      className="flex shrink-0 items-center gap-0.5"
-                    >
-                      <div
-                        data-dashboard-system-drag-handle
-                        className="flex items-center justify-start p-1 text-[11px] font-medium text-slate-600 dark:text-slate-300"
-                        title={t("pages.dashboard.dragToReorderSystem")}
-                      >
-                        <svg
-                          className="h-3.5 w-3.5"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                          aria-hidden="true"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01"
-                          />
-                        </svg>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void moveSystemByOffset(section, system.id, -1)
-                        }
-                        disabled={busy || systemIndex === 0}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
-                        title={t("pages.dashboard.moveSystemUpForName", {
-                          name: system.name,
-                        })}
-                        aria-label={t("pages.dashboard.moveSystemUpForName", {
-                          name: system.name,
-                        })}
-                      >
-                        <svg
-                          className="h-3.5 w-3.5"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                          aria-hidden="true"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="m6 15 6-6 6 6"
-                          />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void moveSystemByOffset(section, system.id, 1)
-                        }
-                        disabled={
-                          busy || systemIndex === section.systems.length - 1
-                        }
-                        className="rounded p-1 text-slate-500 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
-                        title={t("pages.dashboard.moveSystemDownForName", {
-                          name: system.name,
-                        })}
-                        aria-label={t("pages.dashboard.moveSystemDownForName", {
-                          name: system.name,
-                        })}
-                      >
-                        <svg
-                          className="h-3.5 w-3.5"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                          aria-hidden="true"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="m6 9 6 6 6-6"
-                          />
-                        </svg>
-                      </button>
-                      {onSystemAction && (
-                        <div className="ml-1">
-                          <SystemActionsMenu
-                            system={system}
-                            onSelect={onSystemAction}
-                            align="left"
-                            size="compact"
-                            loading={loadingSystemId === system.id}
-                            disabled={loadingSystemId !== null}
-                          />
-                        </div>
-                      )}
-                    </div>
-                    <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-                      {system.readOnly !== 1 && renderSystemUpgradeAllPreselectionControl(system)}
-                      {renderSystemUpdatePriorityControl(system)}
-                    </div>
-                  </div>
-                )}
-                {renderSystem(system)}
-              </div>
-            ))}
+            {renderSystemCards(section)}
           </div>
         )}
       </section>
@@ -1679,7 +1796,19 @@ export function DashboardSystemGroups({
           ))}
         </div>
       ) : (
-        <div className="space-y-4">{displayedSections.map(renderSection)}</div>
+        <div
+          className="space-y-4"
+          // Browsers accept a drop only where dragenter or dragover was cancelled.
+          onDragEnter={(event) =>
+            editMode && !busy && dragItem && event.preventDefault()
+          }
+          onDragOver={(event) =>
+            editMode && !busy && dragItem && event.preventDefault()
+          }
+          onDrop={(event) => editMode && commitDrop(event)}
+        >
+          {renderSections()}
+        </div>
       )}
     </div>
   );
