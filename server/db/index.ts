@@ -287,6 +287,7 @@ export function initDatabase(
     name TEXT NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
     update_priority INTEGER NOT NULL DEFAULT 1,
+    color TEXT,
     pre_upgrade_script_id TEXT,
     pre_upgrade_system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL,
     pre_upgrade_all_systems INTEGER NOT NULL DEFAULT 0,
@@ -1330,6 +1331,8 @@ export function initDatabase(
     sql`ALTER TABLE dashboard_groups ADD COLUMN pre_upgrade_all_systems INTEGER NOT NULL DEFAULT 0`,
     sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_all_systems INTEGER NOT NULL DEFAULT 0`,
     sql`ALTER TABLE upgrade_batch_items ADD COLUMN all_systems INTEGER NOT NULL DEFAULT 0`,
+    // Groups can be marked with a color on the dashboard.
+    sql`ALTER TABLE dashboard_groups ADD COLUMN color TEXT`,
   ]) {
     try {
       _db.run(statement);

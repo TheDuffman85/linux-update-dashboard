@@ -1622,7 +1622,7 @@ describe("Dashboard", () => {
       editHtml.indexOf('aria-label="Upgrade priority for Primary"'),
     );
     expect(editHtml).toMatch(
-      /<button[^>]*disabled=""[^>]*aria-label="Edit group name"/,
+      /<button[^>]*disabled=""[^>]*aria-label="Edit group"/,
     );
     expect(editHtml).toMatch(
       /<button[^>]*disabled=""[^>]*aria-label="Delete group"/,
