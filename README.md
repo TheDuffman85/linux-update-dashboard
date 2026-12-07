@@ -439,7 +439,7 @@ deb-get needs root for every action, including `show`. The generated sudoers fil
 
 ## Dashboard groups and Upgrade All priorities
 
-Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Other system lists, such as the system pickers of schedules and notifications, follow the same order. The **Add System** button beside the search field adds a system. In Edit mode, each card has the system page's actions: an edit button that opens the system's settings, and a menu with **Duplicate**, **Sudoers setup**, **Repository sources**, and **Delete**.
+Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Other system lists, such as the system pickers of schedules and notifications, follow the same order. The **Add System** button beside the search field adds a system. In Edit mode, each card has the system page's actions: an edit button that opens the system's settings, and a menu with **Duplicate**, **Sudoers setup**, **Repository sources**, and **Delete**. A new system goes to the end of **Ungrouped**; a duplicate goes right after the system it was copied from, in the same group and with the same upgrade priority.
 
 Each group, including **Ungrouped**, has an **Upgrade priority** from `0` to `99` (default `1`):
 

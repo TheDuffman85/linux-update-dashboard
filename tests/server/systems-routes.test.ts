@@ -694,6 +694,51 @@ describe("systems reorder route", () => {
     expect(created?.trustedHostKey).toBeNull();
   });
 
+  test("places a duplicate right after its source, in its group and with its upgrade priority", async () => {
+    const db = getDb();
+    const group = db
+      .insert(dashboardGroups)
+      .values({ name: "Production", sortOrder: 0 })
+      .returning({ id: dashboardGroups.id })
+      .get();
+    const base = { port: 22, authType: "password", username: "root" } as const;
+    const inserted = db
+      .insert(systems)
+      .values([
+        { ...base, name: "Alpha", hostname: "alpha.local", dashboardGroupId: group.id, dashboardOrder: 1, updatePriority: 3 },
+        { ...base, name: "Bravo", hostname: "bravo.local", dashboardGroupId: group.id, dashboardOrder: 2 },
+        { ...base, name: "Charlie", hostname: "charlie.local", dashboardGroupId: group.id, dashboardOrder: 3 },
+        { ...base, name: "Delta", hostname: "delta.local", dashboardOrder: 1 },
+        { ...base, name: "Echo", hostname: "echo.local", dashboardOrder: 2 },
+      ])
+      .returning({ id: systems.id })
+      .all();
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const credentialId = createSystemCredential("root");
+    const create = (name: string, hostname: string, sourceSystemId?: number) =>
+      app.request("/api/systems", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, hostname, port: 22, credentialId, hostKeyVerificationEnabled: false, sourceSystemId }),
+      });
+
+    expect((await create("Alpha copy", "alpha-2.local", inserted[0].id)).status).toBe(201);
+    expect((await create("Delta copy", "delta-2.local", inserted[3].id)).status).toBe(201);
+    expect((await create("Fresh", "fresh.local")).status).toBe(201);
+
+    const namesIn = (groupId: number | null) =>
+      listSystems()
+        .filter((system) => system.dashboardGroupId === groupId)
+        .map((system) => system.name);
+    expect(namesIn(group.id)).toEqual(["Alpha", "Alpha copy", "Bravo", "Charlie"]);
+    expect(namesIn(null)).toEqual(["Delta", "Delta copy", "Echo", "Fresh"]);
+    const priorityOf = (name: string) => listSystems().find((system) => system.name === name)?.updatePriority;
+    expect(priorityOf("Alpha copy")).toBe(3);
+    expect(priorityOf("Delta copy")).toBe(1);
+    expect(priorityOf("Fresh")).toBe(1);
+  });
+
   test("rejects non-boolean excludeFromUpgradeAll values", async () => {
     const app = new Hono();
     app.route("/api/systems", systemsRoutes);
