@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { dashboardGroups, settings, systems, upgradeBatchItems, upgradeBatches } from "../db/schema";
 import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
@@ -965,7 +965,7 @@ export function createSystem(data: {
   const encryptor = getEncryptor();
   const db = getDb();
   const nextSortOrder = getNextSortOrder();
-  const nextDashboardOrder = getNextDashboardOrder();
+  const source = data.sourceSystemId ? getSystem(data.sourceSystemId) : undefined;
   const credential = resolveSystemCredential(data.credentialId);
   if (!credential) {
     throw new Error("Selected credential is not valid for system SSH access");
@@ -980,7 +980,11 @@ export function createSystem(data: {
 
   const values: Record<string, unknown> = {
     sortOrder: nextSortOrder,
-    dashboardOrder: nextDashboardOrder,
+    // A duplicate sits right after its source, in the same dashboard group and
+    // with the same upgrade priority there. Other new systems go to the end of Ungrouped.
+    dashboardGroupId: source?.dashboardGroupId ?? null,
+    dashboardOrder: source ? source.dashboardOrder + 1 : getNextDashboardOrder(),
+    ...(source ? { updatePriority: source.updatePriority } : {}),
     name: data.name,
     hostname: data.hostname,
     port: data.port,
@@ -995,19 +999,13 @@ export function createSystem(data: {
   }
 
   // Copy sudo password from source system when duplicating unless explicitly overridden
-  if (data.sourceSystemId && !data.sudoPassword) {
-    const source = getSystem(data.sourceSystemId);
-    if (source?.encryptedSudoPassword) {
-      values.encryptedSudoPassword = source.encryptedSudoPassword;
-    }
+  if (source?.encryptedSudoPassword && !data.sudoPassword) {
+    values.encryptedSudoPassword = source.encryptedSudoPassword;
   }
 
   // Secret assignments are credential references, so duplicates can share them.
-  if (data.sourceSystemId && data.pkgManagerSecretRefs === undefined) {
-    const source = getSystem(data.sourceSystemId);
-    if (source?.pkgManagerSecretRefs) {
-      values.pkgManagerSecretRefs = source.pkgManagerSecretRefs;
-    }
+  if (source?.pkgManagerSecretRefs && data.pkgManagerSecretRefs === undefined) {
+    values.pkgManagerSecretRefs = source.pkgManagerSecretRefs;
   }
 
   if (data.disabledPkgManagers) {
@@ -1053,12 +1051,30 @@ export function createSystem(data: {
   }
 
   try {
-    const result = db
-      .insert(systems)
-      .values(values as typeof systems.$inferInsert)
-      .returning({ id: systems.id })
-      .get();
-    return result.id;
+    return db.transaction((tx) => {
+      if (source) {
+        // Make room right after the source in its section.
+        tx.update(systems)
+          .set({
+            dashboardOrder: sql`${systems.dashboardOrder} + 1`,
+            updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+          })
+          .where(
+            and(
+              source.dashboardGroupId === null
+                ? isNull(systems.dashboardGroupId)
+                : eq(systems.dashboardGroupId, source.dashboardGroupId),
+              gt(systems.dashboardOrder, source.dashboardOrder),
+            ),
+          )
+          .run();
+      }
+      return tx
+        .insert(systems)
+        .values(values as typeof systems.$inferInsert)
+        .returning({ id: systems.id })
+        .get().id;
+    });
   } catch (error) {
     if (isSystemConnectionUniqueConstraintError(error)) {
       throw new DuplicateSystemConnectionError();
