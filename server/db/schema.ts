@@ -603,6 +603,7 @@ export const systemScriptOverrides = sqliteTable(
 // every system; system_custom_links holds each system's own choices.
 export const customLinks = sqliteTable("custom_links", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  sortOrder: integer("sort_order").notNull().default(0),
   name: text("name").notNull(),
   url: text("url").notNull(),
   description: text("description"),
@@ -632,6 +633,22 @@ export const systemCustomLinks = sqliteTable(
     enabled: integer("enabled", { mode: "boolean" }).notNull(),
   },
   (table) => [unique().on(table.systemId, table.linkId)],
+);
+
+// A system's own order for the links, which wins over the order of custom_links.
+// A system without rows follows that order; a link it has no row for goes last.
+export const systemCustomLinkOrder = sqliteTable(
+  "system_custom_link_order",
+  {
+    systemId: integer("system_id")
+      .notNull()
+      .references(() => systems.id, { onDelete: "cascade" }),
+    linkId: integer("link_id")
+      .notNull()
+      .references(() => customLinks.id, { onDelete: "cascade" }),
+    sortOrder: integer("sort_order").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.systemId, table.linkId] })],
 );
 
 export const apiTokens = sqliteTable("api_tokens", {

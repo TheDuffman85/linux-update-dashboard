@@ -24,6 +24,9 @@ function errorResponse(c: Context, error: unknown) {
   if (error instanceof customLinkService.CustomLinkNotFoundError) {
     return c.json({ error: error.message }, 404);
   }
+  if (error instanceof customLinkService.CustomLinkOrderError) {
+    return c.json({ error: error.message }, 400);
+  }
   throw error;
 }
 
@@ -39,6 +42,21 @@ customLinks.post("/", async (c) => {
   if (!body) return c.json({ error: "Invalid request body" }, 400);
   try {
     return c.json({ link: customLinkService.createCustomLink(body) }, 201);
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+// Before "/:id", which would take "reorder" for an ID.
+customLinks.put("/reorder", async (c) => {
+  const body = await readBody(c);
+  const linkIds = body?.linkIds;
+  if (!Array.isArray(linkIds) || !linkIds.every((id) => Number.isSafeInteger(id) && id > 0)) {
+    return c.json({ error: "linkIds must be an array of positive integers" }, 400);
+  }
+  try {
+    customLinkService.reorderCustomLinks(linkIds as number[]);
+    return c.json({ status: "ok" });
   } catch (error) {
     return errorResponse(c, error);
   }

@@ -1473,7 +1473,16 @@ systems.put("/:id/package-managers", async (c) => {
   return c.json({ status: "ok" });
 });
 
+// Every custom link in the order the system lists them, for choosing its links.
+systems.get("/:id/custom-links", (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  return c.json(customLinkService.getSystemCustomLinkOrder(id));
+});
+
 // Which custom links the system offers: the IDs replace its earlier choices.
+// `order` sets the system's own order of the links, and null clears it.
 systems.put("/:id/custom-links", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
@@ -1487,10 +1496,22 @@ systems.put("/:id/custom-links", async (c) => {
   ) {
     return c.json({ error: "linkIds must be a list of custom link IDs" }, 400);
   }
+  const order = body?.order;
+  if (
+    order !== undefined &&
+    order !== null &&
+    (!Array.isArray(order) ||
+      !order.every((linkId) => typeof linkId === "number" && Number.isSafeInteger(linkId) && linkId > 0))
+  ) {
+    return c.json({ error: "order must be a list of custom link IDs, or null" }, 400);
+  }
   try {
-    customLinkService.setSystemCustomLinks(id, linkIds as number[]);
+    customLinkService.setSystemCustomLinks(id, linkIds as number[], order as number[] | null | undefined);
   } catch (error) {
-    if (error instanceof customLinkService.CustomLinkNotFoundError) {
+    if (
+      error instanceof customLinkService.CustomLinkNotFoundError ||
+      error instanceof customLinkService.CustomLinkOrderListError
+    ) {
       return c.json({ error: error.message }, 400);
     }
     throw error;

@@ -13,6 +13,7 @@ vi.mock("../../client/lib/custom-links", async () => ({
   useCreateCustomLink: () => mutation,
   useUpdateCustomLink: () => mutation,
   useDeleteCustomLink: () => mutation,
+  useReorderCustomLinks: () => mutation,
 }));
 vi.mock("../../client/context/ToastContext", () => ({ useToast: () => ({ addToast: vi.fn() }) }));
 vi.mock("../../client/components/Layout", () => ({
@@ -30,6 +31,7 @@ const link = (overrides: Record<string, unknown>) => ({
   url: "https://grafana/d?host={{hostname}}",
   description: null,
   isDefault: false,
+  sortOrder: 0,
   createdAt: "",
   updatedAt: "",
   systems: [],
@@ -64,6 +66,25 @@ describe("Custom links page", () => {
     expect(html).toContain('aria-label="Offer SSH on all systems"');
     expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
     expect(html).toContain("Offered on a, b");
+  });
+
+  test("lists links in the server's order, each with a handle to drag it", () => {
+    mockUseCustomLinks.mockReturnValue({
+      isLoading: false,
+      data: [link({ id: 2, name: "Zabbix" }), link({ id: 1, name: "Grafana" })],
+    });
+    const html = renderToStaticMarkup(<CustomLinks />);
+    expect(html.indexOf("Zabbix")).toBeLessThan(html.indexOf("Grafana"));
+    expect(html).toContain('aria-label="Drag to reorder Zabbix"');
+    expect(html).toContain('aria-label="Drag to reorder Grafana"');
+    expect(html).not.toContain('aria-disabled="true"');
+  });
+
+  test("cannot drag a single link", () => {
+    mockUseCustomLinks.mockReturnValue({ isLoading: false, data: [link({})] });
+    const html = renderToStaticMarkup(<CustomLinks />);
+    expect(html).toContain('aria-label="Drag to reorder Grafana"');
+    expect(html).toContain('aria-disabled="true"');
   });
 });
 
