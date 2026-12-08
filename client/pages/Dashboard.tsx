@@ -8,7 +8,7 @@ import { Modal } from "../components/Modal";
 import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
-import { SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
+import { FULL_SYSTEM_ACTIONS, SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
@@ -790,10 +790,10 @@ export default function Dashboard() {
     if (opener?.isConnected && (!active || active === document.body)) opener.focus();
   }, [loadingEditSystemId]);
 
-  // Dashboard systems lack fields the system form needs, so editing and duplicating
-  // load the full one first. The other actions only need its ID and name.
+  // Dashboard systems lack fields the system's settings dialogs need, so those load the
+  // full one first. The other actions only need its ID and name.
   const handleSystemAction = async (action: SystemAction) => {
-    if (action.kind !== "edit" && action.kind !== "duplicate") {
+    if (action.kind === "add" || !FULL_SYSTEM_ACTIONS.has(action.kind)) {
       changeSystemAction(action);
       return;
     }

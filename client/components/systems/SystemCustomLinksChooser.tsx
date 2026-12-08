@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Link } from "react-router";
 import { useToast } from "../../context/ToastContext";
+import { Badge } from "../Badge";
 import { useI18n } from "../../lib/i18n";
 import {
   translateCustomLinkError,
@@ -13,7 +13,7 @@ function offersLink(link: CustomLink, systemId: number): boolean {
   return link.systems.some((system) => system.id === systemId);
 }
 
-/** Ticks the custom links one system offers; starred links start ticked. */
+/** Ticks the custom links one system offers; links on all systems stay ticked. */
 export function SystemCustomLinksChooser({ systemId, onDone }: { systemId: number; onDone: () => void }) {
   const { t } = useI18n();
   const { addToast } = useToast();
@@ -66,33 +66,35 @@ export function SystemCustomLinksChooser({ systemId, onDone }: { systemId: numbe
             {links.map((link) => (
               <label
                 key={link.id}
-                className="flex items-start gap-3 rounded-lg border border-border px-3 py-2 text-sm cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/50"
+                // Says why the box cannot be cleared, on hovering anywhere on the row.
+                title={link.isDefault ? t("components.customLinksMenu.onAllSystemsHint") : undefined}
+                className={`flex items-start gap-3 rounded-lg border border-border px-3 py-2 text-sm ${
+                  link.isDefault ? "" : "cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/50"
+                }`}
               >
                 <input
                   type="checkbox"
-                  checked={chosen.has(link.id)}
+                  // A link on all systems cannot be left out of one.
+                  checked={link.isDefault || chosen.has(link.id)}
                   onChange={(event) => toggle(link.id, event.target.checked)}
-                  disabled={setSystemLinks.isPending}
+                  disabled={link.isDefault || setSystemLinks.isPending}
                   className="rounded mt-0.5"
                 />
-                <span className="min-w-0">
-                  <span className="block font-medium text-slate-800 dark:text-slate-100 break-words">{link.name}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-800 dark:text-slate-100 break-words">{link.name}</span>
+                    {link.isDefault && (
+                      <Badge variant="info" small>{t("components.customLinksMenu.onAllSystems")}</Badge>
+                    )}
+                  </span>
                   <span className="block text-xs font-mono text-slate-500 dark:text-slate-400 break-all">{link.url}</span>
-                  {link.isDefault && (
-                    <span className="block text-xs text-slate-400 mt-0.5">
-                      {t("components.customLinksMenu.onAllSystems")}
-                    </span>
-                  )}
                 </span>
               </label>
             ))}
           </div>
         </>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link to="/custom-links" onClick={onDone} className="text-sm text-blue-600 hover:underline dark:text-blue-400">
-          {t("components.customLinksMenu.manageCustomLinks")}
-        </Link>
+      <div className="flex justify-end">
         <div className="flex gap-3">
           <button
             type="button"

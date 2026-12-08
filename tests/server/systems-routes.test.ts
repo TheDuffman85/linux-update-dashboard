@@ -192,6 +192,63 @@ describe("systems reorder route", () => {
     expect(await scripts(assigned)).toEqual({ pre: true, post: true });
   });
 
+  test("saves package manager settings without the connection fields", async () => {
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const id = getDb().insert(systems).values({
+      name: "managers",
+      hostname: "managers.local",
+      username: "root",
+      detectedPkgManagers: JSON.stringify(["apt", "flatpak"]),
+    }).returning({ id: systems.id }).get().id;
+    const aptCheck = createScript({
+      name: "APT check",
+      type: "package_manager",
+      operation: "check_updates",
+      pkgManager: "apt",
+      steps: [{ label: "Run", command: "true" }],
+    });
+    setSystemOverrides(id, { "apt/check_updates": aptCheck.id, "system/pre_upgrade": "none" });
+    const put = (body: unknown) => app.request(`/api/systems/${id}/package-managers`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    const res = await put({
+      disabledPkgManagers: ["apt"],
+      pkgManagerConfigs: { apt: { autoHideKeptBackUpdates: true }, flatpak: { refreshAppstreamOnCheck: false } },
+    });
+    expect(res.status).toBe(200);
+    const row = getDb().select().from(systems).where(eq(systems.id, id)).get()!;
+    expect(row.name).toBe("managers");
+    expect(row.hostname).toBe("managers.local");
+    expect(JSON.parse(row.disabledPkgManagers!)).toEqual(["apt"]);
+    expect(JSON.parse(row.pkgManagerConfigs!)).toEqual({
+      apt: { autoHideKeptBackUpdates: true },
+      flatpak: { refreshAppstreamOnCheck: false },
+    });
+    expect(row.autoHideKeptBackUpdates).toBe(1);
+    // A turned-off manager loses its script overrides; the others stay.
+    expect(getSystemOverrides(id)).toEqual({ "system/pre_upgrade": "none" });
+
+    // Fields left out keep their values.
+    expect((await put({ disabledPkgManagers: [] })).status).toBe(200);
+    const after = getDb().select().from(systems).where(eq(systems.id, id)).get()!;
+    expect(JSON.parse(after.disabledPkgManagers!)).toEqual([]);
+    expect(JSON.parse(after.pkgManagerConfigs!)).toEqual({
+      apt: { autoHideKeptBackUpdates: true },
+      flatpak: { refreshAppstreamOnCheck: false },
+    });
+
+    expect((await put({ disabledPkgManagers: "apt" })).status).toBe(400);
+    expect((await app.request("/api/systems/9999/package-managers", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ disabledPkgManagers: [] }),
+    })).status).toBe(404);
+  });
+
   test("does not expose the removed Upgrade All grouping routes", async () => {
     const app = new Hono();
     app.route("/api/systems", systemsRoutes);

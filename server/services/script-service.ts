@@ -2557,6 +2557,19 @@ export function replaceSystemOverrides(systemId: number, overrides: Record<strin
   return getSystemOverrides(systemId);
 }
 
+/** Drops a system's overrides of the given package managers' scripts. */
+export function removeSystemOverridesForPackageManagers(systemId: number, managers: readonly string[]): void {
+  const prefixes = managers.filter((manager) => manager && manager !== "system").map((manager) => `${manager}/`);
+  if (prefixes.length === 0) return;
+  for (const operationKey of Object.keys(getSystemOverrides(systemId))) {
+    if (!prefixes.some((prefix) => operationKey.startsWith(prefix))) continue;
+    getDb()
+      .delete(systemScriptOverrides)
+      .where(and(eq(systemScriptOverrides.systemId, systemId), eq(systemScriptOverrides.operationKey, operationKey)))
+      .run();
+  }
+}
+
 /** Systems that opted out of an action on every system keep a row under its key. */
 function removeCustomActionOptOuts(scriptId: string): void {
   const actionKey = buildCustomActionKey(scriptId);

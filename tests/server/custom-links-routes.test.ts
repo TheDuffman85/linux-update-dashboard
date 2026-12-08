@@ -104,7 +104,7 @@ describe("custom links", () => {
   });
 
   describe("on systems", () => {
-    test("offers a starred link on every system unless one leaves it out", async () => {
+    test("offers a starred link on every system, even one that leaves it out", async () => {
       const a = addSystem("a");
       const b = addSystem("b");
       const starred = createCustomLink({ name: "Grafana", url: "https://grafana/{{hostname}}", isDefault: true });
@@ -114,21 +114,25 @@ describe("custom links", () => {
         { id: starred.id, name: "Grafana", description: null, url: "https://grafana/a.local" },
       ]);
 
-      // a takes the other link too; b leaves the starred one out.
+      // a takes the other link too; b tries to leave the starred one out.
       expect((await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [starred.id, chosen.id] }))).status).toBe(200);
       const res = await app.request(`/api/systems/${b.id}/custom-links`, json("PUT", { linkIds: [] }));
-      expect((await res.json()).customLinks).toEqual([]);
+      expect((await res.json()).customLinks.map((link: { id: number }) => link.id)).toEqual([starred.id]);
 
       expect((await systemLinks(a.id)).map((link) => link.url)).toEqual([
         "https://grafana/a.local",
         "ssh://deploy@a.local:22",
       ]);
-      expect(await systemLinks(b.id)).toEqual([]);
+      expect((await systemLinks(b.id)).map((link) => link.url)).toEqual(["https://grafana/b.local"]);
+
+      // An opt-out stored by an older version no longer hides it.
+      getDb().insert(systemCustomLinks).values({ systemId: b.id, linkId: starred.id, enabled: false }).run();
+      expect((await systemLinks(b.id)).map((link) => link.id)).toEqual([starred.id]);
 
       const list = await (await app.request("/api/custom-links")).json();
       const byName = Object.fromEntries(list.links.map((link: { name: string; systems: Array<{ name: string }> }) =>
         [link.name, link.systems.map((system) => system.name)]));
-      expect(byName).toEqual({ Grafana: ["a"], SSH: ["a"] });
+      expect(byName).toEqual({ Grafana: ["a", "b"], SSH: ["a"] });
     });
 
     test("keeps a system that matches the default following it", async () => {
