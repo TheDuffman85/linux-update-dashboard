@@ -22,6 +22,8 @@ export function useCustomLinksEnabled(): boolean {
 
 export interface CustomLink {
   id: number;
+  /** Position on the Custom links page and in each system's menu. */
+  sortOrder: number;
   name: string;
   url: string;
   description: string | null;
@@ -110,6 +112,20 @@ export function useCustomLinks(options?: { enabled?: boolean }) {
   });
 }
 
+/** A system's order of every link, and whether it is its own or the Custom links page's. */
+export interface SystemCustomLinkOrder {
+  linkIds: number[];
+  ownOrder: boolean;
+}
+
+export function useSystemCustomLinkOrder(systemId: number) {
+  return useQuery({
+    // Under the links' key, so a link change fetches it again.
+    queryKey: [...CUSTOM_LINKS_QUERY_KEY, "system", systemId],
+    queryFn: () => apiFetch<SystemCustomLinkOrder>(`/systems/${systemId}/custom-links`),
+  });
+}
+
 // A link change can change the menus of every system, and the dashboard cards.
 async function invalidateLinkMenus(qc: QueryClient) {
   await Promise.all([
@@ -145,6 +161,16 @@ export function useUpdateCustomLink() {
   });
 }
 
+/** Saves the order of the links, which sets their order in every system's menu. */
+export function useReorderCustomLinks() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (linkIds: number[]) =>
+      apiFetch("/custom-links/reorder", { method: "PUT", body: JSON.stringify({ linkIds }) }),
+    onSuccess: () => invalidateLinkMenus(qc),
+  });
+}
+
 export function useDeleteCustomLink() {
   const qc = useQueryClient();
   return useMutation({
@@ -156,10 +182,11 @@ export function useDeleteCustomLink() {
 export function useSetSystemCustomLinks() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ systemId, linkIds }: { systemId: number; linkIds: number[] }) =>
+    // `order` sets the system's own order, null goes back to the page's, and leaving it out keeps it.
+    mutationFn: ({ systemId, linkIds, order }: { systemId: number; linkIds: number[]; order?: number[] | null }) =>
       apiFetch<{ customLinks: SystemCustomLink[] }>(`/systems/${systemId}/custom-links`, {
         method: "PUT",
-        body: JSON.stringify({ linkIds }),
+        body: JSON.stringify(order === undefined ? { linkIds } : { linkIds, order }),
       }),
     onSuccess: () => invalidateLinkMenus(qc),
   });

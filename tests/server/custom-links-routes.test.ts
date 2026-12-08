@@ -6,7 +6,9 @@ import { join } from "path";
 import { randomBytes } from "crypto";
 import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { apiTokens, credentials, settings, systemCustomLinks, systems, users } from "../../server/db/schema";
+import {
+  apiTokens, credentials, settings, systemCustomLinkOrder, systemCustomLinks, systems, users,
+} from "../../server/db/schema";
 import customLinksRoutes from "../../server/routes/custom-links";
 import systemsRoutes from "../../server/routes/systems";
 import dashboardRoutes from "../../server/routes/dashboard";
@@ -91,6 +93,37 @@ describe("custom links", () => {
       expect(await placeholder.json()).toMatchObject({ code: "schemeRequired" });
       const unknown = await app.request("/api/custom-links", json("POST", { name: "A", url: "https://x/{{password}}" }));
       expect(await unknown.json()).toMatchObject({ code: "unknownPlaceholder", values: { placeholder: "password" } });
+    });
+
+    test("keeps links in the order set, for the page and each system's menu", async () => {
+      const system = addSystem("a");
+      const zabbix = createCustomLink({ name: "Zabbix", url: "https://zabbix/{{id}}", isDefault: true });
+      const grafana = createCustomLink({ name: "Grafana", url: "https://grafana/{{id}}", isDefault: true });
+      const names = async () =>
+        (await (await app.request("/api/custom-links")).json()).links.map((link: { name: string }) => link.name);
+
+      // A new link goes last, whatever its name.
+      expect(await names()).toEqual(["Zabbix", "Grafana"]);
+
+      const res = await app.request("/api/custom-links/reorder", json("PUT", { linkIds: [grafana.id, zabbix.id] }));
+      expect(res.status).toBe(200);
+      expect(await names()).toEqual(["Grafana", "Zabbix"]);
+      expect((await systemLinks(system.id)).map((link) => link.name)).toEqual(["Grafana", "Zabbix"]);
+
+      const nms = createCustomLink({ name: "NMS", url: "https://nms/{{id}}" });
+      expect(await names()).toEqual(["Grafana", "Zabbix", "NMS"]);
+
+      // The order must name every link once.
+      for (const linkIds of [
+        [grafana.id, zabbix.id],
+        [grafana.id, zabbix.id, nms.id, nms.id],
+        [grafana.id, zabbix.id, 999],
+        [grafana.id, zabbix.id, "x"],
+        "nope",
+      ]) {
+        expect((await app.request("/api/custom-links/reorder", json("PUT", { linkIds }))).status).toBe(400);
+      }
+      expect(await names()).toEqual(["Grafana", "Zabbix", "NMS"]);
     });
 
     test("checks an update against the stored fields it keeps", async () => {
@@ -221,6 +254,49 @@ describe("custom links", () => {
       expect((await systemLinks(a.id)).map((item) => item.id)).toEqual([link.id]);
     });
 
+    test("lets a system keep its own order, until it goes back to the page's", async () => {
+      const a = addSystem("a");
+      const b = addSystem("b");
+      const grafana = createCustomLink({ name: "Grafana", url: "https://grafana/{{id}}", isDefault: true });
+      const ssh = createCustomLink({ name: "SSH", url: "ssh://{{hostname}}" });
+      const nms = createCustomLink({ name: "NMS", url: "https://nms/{{id}}", isDefault: true });
+      const order = async (systemId: number) => (await app.request(`/api/systems/${systemId}/custom-links`)).json();
+
+      expect(await order(a.id)).toEqual({ linkIds: [grafana.id, ssh.id, nms.id], ownOrder: false });
+
+      // The order names links a system does not offer too, so ticking one later keeps its place.
+      const res = await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", {
+        linkIds: [], order: [nms.id, ssh.id, grafana.id],
+      }));
+      expect((await res.json()).customLinks.map((link: { name: string }) => link.name)).toEqual(["NMS", "Grafana"]);
+      expect(await order(a.id)).toEqual({ linkIds: [nms.id, ssh.id, grafana.id], ownOrder: true });
+      await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [ssh.id] }));
+      expect((await systemLinks(a.id)).map((link) => link.name)).toEqual(["NMS", "SSH", "Grafana"]);
+
+      // Reordering the page leaves a system with its own order as it is.
+      await app.request("/api/custom-links/reorder", json("PUT", { linkIds: [nms.id, grafana.id, ssh.id] }));
+      expect((await systemLinks(b.id)).map((link) => link.name)).toEqual(["NMS", "Grafana"]);
+      expect((await systemLinks(a.id)).map((link) => link.name)).toEqual(["NMS", "SSH", "Grafana"]);
+
+      // A link added later goes last, and the dashboard lists the same order.
+      const later = createCustomLink({ name: "Later", url: "https://later/{{id}}", isDefault: true });
+      const dashboard = await (await app.request("/api/dashboard/systems")).json();
+      const onA = dashboard.systems.find((system: { id: number }) => system.id === a.id);
+      expect(onA.customLinks.map((link: { name: string }) => link.name)).toEqual(["NMS", "SSH", "Grafana", "Later"]);
+
+      // Bad orders change nothing.
+      for (const bad of [[nms.id, nms.id], [999], ["x"], "nope"]) {
+        const refused = await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [], order: bad }));
+        expect(refused.status).toBe(400);
+      }
+      expect((await order(a.id)).ownOrder).toBe(true);
+      expect((await systemLinks(a.id)).map((link) => link.name)).toEqual(["NMS", "SSH", "Grafana", "Later"]);
+
+      await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [ssh.id], order: null }));
+      expect(await order(a.id)).toEqual({ linkIds: [nms.id, grafana.id, ssh.id, later.id], ownOrder: false });
+      expect((await app.request("/api/systems/999/custom-links")).status).toBe(404);
+    });
+
     test("gives a duplicate its source's choices, and drops them with the system", () => {
       const credential = getDb().insert(credentials).values({
         name: "deploy", kind: "usernamePassword", payload: JSON.stringify({ username: "deploy", password: "x" }),
@@ -238,6 +314,28 @@ describe("custom links", () => {
 
       deleteSystem(copyId);
       expect(rows()).toEqual([source.id]);
+    });
+
+    test("gives a duplicate its source's order", () => {
+      const credential = getDb().insert(credentials).values({
+        name: "deploy", kind: "usernamePassword", payload: JSON.stringify({ username: "deploy", password: "x" }),
+      }).returning().get();
+      const source = addSystem("source");
+      const first = createCustomLink({ name: "First", url: "https://first/{{id}}", isDefault: true });
+      const second = createCustomLink({ name: "Second", url: "https://second/{{id}}", isDefault: true });
+      getDb().insert(systemCustomLinkOrder).values([
+        { systemId: source.id, linkId: second.id, sortOrder: 0 },
+        { systemId: source.id, linkId: first.id, sortOrder: 1 },
+      ]).run();
+
+      const copyId = createSystem({
+        name: "copy", hostname: "copy.local", port: 22, credentialId: credential.id, sourceSystemId: source.id,
+      });
+      const copied = getDb().select().from(systemCustomLinkOrder).where(eq(systemCustomLinkOrder.systemId, copyId)).all();
+      expect(copied.sort((x, y) => x.sortOrder - y.sortOrder).map((row) => row.linkId)).toEqual([second.id, first.id]);
+
+      deleteSystem(copyId);
+      expect(getDb().select().from(systemCustomLinkOrder).where(eq(systemCustomLinkOrder.systemId, copyId)).all()).toEqual([]);
     });
   });
 

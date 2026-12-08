@@ -55,6 +55,7 @@ vi.mock("../../client/lib/custom-links", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../client/lib/custom-links")>(),
   useCustomLinks: () => ({ data: [], isLoading: false }),
   useSetSystemCustomLinks: () => ({ mutate: vi.fn(), isPending: false }),
+  useSystemCustomLinkOrder: () => ({ data: { linkIds: [], ownOrder: false }, isLoading: false }),
 }));
 
 import type { System } from "../../client/lib/systems";

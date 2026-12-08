@@ -1,4 +1,5 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import Sortable from "sortablejs";
 import { Layout } from "../components/Layout";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -13,6 +14,7 @@ import {
   useCreateCustomLink,
   useCustomLinks,
   useDeleteCustomLink,
+  useReorderCustomLinks,
   useUpdateCustomLink,
   type CustomLink,
   type CustomLinkDraft,
@@ -40,6 +42,13 @@ const NAME_ERRORS: ReadonlySet<CustomLinkErrorCode> = new Set(["nameRequired", "
 const DESCRIPTION_ERRORS: ReadonlySet<CustomLinkErrorCode> = new Set(["descriptionTooLong"]);
 
 const EMPTY_DRAFT: CustomLinkDraft = { name: "", url: "", description: "" };
+
+function moveLink<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
 
 function toDraft(link: CustomLink): CustomLinkDraft {
   return { name: link.name, url: link.url, description: link.description ?? "" };
@@ -215,17 +224,70 @@ export default function CustomLinks() {
   const createLink = useCreateCustomLink();
   const updateLink = useUpdateCustomLink();
   const deleteLink = useDeleteCustomLink();
+  const reorderLinks = useReorderCustomLinks();
   const [editing, setEditing] = useState<{ link: CustomLink | null } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CustomLink | null>(null);
   const [starringId, setStarringId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const saving = createLink.isPending || updateLink.isPending;
-  const filteredLinks = filterBySearch(links ?? [], search, (link) => [
+  // A dragged order, shown until the server's list has it.
+  const [draggedOrder, setDraggedOrder] = useState<CustomLink[] | null>(null);
+  const orderedLinks = draggedOrder ?? links ?? [];
+  const orderedLinksRef = useRef<CustomLink[]>([]);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const sortableRef = useRef<Sortable | null>(null);
+  // Search hides links, so the order cannot be changed while one is typed.
+  const searchActive = search.trim().length > 0;
+  const reorderDisabled = searchActive || reorderLinks.isPending;
+  const canReorder = !reorderDisabled && orderedLinks.length > 1;
+  const filteredLinks = filterBySearch(orderedLinks, search, (link) => [
     link.name,
     link.url,
     link.description,
     ...link.systems.map((system) => system.name),
   ]);
+
+  useEffect(() => {
+    orderedLinksRef.current = orderedLinks;
+  }, [orderedLinks]);
+
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || orderedLinks.length <= 1 || searchActive) {
+      sortableRef.current?.destroy();
+      sortableRef.current = null;
+      return;
+    }
+
+    sortableRef.current?.destroy();
+    sortableRef.current = new Sortable(grid, {
+      disabled: reorderDisabled,
+      animation: 150,
+      handle: ".drag-handle",
+      ghostClass: "sortable-ghost",
+      chosenClass: "sortable-chosen",
+      onEnd: (evt) => {
+        if (reorderDisabled) return;
+        if (evt.oldIndex === undefined || evt.newIndex === undefined || evt.oldIndex === evt.newIndex) return;
+        const next = moveLink(orderedLinksRef.current, evt.oldIndex, evt.newIndex);
+        setDraggedOrder(next);
+        reorderLinks.mutate(next.map((link) => link.id), {
+          onError: (err) => addToast(err.message, "danger"),
+          // The list has been fetched again by now, in the new order or, on an error, the old one.
+          onSettled: () => setDraggedOrder(null),
+        });
+      },
+    });
+
+    return () => {
+      sortableRef.current?.destroy();
+      sortableRef.current = null;
+    };
+  }, [orderedLinks.length, searchActive, reorderDisabled, reorderLinks, addToast]);
+
+  useEffect(() => {
+    sortableRef.current?.option("disabled", reorderDisabled);
+  }, [reorderDisabled]);
 
   const save = (draft: CustomLinkDraft) => {
     const callbacks = {
@@ -303,7 +365,7 @@ export default function CustomLinks() {
             label={t("pages.customLinks.search")}
             clearLabel={t("pages.customLinks.clearSearch")}
           />
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <div ref={gridRef} className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             {filteredLinks.length === 0 && (
               <div className="xl:col-span-2 rounded-lg border border-border p-6 text-sm text-slate-500 dark:text-slate-400">
                 {t("pages.customLinks.noSearchMatches")}
@@ -312,28 +374,44 @@ export default function CustomLinks() {
             {filteredLinks.map((link) => (
               <div key={link.id} className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-semibold truncate">{link.name}</h2>
-                      {link.isDefault && <Badge variant="success" small>{t("pages.customLinks.allSystems")}</Badge>}
-                      <span title={systemsSummary(link, t)}>
-                        <Badge variant={usableSystems(link).length > 0 ? "info" : "muted"} small>
-                          {usableSystems(link).length === 1
-                            ? t("pages.customLinks.oneSystem")
-                            : t("pages.customLinks.countSystems", { count: usableSystems(link).length })}
-                        </Badge>
-                      </span>
-                      {link.unusableOn.length > 0 && (
-                        <span title={t("pages.customLinks.unusableOnNames", { names: listNames(link.unusableOn, t) })}>
-                          <Badge variant="warning" small>
-                            {t("pages.customLinks.unusableCount", { count: link.unusableOn.length })}
+                  <div className="flex min-w-0 items-start gap-2">
+                    <span
+                      className={`drag-handle -ml-1 shrink-0 rounded-md p-1 text-slate-400 transition-colors ${
+                        canReorder
+                          ? "cursor-grab hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700"
+                          : "cursor-not-allowed opacity-40"
+                      }`}
+                      aria-disabled={!canReorder}
+                      title={searchActive ? undefined : t("pages.customLinks.dragToReorder")}
+                      aria-label={t("pages.customLinks.dragToReorderName", { name: link.name })}
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" />
+                      </svg>
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-semibold truncate">{link.name}</h2>
+                        {link.isDefault && <Badge variant="success" small>{t("pages.customLinks.allSystems")}</Badge>}
+                        <span title={systemsSummary(link, t)}>
+                          <Badge variant={usableSystems(link).length > 0 ? "info" : "muted"} small>
+                            {usableSystems(link).length === 1
+                              ? t("pages.customLinks.oneSystem")
+                              : t("pages.customLinks.countSystems", { count: usableSystems(link).length })}
                           </Badge>
                         </span>
-                      )}
+                        {link.unusableOn.length > 0 && (
+                          <span title={t("pages.customLinks.unusableOnNames", { names: listNames(link.unusableOn, t) })}>
+                            <Badge variant="warning" small>
+                              {t("pages.customLinks.unusableCount", { count: link.unusableOn.length })}
+                            </Badge>
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        {link.description || t("pages.customLinks.noDescription")}
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {link.description || t("pages.customLinks.noDescription")}
-                    </p>
                   </div>
                   <div className="flex shrink-0 gap-2">
                     <button

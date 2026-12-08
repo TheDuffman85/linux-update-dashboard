@@ -605,6 +605,7 @@ export function initDatabase(
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS custom_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL,
     url TEXT NOT NULL,
     description TEXT,
@@ -613,12 +614,34 @@ export function initDatabase(
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
 
+  // Migration: custom links were sorted by name before they could be reordered.
+  try {
+    _db.run(sql`ALTER TABLE custom_links ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
+    _db.run(sql`
+      UPDATE custom_links
+      SET sort_order = (
+        SELECT count(*) FROM custom_links AS earlier
+        WHERE earlier.name COLLATE NOCASE < custom_links.name COLLATE NOCASE
+          OR (earlier.name COLLATE NOCASE = custom_links.name COLLATE NOCASE AND earlier.id < custom_links.id)
+      )
+    `);
+  } catch {
+    // Column already exists
+  }
+
   _db.run(sql`CREATE TABLE IF NOT EXISTS system_custom_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     system_id INTEGER NOT NULL REFERENCES systems(id) ON DELETE CASCADE,
     link_id INTEGER NOT NULL REFERENCES custom_links(id) ON DELETE CASCADE,
     enabled INTEGER NOT NULL,
     UNIQUE(system_id, link_id)
+  )`);
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS system_custom_link_order (
+    system_id INTEGER NOT NULL REFERENCES systems(id) ON DELETE CASCADE,
+    link_id INTEGER NOT NULL REFERENCES custom_links(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL,
+    PRIMARY KEY(system_id, link_id)
   )`);
 
   try {
