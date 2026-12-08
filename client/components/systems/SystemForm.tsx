@@ -13,11 +13,8 @@ import { SSH_CREDENTIAL_KINDS } from "../../lib/credential-form";
 import { validateSystemForm } from "../../lib/system-form-validation";
 import { useRevokeHostKey, useSystems, useTestConnection } from "../../lib/systems";
 import {
-  getLegacyCustomConfigKey,
   normalizePackageManagerConfigs,
   normalizePackageManagerSecretRefs,
-  SUPPORTED_PACKAGE_MANAGER_CONFIGS,
-  type CustomPackageManagerConfig,
   type PackageManagerConfigs,
   type PackageManagerSecretRefs,
 } from "../../lib/package-manager-configs";
@@ -25,17 +22,9 @@ import {
   getHostKeyStatusBadgeLabel,
   type HostKeyStatus,
 } from "../../lib/host-key-status";
-import {
-  buildOperationKey,
-  isCustomActionEnabled,
-  NO_UPGRADE_SCRIPT,
-  useScripts,
-  withCustomActionEnabled,
-  type ScriptDefinition,
-  type ScriptOperation,
-} from "../../lib/scripts";
+import { useScripts } from "../../lib/scripts";
+import { PACKAGE_MANAGER_ORDER } from "../../lib/system-package-managers";
 import { useI18n } from "../../lib/i18n";
-import { usesPinnedUpdates } from "../../../shared/pinned-updates";
 
 interface SystemFormData {
   name: string;
@@ -61,34 +50,6 @@ interface SystemFormData {
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
-const PACKAGE_MANAGER_LABELS: Record<string, string> = {
-  apt: "APT",
-  dnf: "DNF",
-  yum: "YUM",
-  pacman: "Pacman",
-  apk: "APK",
-  flatpak: "Flatpak",
-  snap: "Snap",
-  "deb-get": "deb-get",
-};
-const PACKAGE_MANAGER_ORDER = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
-const SCRIPT_OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
-  detect: "pages.scripts.operation.detect",
-  check_updates: "pages.scripts.operation.checkUpdates",
-  list_installed_packages: "pages.scripts.operation.listInstalledPackages",
-  package_info: "pages.scripts.operation.packageInfo",
-  repair_issue: "pages.scripts.operation.repairIssue",
-  autoremove: "pages.scripts.operation.autoremove",
-  upgrade_all: "pages.scripts.operation.upgradeAll",
-  full_upgrade_all: "pages.scripts.operation.fullUpgrade",
-  upgrade_selected: "pages.scripts.operation.upgradeSelected",
-  system_info: "pages.scripts.operation.systemInfo",
-  reboot: "pages.scripts.operation.reboot",
-  restart_services: "pages.scripts.operation.restartServices",
-  pre_upgrade: "pages.scripts.operation.preUpgrade",
-  post_upgrade: "pages.scripts.operation.postUpgrade",
-  custom_action: "pages.scripts.operation.customAction",
-};
 
 function isLoopbackHost(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(hostname.trim().toLowerCase());
@@ -98,15 +59,6 @@ function isHostKeyErrorMessage(message: string | null | undefined): boolean {
   return /HostKeyVerificationError|SSH host key approval required|SSH host key verification failed/i.test(
     message ?? ""
   );
-}
-
-function sortPackageManagers(a: string, b: string): number {
-  const leftIndex = PACKAGE_MANAGER_ORDER.indexOf(a);
-  const rightIndex = PACKAGE_MANAGER_ORDER.indexOf(b);
-  if (leftIndex === -1 && rightIndex === -1) return a.localeCompare(b);
-  if (leftIndex === -1) return 1;
-  if (rightIndex === -1) return -1;
-  return leftIndex - rightIndex;
 }
 
 export function SystemForm({
@@ -146,8 +98,6 @@ export function SystemForm({
     allCredentials?.filter((credential) =>
       SSH_CREDENTIAL_KINDS.includes(credential.kind)
     ) || [];
-  const secretCredentials =
-    allCredentials?.filter((credential) => credential.kind === "secret") || [];
   const availableSystems =
     allSystems?.filter((system) => system.id !== systemId) || [];
   const [testResult, setTestResult] = useState<{
@@ -176,15 +126,12 @@ export function SystemForm({
   const [disabledManagers, setDisabledManagers] = useState<Set<string>>(
     new Set(initial?.disabledPkgManagers ?? [])
   );
-  const [pkgManagerConfigs, setPkgManagerConfigs] = useState<PackageManagerConfigs>(
+  const [detectedManagersChanged, setDetectedManagersChanged] = useState(false);
+  const initialPkgManagerConfigs: PackageManagerConfigs =
     initial?.pkgManagerConfigs
       ?? (initial?.autoHideKeptBackUpdates === 1
         ? { apt: { autoHideKeptBackUpdates: true } }
-        : {})
-  );
-  const [pkgManagerSecretRefs, setPkgManagerSecretRefs] = useState<PackageManagerSecretRefs>(
-    initial?.pkgManagerSecretRefs ?? {}
-  );
+        : {});
   const [hidden, setHidden] = useState(initial?.hidden === true);
   const [readOnly, setReadOnly] = useState(initial?.readOnly === true);
   const [repositorySourceEditingEnabled, setRepositorySourceEditingEnabled] = useState(
@@ -210,9 +157,6 @@ export function SystemForm({
     proxyJumpSystemId !== (initial?.proxyJumpSystemId ?? null) ||
     hostKeyVerificationEnabled !== (initial?.hostKeyVerificationEnabled !== false) ||
     hostKeyTrustChanged
-  );
-  const [scriptOverrides, setScriptOverrides] = useState<Record<string, string>>(
-    initial?.scriptOverrides ?? {}
   );
   const selectedProxyJumpSystem =
     availableSystems.find((system) => system.id === proxyJumpSystemId) ?? null;
@@ -243,8 +187,6 @@ export function SystemForm({
   );
   const [showUnapprovedSaveWarning, setShowUnapprovedSaveWarning] = useState(false);
   const [showCreateCredential, setShowCreateCredential] = useState(false);
-  const [createSecretTarget, setCreateSecretTarget] = useState<{ manager: string; key: string } | null>(null);
-  const [scriptsOpen, setScriptsOpen] = useState(false);
 
   const resetValidatedState = () => {
     setValidatedConfigToken(null);
@@ -286,114 +228,6 @@ export function SystemForm({
     ...PACKAGE_MANAGER_ORDER,
     ...customPackageManagers.map((manager) => manager.name),
   ]);
-  const customPackageManagerNames = new Set(
-    customPackageManagers
-      .filter((manager) => !manager.builtin)
-      .map((manager) => manager.name),
-  );
-  const shouldShowManager = (manager: string) => {
-    if (!supportedPackageManagerNames.has(manager)) return false;
-    return !customPackageManagerNames.has(manager) || detectedManagers.includes(manager);
-  };
-  const isManagerEnabled = (manager: string) => {
-    if (customPackageManagerNames.has(manager) && !detectedManagers.includes(manager)) {
-      return false;
-    }
-    return !disabledManagers.has(manager);
-  };
-
-  const toggleManager = (manager: string) => {
-    const enabled = isManagerEnabled(manager);
-    setDisabledManagers((prev) => {
-      const next = new Set(prev);
-      if (enabled) {
-        next.add(manager);
-      } else {
-        next.delete(manager);
-      }
-      return next;
-    });
-    if (enabled) {
-      setScriptOverrides((prev) => {
-        const next = { ...prev };
-        for (const key of Object.keys(next)) {
-          if (key.startsWith(`${manager}/`)) delete next[key];
-        }
-        return next;
-      });
-    }
-    if (customPackageManagerNames.has(manager) && !enabled) {
-      setDetectedManagers((prev) => (
-        prev.includes(manager) ? prev : [...prev, manager]
-      ));
-    }
-  };
-
-  const setManagerConfig = <T extends keyof PackageManagerConfigs>(
-    manager: T,
-    value: PackageManagerConfigs[T] | undefined,
-  ) => {
-    setPkgManagerConfigs((prev) => {
-      const next = { ...prev };
-      if (!value || Object.keys(value).length === 0) {
-        delete next[manager];
-      } else {
-        next[manager] = value;
-      }
-      return next;
-    });
-  };
-
-  const setCustomManagerConfigValue = (manager: string, key: string, value: string) => {
-    setPkgManagerConfigs((prev) => {
-      const current = prev[manager] && typeof prev[manager] === "object" && !Array.isArray(prev[manager])
-        ? prev[manager] as CustomPackageManagerConfig
-        : {};
-      return {
-        ...prev,
-        [manager]: {
-          ...current,
-          [key]: value,
-        },
-      };
-    });
-  };
-
-  const setSecretRef = (manager: string, key: string, credentialIdValue: number | null) => {
-    setPkgManagerSecretRefs((prev) => {
-      const current = { ...(prev[manager] ?? {}) };
-      if (credentialIdValue) {
-        current[key] = credentialIdValue;
-      } else {
-        delete current[key];
-      }
-      const next = { ...prev };
-      if (Object.keys(current).length > 0) {
-        next[manager] = current;
-      } else {
-        delete next[manager];
-      }
-      return next;
-    });
-  };
-
-  const packageManagerConfigsWithCustomDefaults = (): PackageManagerConfigs => {
-    const next: PackageManagerConfigs = { ...pkgManagerConfigs };
-    for (const manager of customPackageManagers) {
-      if (!visiblePackageManagers.includes(manager.name)) continue;
-      if (!isManagerEnabled(manager.name) || manager.configEntries.length === 0) continue;
-      const current = next[manager.name] && typeof next[manager.name] === "object" && !Array.isArray(next[manager.name])
-        ? next[manager.name] as CustomPackageManagerConfig
-        : {};
-      next[manager.name] = Object.fromEntries(
-        manager.configEntries.filter((entry) => !entry.secret).map((entry) => [
-          entry.key,
-          current[entry.key] ?? current[getLegacyCustomConfigKey(manager.name, entry.key)] ?? entry.defaultValue,
-        ]),
-      );
-    }
-    return next;
-  };
 
   const submitForm = () => {
     const validationError = validateSystemForm({
@@ -408,16 +242,6 @@ export function SystemForm({
       return;
     }
 
-    const activeScriptOverrides = Object.fromEntries(
-      Object.entries(scriptOverrides).filter(([key]) => {
-        const [manager] = key.split("/");
-        return manager === "system" || (
-          supportedPackageManagerNames.has(manager) &&
-          !disabledManagers.has(manager)
-        );
-      }),
-    );
-
     onSubmit({
       name,
       hostname,
@@ -427,23 +251,42 @@ export function SystemForm({
       hostKeyVerificationEnabled,
       validatedConfigToken: validatedConfigToken || undefined,
       sudoPassword: sudoPassword || undefined,
-      disabledPkgManagers: [...disabledManagers],
-      detectedPkgManagers: detectedManagers,
-      pkgManagerConfigs: normalizePackageManagerConfigs(
-        packageManagerConfigsWithCustomDefaults(),
-        customPackageManagers,
-        false,
-      ) ?? {},
-      pkgManagerSecretRefs: normalizePackageManagerSecretRefs(
-        pkgManagerSecretRefs,
-        customPackageManagers,
-      ) ?? {},
       hidden,
       repositorySourceEditingEnabled,
       serviceRestartEnabled,
       serviceRestartNeedrestart: serviceRestartNeedrestart && !sshTargetChanged,
       readOnly,
-      scriptOverrides: activeScriptOverrides,
+      // An existing system keeps its package managers and scripts, which have their
+      // own dialogs, unless a connection test here detected the managers anew.
+      ...(systemId === undefined || detectedManagersChanged
+        ? {
+          disabledPkgManagers: [...disabledManagers],
+          detectedPkgManagers: detectedManagers,
+        }
+        : {}),
+      // A new system takes over the settings of the one it duplicates.
+      ...(systemId === undefined
+        ? {
+          pkgManagerConfigs: normalizePackageManagerConfigs(
+            initialPkgManagerConfigs,
+            customPackageManagers,
+            false,
+          ) ?? {},
+          pkgManagerSecretRefs: normalizePackageManagerSecretRefs(
+            initial?.pkgManagerSecretRefs ?? {},
+            customPackageManagers,
+          ) ?? {},
+          scriptOverrides: Object.fromEntries(
+            Object.entries(initial?.scriptOverrides ?? {}).filter(([key]) => {
+              const [manager] = key.split("/");
+              return manager === "system" || (
+                supportedPackageManagerNames.has(manager) &&
+                !disabledManagers.has(manager)
+              );
+            }),
+          ),
+        }
+        : {}),
       sourceSystemId,
     });
   };
@@ -463,72 +306,6 @@ export function SystemForm({
     "block text-xs font-medium uppercase tracking-wide text-slate-500 mb-1";
   const showsProxyJumpLoopbackWarning =
     proxyJumpSystemId !== null && isLoopbackHost(hostname);
-  const visiblePackageManagers = Array.from(
-    new Set([
-      ...detectedManagers,
-      ...Object.keys(pkgManagerConfigs),
-      ...Object.keys(scriptOverrides)
-        .map((key) => key.split("/")[0])
-        .filter((manager) => manager && manager !== "system"),
-    ]),
-  ).filter(shouldShowManager).sort(sortPackageManagers);
-  const packageManagerLabels = new Map(
-    customPackageManagers.map((manager) => [manager.name, manager.label]),
-  );
-  const visibleScriptPackageManagers = visiblePackageManagers.filter(isManagerEnabled);
-  const packageScriptOperations: ScriptOperation[] = [
-    "detect",
-    "check_updates",
-    "list_installed_packages",
-    "package_info",
-    "repair_issue",
-    "autoremove",
-    "upgrade_all",
-    "full_upgrade_all",
-    "upgrade_selected",
-  ];
-  const systemScriptOperations: ScriptOperation[] = ["system_info", "reboot", "restart_services", "pre_upgrade", "post_upgrade"];
-  const operationLabels = Object.fromEntries(
-    Object.entries(SCRIPT_OPERATION_LABEL_KEYS).map(([operation, labelKey]) => [
-      operation,
-      t(labelKey),
-    ]),
-  ) as Record<ScriptOperation, string>;
-  const compatibleScripts = (operation: ScriptOperation, pkgManager: string | null) =>
-    (scriptsData?.scripts ?? []).filter(
-      (script) => script.operation === operation && script.pkgManager === pkgManager,
-    );
-  const isUpgradeScriptOperation = (operation: ScriptOperation) =>
-    operation === "pre_upgrade" || operation === "post_upgrade";
-  const defaultUpgradeScript = (operation: ScriptOperation) =>
-    compatibleScripts(operation, null).find((script) => script.isDefault);
-  const upgradeScriptApplies = (operation: ScriptOperation) => {
-    const override = scriptOverrides[buildOperationKey(operation, null)];
-    if (override === NO_UPGRADE_SCRIPT) return false;
-    return !!override || !!defaultUpgradeScript(operation);
-  };
-  const standardScriptLabel = (operation: ScriptOperation) => {
-    if (!isUpgradeScriptOperation(operation)) return t("common.standard");
-    const script = defaultUpgradeScript(operation);
-    return script
-      ? t("components.systemForm.standardWithDefault", { name: script.name })
-      : t("components.systemForm.standardNoDefault");
-  };
-  const customActionScripts = (scriptsData?.scripts ?? [])
-    .filter((script) => script.operation === "custom_action")
-    .sort((left, right) => left.name.localeCompare(right.name));
-  const setCustomActionEnabled = (script: ScriptDefinition, enabled: boolean) => {
-    setScriptOverrides((prev) => withCustomActionEnabled(prev, script, enabled));
-  };
-  const setScriptOverride = (operation: ScriptOperation, pkgManager: string | null, scriptId: string) => {
-    const key = buildOperationKey(operation, pkgManager);
-    setScriptOverrides((prev) => {
-      const next = { ...prev };
-      if (scriptId) next[key] = scriptId;
-      else delete next[key];
-      return next;
-    });
-  };
 
   const runConnectionTest = (extra?: {
     trustChallengeToken?: string;
@@ -610,6 +387,7 @@ export function SystemForm({
           }
           if (data.detectedManagers?.length) {
             setDetectedManagers(data.detectedManagers);
+            setDetectedManagersChanged(true);
             setDisabledManagers((prev) => {
               const next = new Set<string>();
               for (const m of prev) {
@@ -692,22 +470,6 @@ export function SystemForm({
     });
   };
 
-  const handleCreateSecret = (data: {
-    name: string;
-    kind: CredentialKind;
-    payload: Record<string, string>;
-  }) => {
-    if (!createSecretTarget) return;
-    const target = createSecretTarget;
-    createCredential.mutate(data, {
-      onSuccess: (result) => {
-        setSecretRef(target.manager, target.key, result.id);
-        setCreateSecretTarget(null);
-        addToast(t("components.systemForm.secretCreated"), "success");
-      },
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
 
   return (
     <>
@@ -1105,516 +867,6 @@ export function SystemForm({
           </label>
         )}
 
-        {visiblePackageManagers.length > 0 && (
-          <div className="space-y-4">
-            <div>
-              <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                Package Managers
-              </div>
-              <p className="mt-1 text-xs text-slate-400">
-                Enable package managers for this system and adjust manager-specific behavior where it is useful.
-              </p>
-            </div>
-
-            {visiblePackageManagers.map((manager) => {
-              const enabled = isManagerEnabled(manager);
-              const title = PACKAGE_MANAGER_LABELS[manager] ?? packageManagerLabels.get(manager) ?? manager;
-              const customManager = customPackageManagers.find((entry) => entry.name === manager);
-              const customConfigEntries = customManager?.configEntries ?? [];
-              const hasExtraSettings =
-                (SUPPORTED_PACKAGE_MANAGER_CONFIGS as readonly string[]).includes(manager) ||
-                customConfigEntries.length > 0;
-
-              return (
-                <div key={manager} className="rounded-lg border border-border p-3 space-y-3">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                      {title}
-                    </div>
-                    <label className="mt-2 inline-flex items-center gap-2 text-sm cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={enabled}
-                        onChange={() => toggleManager(manager)}
-                        className="rounded"
-                      />
-                      <span className={enabled ? "text-slate-700 dark:text-slate-200" : "text-slate-400"}>
-                        Enabled
-                      </span>
-                    </label>
-                    {!detectedManagers.includes(manager) && (
-                      <p className="mt-2 text-xs text-slate-400">
-                        Saved config is shown here even though this package manager is not currently detected.
-                      </p>
-                    )}
-                  </div>
-
-                  {manager === "apt" && (
-                    <>
-                      <label className="flex items-start gap-3 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={pkgManagerConfigs.apt?.autoHideKeptBackUpdates === true}
-                          onChange={(e) =>
-                            setManagerConfig("apt", {
-                              ...pkgManagerConfigs.apt,
-                              autoHideKeptBackUpdates: e.target.checked,
-                            })
-                          }
-                          className="rounded mt-0.5"
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-slate-700 dark:text-slate-200">
-                            {t("components.systemForm.autoHideKeptBackPackages")}
-                          </span>
-                          <span className="block text-xs text-slate-400 mt-0.5">
-                            {t("components.systemForm.autoHideKeptBackPackagesDescription")}
-                          </span>
-                        </span>
-                      </label>
-                    </>
-                  )}
-
-                  {manager === "dnf" && (
-                    <>
-                      <label className="flex items-start gap-3 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={pkgManagerConfigs.dnf?.refreshMetadataOnCheck === true}
-                          onChange={(e) =>
-                            setManagerConfig("dnf", {
-                              ...pkgManagerConfigs.dnf,
-                              refreshMetadataOnCheck: e.target.checked,
-                            })
-                          }
-                          className="rounded mt-0.5"
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-slate-700 dark:text-slate-200">
-                            {t("components.systemForm.refreshMetadataDuringChecks")}
-                          </span>
-                          <span className="block text-xs text-slate-400 mt-0.5">
-                            {t("components.systemForm.refreshMetadataDuringChecksDescription")}
-                          </span>
-                        </span>
-                      </label>
-                      <label className="flex items-start gap-3 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={pkgManagerConfigs.dnf?.autoAcceptNewSigningKeysOnCheck === true}
-                          onChange={(e) =>
-                            setManagerConfig("dnf", {
-                              ...pkgManagerConfigs.dnf,
-                              autoAcceptNewSigningKeysOnCheck: e.target.checked,
-                            })
-                          }
-                          className="rounded mt-0.5"
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-slate-700 dark:text-slate-200">
-                            Allow automatic acceptance of new repository signing keys during update checks
-                          </span>
-                          <span className="block text-xs text-slate-400 mt-0.5">
-                            Disabled by default. Enable only if you trust the configured repositories and want unattended checks to import newly presented signing keys.
-                          </span>
-                        </span>
-                      </label>
-                      <label className="flex items-start gap-3 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={pkgManagerConfigs.dnf?.autoAcceptEulaOnUpgrade === true}
-                          onChange={(e) =>
-                            setManagerConfig("dnf", {
-                              ...pkgManagerConfigs.dnf,
-                              autoAcceptEulaOnUpgrade: e.target.checked,
-                            })
-                          }
-                          className="rounded mt-0.5"
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-slate-700 dark:text-slate-200">
-                            Allow automatic EULA acceptance during upgrades
-                          </span>
-                          <span className="block text-xs text-slate-400 mt-0.5">
-                            Prepends `ACCEPT_EULA=Y` to DNF upgrade commands for packages that require unattended license acceptance, such as `msodbcsql18`.
-                          </span>
-                        </span>
-                      </label>
-                    </>
-                  )}
-
-                  {manager === "yum" && (
-                    <>
-                      <label className="flex items-start gap-3 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={pkgManagerConfigs.yum?.autoAcceptNewSigningKeysOnCheck === true}
-                          onChange={(e) =>
-                            setManagerConfig("yum", {
-                              ...pkgManagerConfigs.yum,
-                              autoAcceptNewSigningKeysOnCheck: e.target.checked,
-                            })
-                          }
-                          className="rounded mt-0.5"
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-slate-700 dark:text-slate-200">
-                            Allow automatic acceptance of new repository signing keys during update checks
-                          </span>
-                          <span className="block text-xs text-slate-400 mt-0.5">
-                            Disabled by default. Enable only if you trust the configured repositories and want unattended checks to import newly presented signing keys.
-                          </span>
-                        </span>
-                      </label>
-                      <label className="flex items-start gap-3 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={pkgManagerConfigs.yum?.autoAcceptEulaOnUpgrade === true}
-                          onChange={(e) =>
-                            setManagerConfig("yum", {
-                              ...pkgManagerConfigs.yum,
-                              autoAcceptEulaOnUpgrade: e.target.checked,
-                            })
-                          }
-                          className="rounded mt-0.5"
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-slate-700 dark:text-slate-200">
-                            Allow automatic EULA acceptance during upgrades
-                          </span>
-                          <span className="block text-xs text-slate-400 mt-0.5">
-                            Prepends `ACCEPT_EULA=Y` to YUM upgrade commands for packages that require unattended license acceptance, such as `msodbcsql18`.
-                          </span>
-                        </span>
-                      </label>
-                    </>
-                  )}
-
-                  {manager === "pacman" && (
-                    <label className="flex items-start gap-3 text-sm cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pkgManagerConfigs.pacman?.refreshDatabasesOnCheck !== false}
-                        onChange={(e) =>
-                          setManagerConfig("pacman", {
-                            ...pkgManagerConfigs.pacman,
-                            refreshDatabasesOnCheck: e.target.checked,
-                          })
-                        }
-                        className="rounded mt-0.5"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-slate-700 dark:text-slate-200">
-                          {t("components.systemForm.refreshPackageDatabasesDuringChecks")}
-                        </span>
-                        <span className="block text-xs text-slate-400 mt-0.5">
-                          {t("components.systemForm.refreshPackageDatabasesDuringChecksDescription")}
-                        </span>
-                      </span>
-                    </label>
-                  )}
-
-                  {manager === "apk" && (
-                    <label className="flex items-start gap-3 text-sm cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pkgManagerConfigs.apk?.refreshIndexesOnCheck !== false}
-                        onChange={(e) =>
-                          setManagerConfig("apk", {
-                            ...pkgManagerConfigs.apk,
-                            refreshIndexesOnCheck: e.target.checked,
-                          })
-                        }
-                        className="rounded mt-0.5"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-slate-700 dark:text-slate-200">
-                          {t("components.systemForm.refreshPackageIndexesDuringChecks")}
-                        </span>
-                        <span className="block text-xs text-slate-400 mt-0.5">
-                          {t("components.systemForm.refreshPackageIndexesDuringChecksDescription")}
-                        </span>
-                      </span>
-                    </label>
-                  )}
-
-                  {manager === "flatpak" && (
-                    <label className="flex items-start gap-3 text-sm cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pkgManagerConfigs.flatpak?.refreshAppstreamOnCheck !== false}
-                        onChange={(e) =>
-                          setManagerConfig("flatpak", {
-                            ...pkgManagerConfigs.flatpak,
-                            refreshAppstreamOnCheck: e.target.checked,
-                          })
-                        }
-                        className="rounded mt-0.5"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-slate-700 dark:text-slate-200">
-                          {t("components.systemForm.refreshAppstreamDataDuringChecks")}
-                        </span>
-                        <span className="block text-xs text-slate-400 mt-0.5">
-                          {t("components.systemForm.refreshAppstreamDataDuringChecksDescription")}
-                        </span>
-                      </span>
-                    </label>
-                  )}
-
-                  {usesPinnedUpdates(manager) && (
-                    <label className="flex items-start gap-3 text-sm cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={(pkgManagerConfigs[manager] as { autoHideKeptBackUpdates?: unknown } | undefined)?.autoHideKeptBackUpdates !== false}
-                        onChange={(e) =>
-                          setPkgManagerConfigs((prev) => ({
-                            ...prev,
-                            [manager]: {
-                              ...(prev[manager] as Record<string, unknown> | undefined),
-                              autoHideKeptBackUpdates: e.target.checked,
-                            } as PackageManagerConfigs[string],
-                          }))
-                        }
-                        className="rounded mt-0.5"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-slate-700 dark:text-slate-200">
-                          {t("components.systemForm.autoHidePinnedPackages")}
-                        </span>
-                        <span className="block text-xs text-slate-400 mt-0.5">
-                          {t("components.systemForm.autoHidePinnedPackagesDescription")}
-                        </span>
-                      </span>
-                    </label>
-                  )}
-
-                  {customConfigEntries.length > 0 && (
-                    <div className="space-y-3">
-                      {customConfigEntries.map((entry) => {
-                        const config = pkgManagerConfigs[manager] && typeof pkgManagerConfigs[manager] === "object" && !Array.isArray(pkgManagerConfigs[manager])
-                          ? pkgManagerConfigs[manager] as CustomPackageManagerConfig
-                          : {};
-                        if (entry.secret) {
-                          const refKey = getLegacyCustomConfigKey(manager, entry.key);
-                          const selectedSecretId = pkgManagerSecretRefs[manager]?.[refKey] ?? 0;
-                          return (
-                            <div key={entry.key}>
-                              <label className={labelClass}>
-                                {entry.key}{" "}
-                                <span className="normal-case tracking-normal text-slate-400">
-                                  ({t("components.systemForm.secretEntry")})
-                                </span>
-                              </label>
-                              <div className="flex items-center gap-3">
-                                <select
-                                  value={selectedSecretId}
-                                  onChange={(e) => setSecretRef(manager, refKey, Number(e.target.value) || null)}
-                                  className={`${inputClass} flex-1`}
-                                  aria-label={entry.key}
-                                >
-                                  <option value={0}>{t("components.systemForm.noSecretAssigned")}</option>
-                                  {secretCredentials.map((credential) => (
-                                    <option key={credential.id} value={credential.id}>
-                                      {credential.name}
-                                    </option>
-                                  ))}
-                                  {selectedSecretId > 0 && !secretCredentials.some((credential) => credential.id === selectedSecretId) && (
-                                    <option value={selectedSecretId}>#{selectedSecretId}</option>
-                                  )}
-                                </select>
-                                <button
-                                  type="button"
-                                  onClick={() => setCreateSecretTarget({ manager, key: refKey })}
-                                  className="shrink-0 rounded-lg border border-border px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700"
-                                >
-                                  {t("components.systemForm.newSecret")}
-                                </button>
-                              </div>
-                              <p className="mt-1 text-xs text-slate-400">
-                                {entry.description ? `${entry.description} ` : ""}
-                                {t("components.systemForm.secretEntryHint", { envVar: entry.envVar ?? "" })}
-                                {entry.sudoEnvKeep ? ` ${t("components.systemForm.secretEntrySudoHint")}` : ""}
-                              </p>
-                              {secretCredentials.length === 0 && (
-                                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                                  {t("components.systemForm.noSecretCredentials")}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        }
-                        return (
-                          <div key={entry.key}>
-                            <label className={labelClass}>{entry.key}</label>
-                            <input
-                              value={config[entry.key] ?? config[getLegacyCustomConfigKey(manager, entry.key)] ?? entry.defaultValue}
-                              onChange={(e) => setCustomManagerConfigValue(manager, entry.key, e.target.value)}
-                              className={inputClass}
-                            />
-                            {entry.description && (
-                              <p className="mt-1 text-xs text-slate-400">
-                                {entry.description}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {!hasExtraSettings && (
-                    <p className="text-xs text-slate-400">
-                      No additional settings for this package manager yet.
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {(scriptsData?.scripts.length ?? 0) > 0 && (
-          <section className="space-y-4 rounded-lg border border-border p-3">
-            <button
-              type="button"
-              aria-expanded={scriptsOpen}
-              aria-controls="system-script-overrides"
-              onClick={() => setScriptsOpen((open) => !open)}
-              className="flex w-full items-center justify-between gap-3 text-left"
-            >
-              <div>
-                <h2 className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                  Scripts
-                </h2>
-                <p className="mt-1 text-xs text-slate-400">
-                  Optional overrides; Standard uses the detected package manager defaults.
-                </p>
-              </div>
-              <svg
-                className={`h-5 w-5 shrink-0 text-slate-500 transition-transform ${scriptsOpen ? "rotate-180" : ""}`}
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-              </svg>
-            </button>
-
-            {scriptsOpen && (
-              <div id="system-script-overrides" className="space-y-4">
-                <div className="rounded-lg border border-border p-3 space-y-3">
-                  <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                    {t("components.systemForm.systemOperations")}
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {systemScriptOperations.map((operation) => {
-                      const key = buildOperationKey(operation, null);
-                      const options = compatibleScripts(operation, null);
-                      return (
-                        <div key={key}>
-                          <label className={labelClass}>{operationLabels[operation]}</label>
-                          <select
-                            value={scriptOverrides[key] ?? ""}
-                            onChange={(e) => setScriptOverride(operation, null, e.target.value)}
-                            className={inputClass}
-                          >
-                            <option value="">{standardScriptLabel(operation)}</option>
-                            {isUpgradeScriptOperation(operation) && (
-                              <option value={NO_UPGRADE_SCRIPT}>{t("components.systemForm.noUpgradeScript")}</option>
-                            )}
-                            {options.map((script) => (
-                              <option key={script.id} value={script.id}>
-                                {script.name}{script.readonly ? ` (${t("pages.scripts.builtIn2")})` : ""}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {upgradeScriptApplies("pre_upgrade") && !upgradeScriptApplies("post_upgrade") && (
-                      <p className="text-xs text-amber-600 dark:text-amber-400">
-                        {t("components.systemForm.preWithoutPostWarning")}
-                      </p>
-                    )}
-                </div>
-
-                <div className="rounded-lg border border-border p-3 space-y-3">
-                  <div>
-                    <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                      {t("components.systemForm.customActions")}
-                    </div>
-                    <p className="mt-1 text-xs text-slate-400">
-                      {t("components.systemForm.customActionsDescription")}
-                    </p>
-                  </div>
-                  {customActionScripts.length === 0 ? (
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {t("components.systemForm.noCustomActions")}
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                      {customActionScripts.map((script) => (
-                        <label key={script.id} className="flex items-start gap-3 text-sm cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={isCustomActionEnabled(script, scriptOverrides)}
-                            onChange={(e) => setCustomActionEnabled(script, e.target.checked)}
-                            className="rounded mt-0.5"
-                          />
-                          <span className="min-w-0">
-                            <span className="block text-slate-700 dark:text-slate-200 break-words">
-                              {script.name}
-                            </span>
-                            {script.isDefault && (
-                              <span className="block text-xs text-slate-400 mt-0.5">
-                                {t("components.systemForm.customActionOnAllSystems")}
-                              </span>
-                            )}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {visibleScriptPackageManagers.map((manager) => (
-                  <div key={`scripts-${manager}`} className="rounded-lg border border-border p-3 space-y-3">
-                    <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                      {PACKAGE_MANAGER_LABELS[manager] ?? packageManagerLabels.get(manager) ?? manager}
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {packageScriptOperations.map((operation) => {
-                        const key = buildOperationKey(operation, manager);
-                        const options = compatibleScripts(operation, manager);
-                        if (options.length === 0 && !scriptOverrides[key]) return null;
-                        return (
-                          <div key={key}>
-                            <label className={labelClass}>{operationLabels[operation]}</label>
-                            <select
-                              value={scriptOverrides[key] ?? ""}
-                              onChange={(e) => setScriptOverride(operation, manager, e.target.value)}
-                              className={inputClass}
-                            >
-                              <option value="">{t("common.standard")}</option>
-                              {options.map((script) => (
-                                <option key={script.id} value={script.id}>
-                                  {script.name}{script.readonly ? ` (${t("pages.scripts.builtIn2")})` : ""}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
 
         {testResult && (
           <div className={`p-3 rounded-lg text-sm ${testResult.success ? "bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400" : "bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400"}`}>
@@ -1688,19 +940,6 @@ export function SystemForm({
         />
       </Modal>
 
-      <Modal
-        open={createSecretTarget !== null}
-        onClose={() => setCreateSecretTarget(null)}
-        title={t("components.systemForm.addSecret")}
-        dismissible={!createCredential.isPending}
-      >
-        <CredentialForm
-          kinds={["secret"]}
-          onSubmit={handleCreateSecret}
-          onCancel={() => setCreateSecretTarget(null)}
-          loading={createCredential.isPending}
-        />
-      </Modal>
 
       <ConfirmDialog
         open={showUnapprovedSaveWarning}

@@ -25,6 +25,8 @@ const {
 vi.mock("../../client/lib/systems", () => ({
   useCreateSystem: mockUseCreateSystem,
   useUpdateSystem: mockUseUpdateSystem,
+  useUpdateSystemPackageManagers: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateSystemScriptOverrides: () => ({ mutate: vi.fn(), isPending: false }),
   useDeleteSystem: mockUseDeleteSystem,
   useSudoersPreview: mockUseSudoersPreview,
 }));
@@ -150,10 +152,22 @@ describe("SystemActionsMenu", () => {
     menuState.open = true;
     mockUseAuth.mockReturnValue({ isReadOnly: false });
     expect(renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />))
-      .toContain("Edit custom links");
+      .toContain("Custom links");
     mockUseAuth.mockReturnValue({ isReadOnly: true });
     expect(renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />))
-      .not.toContain("Edit custom links");
+      .not.toContain("Custom links");
+  });
+
+  test("lets admins edit package managers and scripts from the menu, but not read-only users", () => {
+    menuState.open = true;
+    mockUseAuth.mockReturnValue({ isReadOnly: false });
+    const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
+    expect(html).toContain("Package managers");
+    expect(html).toContain("Scripts");
+    mockUseAuth.mockReturnValue({ isReadOnly: true });
+    const readOnlyHtml = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
+    expect(readOnlyHtml).not.toContain("Package managers");
+    expect(readOnlyHtml).not.toContain("Scripts");
   });
 
   test("leaves custom links out of the menu while the feature is turned off", () => {
@@ -161,7 +175,7 @@ describe("SystemActionsMenu", () => {
     mockUseAuth.mockReturnValue({ isReadOnly: false });
     mockUseSettings.mockReturnValue({ data: { custom_links_enabled: "false" } });
     const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
-    expect(html).not.toContain("Edit custom links");
+    expect(html).not.toContain("Custom links");
     expect(html).toContain("Duplicate system");
   });
 });

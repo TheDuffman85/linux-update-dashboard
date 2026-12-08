@@ -652,6 +652,47 @@ export function useUpdateSystem() {
   });
 }
 
+/** Saves which package managers a system uses and their settings; a field left out stays. */
+export function useUpdateSystemPackageManagers() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: {
+      id: number;
+      disabledPkgManagers?: string[];
+      pkgManagerConfigs?: PackageManagerConfigs | null;
+      pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
+    }) => apiFetch(`/systems/${id}/package-managers`, { method: "PUT", body: JSON.stringify(data) }),
+    onSuccess: async (_data, vars) => {
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+      await qc.invalidateQueries({ queryKey: ["system", vars.id] });
+      // The repository sources and package details shown follow the active managers.
+      await qc.invalidateQueries({ queryKey: ["repository-sources", vars.id] });
+      qc.removeQueries({ queryKey: ["package-info"] });
+    },
+  });
+}
+
+/** Sets a system's script overrides: an empty or null value removes one, others stay. */
+export function useUpdateSystemScriptOverrides() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, scriptOverrides }: {
+      id: number;
+      scriptOverrides: Record<string, string | null>;
+    }) => apiFetch<{ scriptOverrides: Record<string, string> }>(`/systems/${id}/script-overrides`, {
+      method: "PUT",
+      body: JSON.stringify({ scriptOverrides }),
+    }),
+    onSuccess: async (_data, vars) => {
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+      await qc.invalidateQueries({ queryKey: ["system", vars.id] });
+      qc.removeQueries({ queryKey: ["package-info"] });
+    },
+  });
+}
+
 /**
  * Polls like the dashboard's systems, so a warning a batch leaves on a group shows up
  * without a reload, and fetches once more when the last operation ends.

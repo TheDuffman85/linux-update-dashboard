@@ -12,7 +12,7 @@ export interface CustomLink {
   name: string;
   url: string;
   description: string | null;
-  /** Offered on every system that does not leave it out. */
+  /** Offered on every system; a system cannot leave it out. */
   isDefault: boolean;
   createdAt: string;
   updatedAt: string;
@@ -69,8 +69,10 @@ function getChoices(systemIds: number[]): Map<number, Map<number, boolean>> {
   return choices;
 }
 
+// A link on all systems is always offered, even where an older version stored that
+// the system leaves it out.
 function offers(link: CustomLink, choices: Map<number, boolean> | undefined): boolean {
-  return choices?.get(link.id) ?? link.isDefault;
+  return link.isDefault || choices?.get(link.id) === true;
 }
 
 export function listCustomLinks(): CustomLinkSummary[] {
@@ -163,8 +165,8 @@ export function listSystemCustomLinks(target: SystemLinkTarget): SystemCustomLin
 }
 
 /**
- * Sets which links a system offers. A link whose choice matches its default gets
- * no row of its own, so the system keeps following the default when it changes.
+ * Sets which of the other links a system offers. Links on all systems are always
+ * offered and get no row, so the system keeps following the star when it changes.
  */
 export function setSystemCustomLinks(systemId: number, linkIds: number[]): void {
   const links = listAllLinks();
@@ -176,8 +178,8 @@ export function setSystemCustomLinks(systemId: number, linkIds: number[]): void 
   getDb().transaction((tx) => {
     tx.delete(systemCustomLinks).where(eq(systemCustomLinks.systemId, systemId)).run();
     const rows = links
-      .filter((link) => wanted.has(link.id) !== link.isDefault)
-      .map((link) => ({ systemId, linkId: link.id, enabled: wanted.has(link.id) }));
+      .filter((link) => !link.isDefault && wanted.has(link.id))
+      .map((link) => ({ systemId, linkId: link.id, enabled: true }));
     if (rows.length > 0) tx.insert(systemCustomLinks).values(rows).run();
   });
 }

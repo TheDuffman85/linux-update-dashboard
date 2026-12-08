@@ -77,6 +77,7 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("DELETE", "/api/systems/:id", "systems:remove"),
 
   block("PUT", "/api/systems/:id/script-overrides", "API tokens cannot modify script overrides"),
+  block("PUT", "/api/systems/:id/package-managers", "API tokens cannot modify package manager settings"),
   block("PUT", "/api/systems/dashboard-groups/:id/scripts", "API tokens cannot modify group scripts"),
   block("PUT", "/api/systems/:id/repository-sources", "API tokens cannot modify repository sources"),
 ];

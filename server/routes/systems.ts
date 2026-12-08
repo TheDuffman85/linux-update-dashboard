@@ -123,6 +123,26 @@ function logApiTokenSystemChange(
 
 const VALID_HOSTNAME = /^[a-zA-Z0-9]([a-zA-Z0-9._:-]*[a-zA-Z0-9])?$/;
 
+/** Checks the package manager fields a system takes; each may be left out. */
+function validatePackageManagerInput(body: Record<string, unknown>): string | null {
+  if (
+    body.disabledPkgManagers !== undefined &&
+    (
+      !Array.isArray(body.disabledPkgManagers) ||
+      !body.disabledPkgManagers.every((value) => typeof value === "string")
+    )
+  ) {
+    return "disabledPkgManagers must be an array of strings";
+  }
+  const definitions = scriptService.listPackageManagerDefinitions();
+  const pkgManagerConfigError = validatePackageManagerConfigsInput(body.pkgManagerConfigs, definitions);
+  if (pkgManagerConfigError) {
+    return pkgManagerConfigError;
+  }
+  return validatePackageManagerSecretRefsInput(body.pkgManagerSecretRefs, definitions)
+    ?? validateSecretRefCredentials(normalizePackageManagerSecretRefs(body.pkgManagerSecretRefs, definitions));
+}
+
 function validateSystemInput(body: Record<string, unknown>): string | null {
   if (!body.name || typeof body.name !== "string" || body.name.length > 255)
     return "name is required (max 255 chars)";
@@ -187,15 +207,6 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
     return "excludeFromUpgradeAll must be a boolean";
   }
   if (
-    body.disabledPkgManagers !== undefined &&
-    (
-      !Array.isArray(body.disabledPkgManagers) ||
-      !body.disabledPkgManagers.every((value) => typeof value === "string")
-    )
-  ) {
-    return "disabledPkgManagers must be an array of strings";
-  }
-  if (
     body.detectedPkgManagers !== undefined &&
     (
       !Array.isArray(body.detectedPkgManagers) ||
@@ -204,21 +215,9 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
   ) {
     return "detectedPkgManagers must be an array of strings";
   }
-  const pkgManagerConfigError = validatePackageManagerConfigsInput(
-    body.pkgManagerConfigs,
-    scriptService.listPackageManagerDefinitions(),
-  );
-  if (pkgManagerConfigError) {
-    return pkgManagerConfigError;
-  }
-  const secretRefsError = validatePackageManagerSecretRefsInput(
-    body.pkgManagerSecretRefs,
-    scriptService.listPackageManagerDefinitions(),
-  ) ?? validateSecretRefCredentials(
-    normalizePackageManagerSecretRefs(body.pkgManagerSecretRefs, scriptService.listPackageManagerDefinitions()),
-  );
-  if (secretRefsError) {
-    return secretRefsError;
+  const packageManagerError = validatePackageManagerInput(body);
+  if (packageManagerError) {
+    return packageManagerError;
   }
   if (
     body.validatedConfigToken !== undefined &&
@@ -1429,6 +1428,34 @@ systems.put("/:id/script-overrides", async (c) => {
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : "Failed to update script overrides" }, 400);
   }
+});
+
+// Which package managers a system uses, and their settings. A field left out stays as it is.
+systems.put("/:id/package-managers", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (isApiTokenRequest(c)) {
+    return c.json({ error: "API tokens cannot modify package manager settings" }, 403);
+  }
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) return c.json({ error: "Invalid request body" }, 400);
+  const validationError = validatePackageManagerInput(body);
+  if (validationError) return c.json({ error: validationError }, 400);
+
+  const definitions = scriptService.listPackageManagerDefinitions();
+  systemService.updateSystemPackageManagers(id, {
+    disabledPkgManagers: body.disabledPkgManagers as string[] | undefined,
+    pkgManagerConfigs: body.pkgManagerConfigs !== undefined
+      ? normalizePackageManagerConfigs(body.pkgManagerConfigs, definitions)
+      : undefined,
+    pkgManagerSecretRefs: body.pkgManagerSecretRefs !== undefined
+      ? normalizePackageManagerSecretRefs(body.pkgManagerSecretRefs, definitions)
+      : undefined,
+  });
+  hiddenUpdateService.reconcileCachedKeptBackAutoHide(id);
+  await notificationRuntime.syncSystemState(id);
+  return c.json({ status: "ok" });
 });
 
 // Which custom links the system offers: the IDs replace its earlier choices.

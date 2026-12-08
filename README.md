@@ -350,11 +350,11 @@ ssh://{{username}}@{{hostname}}:{{port}}
 Values are URL-encoded, so a system's name cannot add to or change the URL around it. An IPv6 hostname in the host part of the URL is put in brackets, as in `https://[fd00::1]/`. The URL must start with a scheme such as `https://` or `ssh://`; `javascript:`, `data:`, `vbscript:`, `file:`, and `blob:` links are refused.
 
 - **On every system:** star the link on the **Custom links** page. It is then offered on all systems, including ones you add later.
-- **On one system:** open the menu of the edit button, on the system page or on a dashboard card in edit mode, choose **Edit custom links**, and tick the links. Unticking a starred link there leaves it out on that system only.
+- **On one system:** open the menu of the edit button, on the system page or on a dashboard card in edit mode, choose **Custom links**, and tick the links. Starred links are always ticked there: a link on all systems cannot be left out of one.
 
 The links button next to the edit button on the system page, and next to the activity shortcut on each dashboard card, lists a system's links, each opening in a new tab. It is left out when the system offers none. Read-only users see and open the links but cannot change them. A duplicated system gets the same links as its source. API tokens cannot manage links; with the `systems:edit` permission they can choose a system's links.
 
-Custom links are on by default. To turn them off, clear **Custom links** under **Settings > General > Features**. This hides the links buttons, the **Edit custom links** menu item, and the **Custom links** page. Your links and each system's choices are kept, and they come back when you turn the feature on again.
+Custom links are on by default. To turn them off, clear **Custom links** under **Settings > General > Features**. This hides the links buttons, the **Custom links** menu item, and the **Custom links** page. Your links and each system's choices are kept, and they come back when you turn the feature on again.
 
 ### Users and Profile
 
@@ -425,7 +425,7 @@ SSO-only accounts and disabled accounts cannot be reset this way. Without Docker
 
 Managers are detected over SSH when testing a connection or running the first check. Detected managers are enabled by default and can be toggled per system. Security updates are identified where the package manager exposes enough information.
 
-Per-system manager settings include APT `upgrade` vs `full-upgrade` and kept-back auto-hide, DNF `upgrade` vs `distro-sync`, optional metadata refresh skips for DNF/Pacman/APK/Flatpak, and opt-in DNF/YUM automation for GPG-key and EULA prompts. Packages pinned or held on the host are marked as kept back instead of being reported as normal updates: APK `/etc/apk/world` constraints (including packages those constraints hold back), Pacman `IgnorePkg`/`IgnoreGroup`, Flatpak masks in the system installation, Snap `refresh --hold`, and `apt-mark hold` on deb-get apps. By default these updates move to the system's hidden-updates list, so they do not count as pending; each manager has a setting to keep them in the normal list instead. They return to the normal list once the pin is removed. Pinned packages cannot be selected for individual upgrades, because that would override the pin or do nothing.
+Per-system manager settings, under **Package managers** in the system's actions menu, include APT `upgrade` vs `full-upgrade` and kept-back auto-hide, DNF `upgrade` vs `distro-sync`, optional metadata refresh skips for DNF/Pacman/APK/Flatpak, and opt-in DNF/YUM automation for GPG-key and EULA prompts. Packages pinned or held on the host are marked as kept back instead of being reported as normal updates: APK `/etc/apk/world` constraints (including packages those constraints hold back), Pacman `IgnorePkg`/`IgnoreGroup`, Flatpak masks in the system installation, Snap `refresh --hold`, and `apt-mark hold` on deb-get apps. By default these updates move to the system's hidden-updates list, so they do not count as pending; each manager has a setting to keep them in the normal list instead. They return to the normal list once the pin is removed. Pinned packages cannot be selected for individual upgrades, because that would override the pin or do nothing.
 
 APK checks read `/etc/apk/world` independently of `apk upgrade --simulate`. Exact `name=version` pins matching the installed version remain detectable if simulation fails. Other constraints and dependency-based holds require a successful simulation. Failed simulation or world-file reads appear as warnings in live output and check history while available results are retained. Custom APK check scripts need the built-in **Reading pinned versions** step to use the exact-pin fallback.
 
@@ -600,7 +600,7 @@ Package maintenance remains privileged because package scripts run as root. The 
 Use these to prepare a system for patching and restore it afterwards, for example to stop a cluster manager and start it again. Create a custom script with the **Pre-upgrade** or **Post-upgrade** operation on the **Scripts** page. A script only runs where you turn it on:
 
 - **On every system:** star it on the **Scripts** page to make it the default. It then runs on all systems that have no choice of their own, including ones you add later.
-- **On one system:** under **Scripts** in the system form, pick the script. **Standard** follows the default, and **None** opts the system out, so it stays out even if the default changes.
+- **On one system:** choose **Scripts** in the system's actions menu and pick the script. **Standard** follows the default, and **None** opts the system out, so it stays out even if the default changes.
 
 Each script runs once per upgrade, however many package managers the system has. They wrap Upgrade All, full upgrades, and selected-package upgrades from every source, including schedules, MQTT, Telegram, and the API. Autoremove, repairs, and reboots do not trigger them.
 
@@ -651,7 +651,7 @@ Group scripts run when a batch upgrades systems of the group: **Upgrade All Syst
 Custom actions add your own commands to the menu next to **Reboot** on the system page, for example to recreate a Docker Compose stack with `docker compose up -d --force-recreate`. Create a custom script with the **Custom action** operation on the **Scripts** page. Its name becomes the menu entry, and its description is shown when you confirm the run. A system can offer any number of actions:
 
 - **On every system:** star the action on the **Scripts** page. It is then offered on all systems, including ones you add later, and several actions can be starred at once.
-- **On one system:** under **Scripts > Custom actions** in the system form, tick the action. Unticking an action that is on every system turns it off for that system only.
+- **On one system:** choose **Scripts** in the system's actions menu and tick the action under **Custom actions**. Unticking an action that is on every system turns it off for that system only.
 
 Running an action asks for confirmation, then streams the output to the system page and stores it in the activity history. It can be cancelled like other operations. It cannot start while another operation runs on the system. A [custom action schedule](#scheduling-and-upgrade-all-priorities) can run it on a cron schedule; a scheduled run waits for the other operation to finish instead.
 

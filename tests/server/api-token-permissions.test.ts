@@ -308,6 +308,10 @@ describe("API token permissions", () => {
       expect(overrides.status).toBe(403);
       expect(await overrides.json()).toEqual({ error: "API tokens cannot modify script overrides" });
 
+      const managers = await send(token, "PUT", `/api/systems/${systemId}/package-managers`, { disabledPkgManagers: [] });
+      expect(managers.status).toBe(403);
+      expect(await managers.json()).toEqual({ error: "API tokens cannot modify package manager settings" });
+
       const sources = await send(token, "PUT", `/api/systems/${systemId}/repository-sources`, {});
       expect(sources.status).toBe(403);
       expect(await sources.json()).toEqual({ error: "API tokens cannot modify repository sources" });

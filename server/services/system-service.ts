@@ -12,6 +12,7 @@ import type { SSHConnectionManager } from "../ssh/connection";
 import type { Client } from "ssh2";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "../package-manager-configs";
 import {
+  getAptAutoHideKeptBackUpdates,
   parsePackageManagerConfigs,
   serializePackageManagerConfigs,
   serializePackageManagerSecretRefs,
@@ -20,6 +21,7 @@ import {
   detectPackageManagersWithScripts,
   listPackageManagerDefinitions,
   parseSystemInfoWithScript,
+  removeSystemOverridesForPackageManagers,
   resolveRuntimeSteps,
   resolveScript,
 } from "./script-service";
@@ -1278,6 +1280,53 @@ export function updateSystem(
       throw new DuplicateSystemConnectionError();
     }
     throw error;
+  }
+}
+
+/**
+ * Saves which package managers a system uses and their settings, without touching its
+ * connection. A field left undefined keeps its value. Turning a manager off also drops
+ * the system's script overrides for it, as they would come back unnoticed with it.
+ */
+export function updateSystemPackageManagers(
+  systemId: number,
+  data: {
+    disabledPkgManagers?: string[];
+    pkgManagerConfigs?: PackageManagerConfigs | null;
+    pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
+  },
+): void {
+  const existing = getSystem(systemId);
+  if (!existing) throw new Error("System not found");
+  const values: Record<string, unknown> = {
+    updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+  };
+  const disabledPkgManagersChanged =
+    data.disabledPkgManagers !== undefined &&
+    JSON.stringify(normalizeStringList(data.disabledPkgManagers)) !==
+      JSON.stringify(normalizeStringList(existing.disabledPkgManagers));
+  if (data.disabledPkgManagers !== undefined) {
+    values.disabledPkgManagers = JSON.stringify(data.disabledPkgManagers);
+  }
+  if (data.pkgManagerConfigs !== undefined) {
+    values.pkgManagerConfigs = serializePackageManagerConfigs(data.pkgManagerConfigs, listPackageManagerDefinitions());
+    // The column older code reads, kept in step with APT's setting.
+    const aptAutoHide = getAptAutoHideKeptBackUpdates(data.pkgManagerConfigs);
+    if (aptAutoHide !== undefined) values.autoHideKeptBackUpdates = aptAutoHide ? 1 : 0;
+  }
+  if (data.pkgManagerSecretRefs !== undefined) {
+    values.pkgManagerSecretRefs = serializePackageManagerSecretRefs(data.pkgManagerSecretRefs, listPackageManagerDefinitions());
+  }
+  getDb()
+    .update(systems)
+    .set(values as Partial<typeof systems.$inferInsert>)
+    .where(eq(systems.id, systemId))
+    .run();
+  if (data.disabledPkgManagers !== undefined) {
+    removeSystemOverridesForPackageManagers(systemId, data.disabledPkgManagers);
+  }
+  if (disabledPkgManagersChanged) {
+    cacheService.invalidateCache(systemId);
   }
 }
 
