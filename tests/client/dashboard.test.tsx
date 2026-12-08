@@ -125,8 +125,6 @@ import Dashboard, {
   isSystemInUpgradeScope,
   isUpgradeAllSubmitDisabled,
   isUpgradePresetSelected,
-  persistShowRunningAfterUpgrade,
-  readShowRunningAfterUpgrade,
   selectDashboardSystems,
   UpgradeModalGroupHeading,
 } from "../../client/pages/Dashboard";
@@ -704,118 +702,7 @@ describe("Dashboard", () => {
     expect(html).not.toContain("is:os-warning");
   });
 
-  test("shows the Running card only while an operation runs or its filter is on", () => {
-    const idle = renderToStaticMarkup(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-    expect(idle).not.toContain("Click to toggle the is:running filter.");
-    expect(idle).toContain("lg:grid-cols-6");
-    expect(idle).toContain(">Alpha<");
-
-    const [alpha] = mockUseDashboardSystems().data;
-    mockUseDashboardSystems.mockReturnValue({
-      data: [{ ...alpha, activeOperation: { type: "upgrade_all", startedAt: "", phase: "queued" } }],
-      dataUpdatedAt: Date.now(),
-    });
-    const running = renderToStaticMarkup(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-    expect(running).toContain(">Running<");
-    expect(running).toContain("Click to toggle the is:running filter.");
-    expect(running).toContain("lg:grid-cols-7");
-  });
-
-  test("says nothing is running when is:running matches no system", () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={["/?search=is:running"]}>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-
-    expect(html).toContain("No operation is running.");
-    expect(html).not.toContain("No systems match");
-    expect(html).toContain("Click to toggle the is:running filter.");
-    expect(html).not.toContain(">Alpha<");
-  });
-
-  const stubRunningSelection = (stored: number[] | { batchIds: number[] }) => {
-    vi.stubGlobal("window", {
-      localStorage: { getItem: () => null, setItem: vi.fn() },
-      sessionStorage: {
-        getItem: (key: string) => key.endsWith("kept-running-ids") ? JSON.stringify(stored) : null,
-        setItem: vi.fn(),
-        removeItem: vi.fn(),
-      },
-    });
-  };
-
-  test("keeps finished systems listed under is:running after returning to the dashboard", () => {
-    stubRunningSelection([1]);
-    try {
-      const html = renderToStaticMarkup(
-        <MemoryRouter initialEntries={["/?search=is:running"]}>
-          <Dashboard />
-        </MemoryRouter>,
-      );
-      expect(html).toContain(">Alpha<");
-      expect(html).toContain("All operations have finished.");
-      expect(html).not.toContain("No operation is running.");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  test("shows progress and the exit action throughout a filtered Upgrade All run", () => {
-    const [alpha] = mockUseDashboardSystems().data;
-    const beta = { ...alpha, id: 2, name: "Beta", activeOperation: { type: "check", startedAt: "" } };
-    const renderDashboard = (search: string) => renderToStaticMarkup(
-      <MemoryRouter initialEntries={[`/?search=${search}`]}>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-    stubRunningSelection({ batchIds: [1] });
-    try {
-      mockUseDashboardSystems.mockReturnValue({
-        data: [{ ...alpha, activeOperation: { type: "upgrade_all", startedAt: "", phase: "queued" } }, beta],
-      });
-      mockUseTrackedUpgradeBatch.mockReturnValue({
-        batchId: 7, progress: { data: { total: 1, finished: 0, failed: 0 } },
-      });
-      const queued = renderDashboard("is:running");
-      expect(queued).toContain("0 of 1 finished");
-      expect(queued).toContain("Show all systems");
-      expect(queued).toContain(">Alpha<");
-      expect(queued).not.toContain(">Beta<");
-      expect(queued).not.toContain("All operations have finished.");
-
-      mockUseDashboardSystems.mockReturnValue({ data: [alpha, beta] });
-      mockUseTrackedUpgradeBatch.mockReturnValue({
-        batchId: 7, progress: { data: { total: 1, finished: 1, failed: 1 } },
-      });
-      const finished = renderDashboard("is:running");
-      expect(finished).toContain("1 of 1 finished");
-      expect(finished).toContain("1 failed");
-      expect(finished).not.toContain("All operations have finished.");
-      expect(finished).toContain(">Alpha<");
-      expect(finished).not.toContain(">Beta<");
-      expect(finished).toContain("Show all systems");
-
-      const cleared = renderDashboard("");
-      expect(cleared).toContain("1 of 1 finished");
-      expect(cleared).not.toContain("Show all systems");
-      expect(cleared).toContain(">Alpha<");
-      expect(cleared).toContain(">Beta<");
-      expect(cleared).not.toContain("All operations have finished.");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  test("shows batch progress on the full dashboard with the checkbox off", () => {
+  test("shows batch progress on the full dashboard", () => {
     const [alpha] = mockUseDashboardSystems().data;
     mockUseDashboardSystems.mockReturnValue({ data: [alpha, { ...alpha, id: 2, name: "Beta" }] });
     mockUseTrackedUpgradeBatch.mockReturnValue({
@@ -825,73 +712,16 @@ describe("Dashboard", () => {
     expect(html).toContain("2 of 5 finished");
     expect(html).toContain(">Alpha<");
     expect(html).toContain(">Beta<");
-    expect(html).not.toContain("Show all systems");
     expect(html).not.toContain("0 failed");
-  });
+    expect(html).not.toContain(">Dismiss<");
 
-  test("judges whether all operations finished on the systems the search lists, hidden ones included", () => {
-    const [alpha] = mockUseDashboardSystems().data;
-    const beta = { ...alpha, id: 2, name: "Beta", hostname: "beta.local", hidden: 1 };
-    stubRunningSelection([1, 2]);
-    try {
-      // A hidden system the search includes is still running.
-      mockUseDashboardSystems.mockReturnValue({
-        data: [alpha, { ...beta, activeOperation: { type: "upgrade_all", startedAt: "", phase: "queued" } }],
-        dataUpdatedAt: Date.now(),
-      });
-      const hiddenRunning = renderToStaticMarkup(
-        <MemoryRouter initialEntries={["/?search=is:running%20is:hidden"]}>
-          <Dashboard />
-        </MemoryRouter>,
-      );
-      expect(hiddenRunning).toContain(">Beta<");
-      expect(hiddenRunning).not.toContain("All operations have finished.");
-
-      // A run of hidden systems only gets the notice once it has finished.
-      mockUseDashboardSystems.mockReturnValue({ data: [alpha, beta], dataUpdatedAt: Date.now() });
-      const hiddenFinished = renderToStaticMarkup(
-        <MemoryRouter initialEntries={["/?search=is:running%20is:hidden"]}>
-          <Dashboard />
-        </MemoryRouter>,
-      );
-      expect(hiddenFinished).toContain(">Beta<");
-      expect(hiddenFinished).toContain("All operations have finished.");
-
-      // An operation the search does not list does not hold the notice back.
-      mockUseDashboardSystems.mockReturnValue({
-        data: [{ ...alpha, activeOperation: { type: "upgrade_all", startedAt: "", phase: "queued" } }, beta],
-        dataUpdatedAt: Date.now(),
-      });
-      const unlistedRunning = renderToStaticMarkup(
-        <MemoryRouter initialEntries={["/?search=is:hidden%20is:running"]}>
-          <Dashboard />
-        </MemoryRouter>,
-      );
-      expect(unlistedRunning).toContain(">Beta<");
-      expect(unlistedRunning).not.toContain(">Alpha<");
-      expect(unlistedRunning).toContain("All operations have finished.");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  test("saves whether Upgrade All shows only running systems afterwards", () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal("window", {
-      localStorage: {
-        getItem: (key: string) => store.get(key) ?? null,
-        setItem: (key: string, value: string) => store.set(key, value),
-      },
+    mockUseTrackedUpgradeBatch.mockReturnValue({
+      batchId: 8, progress: { data: { total: 5, finished: 5, failed: 1 } },
     });
-    try {
-      expect(readShowRunningAfterUpgrade()).toBe(false);
-      persistShowRunningAfterUpgrade(true);
-      expect(readShowRunningAfterUpgrade()).toBe(true);
-      persistShowRunningAfterUpgrade(false);
-      expect(readShowRunningAfterUpgrade()).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    const finished = renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    expect(finished).toContain("5 of 5 finished");
+    expect(finished).toContain("1 failed");
+    expect(finished).toContain(">Dismiss<");
   });
 
   test("shows OS warnings as amber and labels Debian LTS warnings without dates", () => {

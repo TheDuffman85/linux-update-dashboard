@@ -35,15 +35,13 @@ import { useAuth } from "../context/AuthContext";
 import { useUpgrade } from "../context/UpgradeContext";
 import { useI18n } from "../lib/i18n";
 import {
-  dashboardSearchFiltersRunning,
   dashboardSearchIncludesHidden,
   filterDashboardSystems,
   isDashboardStatusFilterActive,
-  updateRunningSelection,
   parseDashboardSearch,
   toggleDashboardStatusFilter,
 } from "../lib/dashboard-search";
-import type { DashboardStatusFilter, RunningSelection } from "../lib/dashboard-search";
+import type { DashboardStatusFilter } from "../lib/dashboard-search";
 import { getLifecycleBadge } from "../lib/system-search";
 import { getHostKeyStatusBadgeLabel } from "../lib/host-key-status";
 import {
@@ -350,56 +348,6 @@ export function getDashboardUpgradeToast(
   return { message: `${systemName}: Upgrade failed`, type: "danger" };
 }
 
-const SHOW_RUNNING_AFTER_UPGRADE_STORAGE_KEY = "ludash.dashboard.show-running-after-upgrade";
-
-export function readShowRunningAfterUpgrade(): boolean {
-  try {
-    return window.localStorage.getItem(SHOW_RUNNING_AFTER_UPGRADE_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-export function persistShowRunningAfterUpgrade(value: boolean): void {
-  try {
-    window.localStorage.setItem(SHOW_RUNNING_AFTER_UPGRADE_STORAGE_KEY, String(value));
-  } catch {
-    // The choice still applies until the page is reloaded when storage is unavailable.
-  }
-}
-
-const KEPT_RUNNING_IDS_STORAGE_KEY = "ludash.dashboard.kept-running-ids";
-
-// The systems `is:running` keeps listing outlive the page, like the search in the address:
-// opening a system and going back would otherwise drop the ones that have finished.
-function readRunningSelection(): RunningSelection {
-  try {
-    const parsed = JSON.parse(window.sessionStorage.getItem(KEPT_RUNNING_IDS_STORAGE_KEY) ?? "[]");
-    // Earlier versions stored live selections as a plain array of IDs.
-    const batch = Array.isArray(parsed?.batchIds);
-    const ids: unknown = batch ? parsed.batchIds : parsed;
-    if (Array.isArray(ids)) {
-      return { mode: batch ? "batch" : "live", ids: new Set(ids.filter((id) => Number.isInteger(id))) };
-    }
-  } catch {
-    // Start with a live selection if session storage is unavailable or invalid.
-  }
-  return { mode: "live", ids: new Set() };
-}
-
-function persistRunningSelection(selection: RunningSelection): void {
-  try {
-    if (selection.ids.size === 0) window.sessionStorage.removeItem(KEPT_RUNNING_IDS_STORAGE_KEY);
-    else {
-      const ids = [...selection.ids];
-      const stored = selection.mode === "batch" ? { batchIds: ids } : ids;
-      window.sessionStorage.setItem(KEPT_RUNNING_IDS_STORAGE_KEY, JSON.stringify(stored));
-    }
-  } catch {
-    // The systems are still kept while the page stays open when storage is unavailable.
-  }
-}
-
 function StatCard({
   label,
   value,
@@ -445,14 +393,12 @@ function StatCard({
 }
 
 // Full class names so Tailwind picks them up.
-const STATS_GRID_CLASSES = ["lg:grid-cols-6", "lg:grid-cols-7", "lg:grid-cols-8", "lg:grid-cols-9", "lg:grid-cols-10"];
+const STATS_GRID_CLASSES = ["lg:grid-cols-6", "lg:grid-cols-7", "lg:grid-cols-8", "lg:grid-cols-9"];
 
 function getStatsGridClass(
   stats: { needsReboot: number; servicesNeedRestart: number; lifecycleWarnings: number },
-  showRunning: boolean,
 ): string {
   const optionalCards =
-    (showRunning ? 1 : 0) +
     (stats.needsReboot > 0 ? 1 : 0) +
     (stats.servicesNeedRestart > 0 ? 1 : 0) +
     (stats.lifecycleWarnings > 0 ? 1 : 0);
@@ -672,38 +618,10 @@ export default function Dashboard() {
     hint: t(`pages.dashboard.statHint.${filter}`),
     onClick: () => setSystemSearch((current) => toggleDashboardStatusFilter(current, filter)),
   });
-  const runningFilterActive = dashboardSearchFiltersRunning(systemSearch);
-  const [runningSelection, setRunningSelection] = useState<RunningSelection>(() =>
-    runningFilterActive ? readRunningSelection() : { mode: "live", ids: new Set() },
-  );
-  useEffect(() => persistRunningSelection(runningSelection), [runningSelection]);
-  const runningSystemIds = useMemo(
-    () => (allSystems ?? []).filter((s) => s.activeOperation || isUpgrading(s.id)).map((s) => s.id),
-    [allSystems, isUpgrading],
-  );
-  const wasFilteringRunningRef = useRef(runningFilterActive);
-  useEffect(() => {
-    const wasFiltering = wasFilteringRunningRef.current;
-    wasFilteringRunningRef.current = runningFilterActive;
-    setRunningSelection((current) =>
-      updateRunningSelection(current, { filtering: runningFilterActive, wasFiltering, runningIds: runningSystemIds }),
-    );
-  }, [runningFilterActive, runningSelection.mode, runningSystemIds]);
-  const batchFilterActive = runningFilterActive && runningSelection.mode === "batch";
   const progress = upgradeAllBatch.isPending && upgradeAllBatch.variables
     ? { total: upgradeAllBatch.variables.length, finished: 0, failed: 0 }
     : trackedBatch.progress.data;
   const batchRunning = upgradeAllBatch.isPending || (!!progress && progress.finished < progress.total);
-  // Visible systems only, like the other status cards.
-  const runningCount = systems?.filter((s) => s.activeOperation || isUpgrading(s.id)).length ?? 0;
-  const showRunningCard = runningCount > 0 || runningFilterActive;
-  const clearRunningFilter = () => setSystemSearch((current) => toggleDashboardStatusFilter(current, null));
-  const [showRunningAfterUpgrade, setShowRunningAfterUpgrade] = useState(readShowRunningAfterUpgrade);
-  const toggleShowRunningAfterUpgrade = () => {
-    const next = !showRunningAfterUpgrade;
-    persistShowRunningAfterUpgrade(next);
-    setShowRunningAfterUpgrade(next);
-  };
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [selectedSystemIds, setSelectedSystemIds] = useState<number[]>([]);
   const [fullUpgradeSelections, setFullUpgradeSelections] = useState<Record<number, boolean>>({});
@@ -717,26 +635,6 @@ export default function Dashboard() {
     }),
     [allSystems, dashboardGroupEditMode, isReadOnly, systemSearch],
   );
-  // Whether everything has finished is judged on the systems the search lists, hidden ones
-  // included when it asks for them, not on the visible-only count of the card: an operation
-  // the search does not list does not hold the notice back.
-  const runningSystemIdSet = useMemo(() => new Set(runningSystemIds), [runningSystemIds]);
-  const runningListedSystems = useMemo(
-    () => runningFilterActive && displayedSystems
-      ? filterDashboardSystems(displayedSystems, systemSearch, t, runningSelection)
-      : [],
-    [displayedSystems, runningSelection, runningFilterActive, systemSearch, t],
-  );
-  // Not while Upgrade All is being sent: its systems are kept before the server reports them.
-  const allRunningFinished =
-    !batchFilterActive &&
-    runningListedSystems.length > 0 &&
-    runningListedSystems.every((s) => !runningSystemIdSet.has(s.id)) &&
-    !upgradeAllBatch.isPending;
-  // With nothing listed, "nothing is running" holds only when no system the search can show runs.
-  const runningDisplayedCount = displayedSystems?.filter((s) =>
-    runningSystemIdSet.has(s.id) && (runningSelection.mode === "live" || runningSelection.ids.has(s.id)),
-  ).length ?? 0;
   const [renameDashboardGroup, setRenameDashboardGroup] = useState<DashboardGroup | null>(null);
   const [deleteDashboardGroupTarget, setDeleteDashboardGroupTarget] = useState<DashboardGroup | null>(null);
   const [groupScriptsTarget, setGroupScriptsTarget] = useState<DashboardGroup | null>(null);
@@ -1125,27 +1023,14 @@ export default function Dashboard() {
         defaultUpgradeModeOverride,
       };
     });
-    const batchSelection: RunningSelection | null = showRunningAfterUpgrade
-      ? { mode: "batch", ids: new Set(items.map((item) => item.systemId)) }
-      : null;
-    if (batchSelection) {
-      setRunningSelection(batchSelection);
-      setSystemSearch("is:running");
-    }
     upgradeAllBatch.mutate(items, {
       onSuccess: () => {
-        if (!batchSelection && batchFilterActive) setSystemSearch("");
         addToast(t("pages.dashboard.upgradeAllQueuedForCountSystemlabel", {
           count: items.length,
           systemLabel: items.length === 1 ? t("pages.dashboard.system") : t("pages.dashboard.systems"),
         }), "info");
       },
-      onError: (err) => {
-        if (batchSelection) {
-          setRunningSelection((current) => current === batchSelection ? runningSelection : current);
-        }
-        addToast(err.message, "danger");
-      },
+      onError: (err) => addToast(err.message, "danger"),
     });
   };
 
@@ -1206,11 +1091,8 @@ export default function Dashboard() {
     >
       {/* Stats */}
       {stats && (
-        <div className={`grid grid-cols-2 sm:grid-cols-3 ${getStatsGridClass(stats, showRunningCard)} gap-3 mb-6`}>
+        <div className={`grid grid-cols-2 sm:grid-cols-3 ${getStatsGridClass(stats)} gap-3 mb-6`}>
           <StatCard label={t("pages.dashboard.totalSystems")} value={stats.total} color="text-slate-700 dark:text-slate-100" hint={t(hasStatusFilter ? "pages.dashboard.statHint.totalClear" : "pages.dashboard.statHint.total")} onClick={hasStatusFilter ? () => setSystemSearch((current) => toggleDashboardStatusFilter(current, null)) : undefined} />
-          {showRunningCard && (
-            <StatCard label={t("pages.dashboard.running")} value={runningCount} color="text-blue-600 dark:text-blue-400" {...statFilterProps("running")} />
-          )}
           <StatCard label={t("pages.dashboard.upToDate2")} value={stats.upToDate} color="text-slate-700 dark:text-slate-100" {...statFilterProps("uptodate")} />
           <StatCard label={t("pages.dashboard.needUpdates")} value={stats.needsUpdates} color="text-amber-600 dark:text-amber-500" {...statFilterProps("updates")} />
           {stats.needsReboot > 0 && (
@@ -1228,39 +1110,17 @@ export default function Dashboard() {
         </div>
       )}
 
-      {(batchFilterActive || trackedBatch.batchId || upgradeAllBatch.isPending) && (
+      {(trackedBatch.batchId || upgradeAllBatch.isPending) && (
         <UpgradeBatchBanner
           progress={progress}
           running={batchRunning}
           unavailable={trackedBatch.progress.isError && !upgradeAllBatch.isPending}
           action={
-            batchFilterActive
-              ? {
-                  label: t("pages.dashboard.showAllSystems"),
-                  onClick: () => {
-                    setSystemSearch("");
-                    // A finished batch has nothing left to report once all systems are shown.
-                    if (!batchRunning) trackedBatch.dismiss();
-                  },
-                }
-              : !upgradeAllBatch.isPending && (trackedBatch.progress.isError || (progress && progress.finished === progress.total))
-                ? { label: t("pages.dashboard.dismiss"), onClick: trackedBatch.dismiss }
-                : undefined
+            !upgradeAllBatch.isPending && (trackedBatch.progress.isError || (progress && progress.finished === progress.total))
+              ? { label: t("pages.dashboard.dismiss"), onClick: trackedBatch.dismiss }
+              : undefined
           }
         />
-      )}
-
-      {allRunningFinished && (
-        <div role="status" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-white px-4 py-3 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-          <span>{t("pages.dashboard.allOperationsFinished")}</span>
-          <button
-            type="button"
-            onClick={clearRunningFilter}
-            className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-          >
-            {t("pages.dashboard.showAllSystems")}
-          </button>
-        </div>
       )}
 
       {/* System cards grid. A group's recovery warning is shown even when all its
@@ -1270,9 +1130,7 @@ export default function Dashboard() {
       {allSystems && displayedSystems && (allSystems.length > 0 || dashboardGroups.some(hasGroupRecoveryWarning)) ? (
         <DashboardSystemGroups
           search={systemSearch}
-          runningSelection={runningSelection}
           resultsOverride={linkLookupPanel}
-          noResultsMessage={runningFilterActive && runningDisplayedCount === 0 ? t("pages.dashboard.noOperationRunning") : undefined}
           searchControl={
             <SearchField
               value={systemSearch}
@@ -1482,15 +1340,6 @@ export default function Dashboard() {
             {t("pages.dashboard.noSystemsHaveUpdates")}
           </div>
         )}
-        <label className="mb-4 flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-          <input
-            type="checkbox"
-            checked={showRunningAfterUpgrade}
-            onChange={toggleShowRunningAfterUpgrade}
-            className="rounded"
-          />
-          {t("pages.dashboard.filterDashboardToSystemsInThisRun")}
-        </label>
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           <button
             onClick={closeUpgradeConfirm}
