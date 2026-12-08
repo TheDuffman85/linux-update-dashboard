@@ -139,6 +139,14 @@ dashboard.get("/stats", (c) => {
   });
 });
 
+dashboard.get("/upgrade-batches/:id/progress", (c) => {
+  const batchId = Number(c.req.param("id"));
+  if (!Number.isSafeInteger(batchId) || batchId <= 0) return c.json({ error: "Invalid batch ID" }, 400);
+  const progress = upgradeBatchService.getUpgradeBatchProgress(batchId);
+  if (!progress) return c.json({ error: "Upgrade batch not found" }, 404);
+  return c.json(progress);
+});
+
 dashboard.get("/systems", (c) => {
   // `scope=all` adds hidden systems, so the dashboard search can find them.
   const allSystems = listDashboardSystems({ includeHidden: c.req.query("scope") === "all" });

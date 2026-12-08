@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { dashboardGroups, hiddenUpdates, packageManagerIssues, settings, systems, updateCache, updateHistory } from "../../server/db/schema";
+import { dashboardGroups, hiddenUpdates, packageManagerIssues, settings, systems, updateCache, updateHistory, upgradeBatches, upgradeBatchItems } from "../../server/db/schema";
 import dashboardRoutes from "../../server/routes/dashboard";
 import { listSystems, listVisibleSystems } from "../../server/services/system-service";
 import { initEncryptor } from "../../server/security";
@@ -28,6 +28,26 @@ describe("dashboard routes", () => {
     vi.useRealTimers();
     closeDatabase();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("counts finished and failed system upgrades only in the requested batch", async () => {
+    const db = getDb();
+    const [batch, other] = db.insert(upgradeBatches).values([{}, {}]).returning().all();
+    const statuses = ["queued", "running", "success", "warning", "failed", "cancelled"];
+    const hosts = db.insert(systems).values(statuses.map((status) => ({
+      name: status, hostname: status, authType: "password" as const, username: "root",
+    }))).returning().all();
+    db.insert(upgradeBatchItems).values([
+      ...hosts.map((host, i) => ({ batchId: batch.id, systemId: host.id, status: statuses[i] })),
+      { batchId: batch.id, systemId: hosts[0].id, kind: "group_post", status: "failed" },
+      { batchId: other.id, systemId: hosts[0].id, status: "failed" },
+    ]).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+    const res = await app.request(`/api/dashboard/upgrade-batches/${batch.id}/progress`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ total: 6, finished: 4, failed: 1 });
+    expect((await app.request("/api/dashboard/upgrade-batches/999/progress")).status).toBe(404);
   });
 
   test("hides hidden systems from dashboard stats and systems list", async () => {

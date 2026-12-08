@@ -9,7 +9,7 @@ import type { DashboardGroup, System } from "../../lib/systems";
 import { getDashboardGroupScript } from "../../lib/group-scripts";
 import { useI18n } from "../../lib/i18n";
 import { Badge } from "../Badge";
-import { filterDashboardSystems } from "../../lib/dashboard-search";
+import { filterDashboardSystems, type RunningSelection } from "../../lib/dashboard-search";
 import { SystemActionsMenu, type SystemAction } from "../systems/SystemActions";
 import { hasCheckIssue, hasGroupRecoveryWarning, hasLifecycleWarning, isSystemUpToDate } from "../../lib/system-status";
 import { dashboardGroupColorDisplay, dashboardGroupColorLabel } from "../../lib/dashboard-group-colors";
@@ -208,8 +208,11 @@ export function DashboardSystemGroups({
   editMode: requestedEditMode,
   canEdit = true,
   search = "",
+  runningSelection,
   searchControl,
+  searchStatus,
   resultsOverride,
+  noResultsMessage,
   onToggleEditMode,
   onCreateGroup,
   onAddSystem,
@@ -239,9 +242,13 @@ export function DashboardSystemGroups({
   /** False hides edit mode entirely (read-only users). */
   canEdit?: boolean;
   search?: string;
+  runningSelection?: RunningSelection;
   searchControl?: ReactNode;
+  searchStatus?: ReactNode;
   /** Shown in place of the systems, say while a link's lookup is still pending. */
   resultsOverride?: ReactNode;
+  /** Replaces the text shown when the search matches no system. */
+  noResultsMessage?: ReactNode;
   onToggleEditMode: () => void;
   onCreateGroup: () => void;
   /** Opens the add system form from edit mode. */
@@ -361,8 +368,8 @@ export function DashboardSystemGroups({
     t,
   ]);
   const matchingSystems = useMemo(
-    () => filterDashboardSystems(localSystems, search, t),
-    [localSystems, search, t],
+    () => filterDashboardSystems(localSystems, search, t, runningSelection),
+    [localSystems, search, t, runningSelection],
   );
   const matchingSystemIds = new Set(matchingSystems.map((system) => system.id));
   const visibleSections = searchActive
@@ -1618,6 +1625,7 @@ export function DashboardSystemGroups({
             {searchControl}
           </div>
         )}
+        {searchStatus}
         <div className={`flex flex-wrap items-center justify-end gap-2 ${searchControl ? "ml-auto min-w-0 max-w-full shrink-0" : "min-w-0 flex-1"}`}>
           {editMode && (
             <button
@@ -1782,7 +1790,7 @@ export function DashboardSystemGroups({
         resultsOverride
       ) : searchActive && matchingSystems.length === 0 ? (
         <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
-          {t("pages.systemsList.noSystemsMatchSearch")}
+          {noResultsMessage ?? t("pages.systemsList.noSystemsMatchSearch")}
         </div>
       ) : flatMode ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">

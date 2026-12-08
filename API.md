@@ -86,6 +86,7 @@ To add a system with host-key verification:
 | Method | Endpoint                           | Description                                                                   |
 | ------ | ---------------------------------- | ----------------------------------------------------------------------------- |
 | GET    | `/api/dashboard/stats`             | Summary statistics.                                                           |
+| GET    | `/api/dashboard/upgrade-batches/:id/progress` | Counts submitted system upgrades in the batch (`total`, `finished`, `failed`). Finished includes success, warning, failure, and cancellation. Group scripts are counted separately from system upgrades and are excluded here. |
 | GET    | `/api/dashboard/systems`           | Systems with dashboard status metadata, in dashboard order. Hidden systems are left out unless `?scope=all` is given. Credentials and host keys are never included, and `pkgManagerConfigs` (a JSON string) holds only the APT and DNF `defaultUpgradeMode`; `GET /api/systems/:id` has the full settings. |
 | GET    | `/api/app-update`                  | Application update status.                                                    |
 | GET    | `/api/settings`                    | Current settings and the signed-in user's `preferences`. `oidcAutoLoginActive` is `false` while `oidc_auto_login` lacks a configured OIDC provider or disabled password login. |
