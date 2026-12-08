@@ -1,14 +1,23 @@
-FROM archlinux:latest
+# Pin the base image to a date just before the archive snapshot below. A
+# current base links pacman against a newer OpenSSL than the snapshot ships,
+# so installing snapshot packages would pull an older openssl and break pacman.
+# Several packager keys in the pinned keyring have since expired, so the temporary
+# pacman.conf below uses TrustAll: signatures are still verified, key trust is not.
+# The current archlinux-keyring is then installed so that later upgrades to
+# current packages pass the normal signature checks.
+FROM archlinux:base-20250525.0.354646
 
 # Install all packages from the Arch Linux Archive (June 2025) so they appear
 # upgradable when the dashboard checks. The current mirror is restored afterward
 # so update checks find newer versions.
-RUN cp /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.bak && \
+RUN pacman-key --init && pacman-key --populate archlinux && \
+    cp /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.bak && \
     cp /etc/pacman.conf /etc/pacman.conf.bak && \
     sed -i '/^\[options\]/a DisableDownloadTimeout' /etc/pacman.conf && \
+    sed -i 's/^SigLevel.*/SigLevel = Required DatabaseOptional TrustAll/' /etc/pacman.conf && \
     echo 'Server = https://archive.archlinux.org/repos/2025/06/01/$repo/os/$arch' > /etc/pacman.d/mirrorlist && \
     for attempt in 1 2 3; do \
-        pacman -Syy --noconfirm \
+        pacman -Syyu --noconfirm \
             openssh sudo \
             curl wget vim git nano \
             htop tree zip unzip jq && break; \
@@ -16,8 +25,9 @@ RUN cp /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.bak && \
         pacman -Scc --noconfirm || true; \
         sleep 5; \
     done && \
-    mv /etc/pacman.conf.bak /etc/pacman.conf && \
-    mv /etc/pacman.d/mirrorlist.bak /etc/pacman.d/mirrorlist
+    mv /etc/pacman.d/mirrorlist.bak /etc/pacman.d/mirrorlist && \
+    pacman -Sy --noconfirm archlinux-keyring && \
+    mv /etc/pacman.conf.bak /etc/pacman.conf
 
 # Configure SSH
 RUN sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/sshd_config && \
