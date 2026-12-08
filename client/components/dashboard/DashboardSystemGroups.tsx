@@ -210,7 +210,6 @@ export function DashboardSystemGroups({
   search = "",
   runningSelection,
   searchControl,
-  searchStatus,
   resultsOverride,
   noResultsMessage,
   onToggleEditMode,
@@ -244,7 +243,6 @@ export function DashboardSystemGroups({
   search?: string;
   runningSelection?: RunningSelection;
   searchControl?: ReactNode;
-  searchStatus?: ReactNode;
   /** Shown in place of the systems, say while a link's lookup is still pending. */
   resultsOverride?: ReactNode;
   /** Replaces the text shown when the search matches no system. */
@@ -1625,7 +1623,6 @@ export function DashboardSystemGroups({
             {searchControl}
           </div>
         )}
-        {searchStatus}
         <div className={`flex flex-wrap items-center justify-end gap-2 ${searchControl ? "ml-auto min-w-0 max-w-full shrink-0" : "min-w-0 flex-1"}`}>
           {editMode && (
             <button

@@ -7,6 +7,7 @@ import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
+import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
 import { SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
@@ -688,6 +689,7 @@ export default function Dashboard() {
   const progress = upgradeAllBatch.isPending && upgradeAllBatch.variables
     ? { total: upgradeAllBatch.variables.length, finished: 0, failed: 0 }
     : trackedBatch.progress.data;
+  const batchRunning = upgradeAllBatch.isPending || (!!progress && progress.finished < progress.total);
   // Visible systems only, like the other status cards.
   const runningCount = systems?.filter((s) => s.activeOperation || isUpgrading(s.id)).length ?? 0;
   const showRunningCard = runningCount > 0 || runningFilterActive;
@@ -1222,6 +1224,28 @@ export default function Dashboard() {
         </div>
       )}
 
+      {(batchFilterActive || trackedBatch.batchId || upgradeAllBatch.isPending) && (
+        <UpgradeBatchBanner
+          progress={progress}
+          running={batchRunning}
+          unavailable={trackedBatch.progress.isError && !upgradeAllBatch.isPending}
+          action={
+            batchFilterActive
+              ? {
+                  label: t("pages.dashboard.showAllSystems"),
+                  onClick: () => {
+                    setSystemSearch("");
+                    // A finished batch has nothing left to report once all systems are shown.
+                    if (!batchRunning) trackedBatch.dismiss();
+                  },
+                }
+              : !upgradeAllBatch.isPending && (trackedBatch.progress.isError || (progress && progress.finished === progress.total))
+                ? { label: t("pages.dashboard.dismiss"), onClick: trackedBatch.dismiss }
+                : undefined
+          }
+        />
+      )}
+
       {allRunningFinished && (
         <div role="status" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-white px-4 py-3 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">
           <span>{t("pages.dashboard.allOperationsFinished")}</span>
@@ -1254,27 +1278,6 @@ export default function Dashboard() {
               clearLabel={t("pages.systemsList.clearSystemSearch")}
             />
           }
-          searchStatus={(batchFilterActive || trackedBatch.batchId || upgradeAllBatch.isPending) ? (
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-slate-600 dark:text-slate-300">
-              <span role="status" className="tabular-nums">
-                <span className="font-medium">{t("pages.dashboard.upgradeAll")}</span>
-                {progress && <> · {t("pages.dashboard.batchFinished", { finished: progress.finished, total: progress.total })}</>}
-                {!!progress?.failed && (
-                  <span className="text-red-700 dark:text-red-400"> · {t("pages.dashboard.batchFailed", { failed: progress.failed })}</span>
-                )}
-                {trackedBatch.progress.isError && !upgradeAllBatch.isPending && <> · {t("pages.dashboard.batchProgressUnavailable")}</>}
-              </span>
-              {batchFilterActive ? (
-                <button type="button" className="text-blue-700 underline dark:text-blue-400" onClick={() => setSystemSearch("")}>
-                  {t("pages.dashboard.showAllSystems")}
-                </button>
-              ) : !upgradeAllBatch.isPending && (trackedBatch.progress.isError || (progress && progress.finished === progress.total)) && (
-                <button type="button" className="text-blue-700 underline dark:text-blue-400" onClick={trackedBatch.dismiss}>
-                  {t("pages.dashboard.dismiss")}
-                </button>
-              )}
-            </div>
-          ) : undefined}
           systems={displayedSystems}
           groups={dashboardGroups}
           ungroupedSortOrder={dashboardGroupConfig.ungroupedSortOrder}
