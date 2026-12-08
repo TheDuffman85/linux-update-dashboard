@@ -108,6 +108,10 @@ describe("system form values", () => {
 });
 
 describe("SystemActionsMenu", () => {
+  beforeEach(() => {
+    mockUseSettings.mockReturnValue({ data: undefined });
+  });
+
   test("offers an edit button and a closed menu to admins", () => {
     mockUseAuth.mockReturnValue({ isReadOnly: false });
     const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);

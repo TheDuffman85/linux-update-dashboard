@@ -1,3 +1,5 @@
+import { normalizeSystemLinksDraft, SYSTEM_LINKS_SETTING_KEY } from "../../shared/system-links";
+
 export const NUMERIC_SETTING_RULES = {
   activity_history_limit: { min: 5, max: 200, fallback: 20 },
   distro_eol_warning_days: { min: 0, max: 730, fallback: 180 },
@@ -45,7 +47,9 @@ export function normalizeSettingsUpdate(
   for (const [key, value] of Object.entries(data)) {
     normalized[key] = isNumericSettingKey(key)
       ? normalizeIntegerSetting(key, value, rules)
-      : value;
+      : key === SYSTEM_LINKS_SETTING_KEY
+        ? normalizeSystemLinksDraft(value)
+        : value;
   }
 
   return normalized;

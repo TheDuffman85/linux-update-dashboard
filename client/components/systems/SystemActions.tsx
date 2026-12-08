@@ -15,6 +15,7 @@ import { useSettings } from "../../lib/settings";
 import { useToast } from "../../context/ToastContext";
 import { useAuth } from "../../context/AuthContext";
 import { useI18n } from "../../lib/i18n";
+import { expandSystemLinkUrl, parseSystemLinks, SYSTEM_LINKS_SETTING_KEY } from "../../../shared/system-links";
 
 type SystemFormInitial = NonNullable<ComponentProps<typeof SystemForm>["initial"]>;
 type SystemFormSubmitData = Parameters<ComponentProps<typeof SystemForm>["onSubmit"]>[0];
@@ -272,6 +273,9 @@ const ICONS = {
   delete: "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16",
 } satisfies Record<SystemActionKind, string>;
 
+// Lucide's ExternalLink, for the custom links an administrator adds in Settings.
+const EXTERNAL_LINK_ICON = "M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
+
 function ActionIcon({ kind, className = "w-4 h-4" }: { kind: SystemActionKind; className?: string }) {
   return (
     <svg className={`${className} shrink-0`} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -321,12 +325,17 @@ export function SystemActionsMenu({
     : t("pages.systemDetail.moreSystemActions");
   const { isReadOnly } = useAuth();
   const [open, setOpen] = useState(false);
+  const { data: settings } = useSettings();
+  const customLinks = parseSystemLinks(settings?.[SYSTEM_LINKS_SETTING_KEY]).flatMap((link) => {
+    const href = expandSystemLinkUrl(link.url, system);
+    return href ? [{ label: link.label, href }] : [];
+  });
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const menuItems = () =>
-    Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+    Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
 
   const closeAndFocusTrigger = () => {
     setOpen(false);
@@ -354,7 +363,7 @@ export function SystemActionsMenu({
   const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const items = menuItems();
     if (items.length === 0) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const current = items.indexOf(document.activeElement as HTMLElement);
     const target =
       event.key === "ArrowDown" ? (current + 1) % items.length
         : event.key === "ArrowUp" ? (current - 1 + items.length) % items.length
@@ -458,6 +467,27 @@ export function SystemActionsMenu({
           {!isReadOnly && menuItem("duplicate", t("pages.systemsList.duplicateSystem"))}
           {menuItem("sudoers", t("pages.systemsList.sudoersSetup"))}
           {menuItem("repositorySources", t("components.repositorySources.title"))}
+          {customLinks.length > 0 && (
+            <div className="border-t border-border">
+              {customLinks.map((link, index) => (
+                <a
+                  key={index}
+                  href={link.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  role="menuitem"
+                  tabIndex={-1}
+                  onClick={() => setOpen(false)}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={EXTERNAL_LINK_ICON} />
+                  </svg>
+                  <span className="truncate">{link.label}</span>
+                </a>
+              ))}
+            </div>
+          )}
           {!isReadOnly && (
             <div className="border-t border-border">
               {menuItem("delete", t("pages.systemsList.deleteSystem"), true)}

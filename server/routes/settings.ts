@@ -61,6 +61,11 @@ import {
   BrandingThemeValidationError,
   parseBrandingThemeInput,
 } from "../../shared/branding-theme";
+import {
+  SYSTEM_LINKS_SETTING_KEY,
+  SystemLinksValidationError,
+  validateSystemLinks,
+} from "../../shared/system-links";
 
 type AuthEnv = {
   Variables: {
@@ -283,6 +288,25 @@ settingsRouter.put("/", async (c) => {
       );
     } catch (error) {
       if (error instanceof BrandingValidationError) {
+        return c.json({ error: error.message }, 400);
+      }
+      throw error;
+    }
+  }
+  if (SYSTEM_LINKS_SETTING_KEY in normalizedBody) {
+    try {
+      const raw = normalizedBody[SYSTEM_LINKS_SETTING_KEY];
+      let links: unknown = raw;
+      if (typeof raw === "string") {
+        try {
+          links = raw.trim() ? JSON.parse(raw) : [];
+        } catch {
+          throw new SystemLinksValidationError("Custom links are not valid JSON");
+        }
+      }
+      normalizedBody[SYSTEM_LINKS_SETTING_KEY] = JSON.stringify(validateSystemLinks(links));
+    } catch (error) {
+      if (error instanceof SystemLinksValidationError) {
         return c.json({ error: error.message }, 400);
       }
       throw error;

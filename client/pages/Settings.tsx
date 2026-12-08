@@ -56,6 +56,8 @@ import { BrandingColorsSettings } from "../components/BrandingColorsSettings";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { UsersSettings } from "../components/UsersSettings";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
+import { SystemLinksSettings } from "../components/SystemLinksSettings";
+import { SYSTEM_LINKS_SETTING_KEY } from "../../shared/system-links";
 import { Modal } from "../components/Modal";
 import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
@@ -194,6 +196,7 @@ const GENERAL_SETTING_KEYS = [
   "concurrent_connections",
   "enable_root_user_check",
   "show_service_restart_banner",
+  SYSTEM_LINKS_SETTING_KEY,
 ];
 // Saved in one request, so the server validates disabling password login against the
 // OIDC settings being saved.
@@ -1148,6 +1151,21 @@ export default function Settings() {
                 description={t("pages.settings.serviceRestartBannerDescription")}
               />
             </div>
+          </SettingSection>
+
+          <SettingSection
+            title={t("pages.settings.customSystemLinks")}
+            description={t("pages.settings.customSystemLinksDescription")}
+          >
+            <SystemLinksSettings
+              value={form[SYSTEM_LINKS_SETTING_KEY]}
+              onChange={(value) =>
+                setForm((prev) => ({ ...prev, [SYSTEM_LINKS_SETTING_KEY]: value }))
+              }
+              disabled={saving}
+              inputClass={inputClass}
+              labelClass={labelClass}
+            />
           </SettingSection>
           <button
             type="button"
