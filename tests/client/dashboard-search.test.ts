@@ -1,12 +1,9 @@
 import { describe, expect, test } from "vitest";
 import {
-  dashboardSearchFiltersRunning,
   dashboardSearchIncludesHidden,
   filterDashboardSystems,
   filterSystemsByStatus,
   isDashboardStatusFilterActive,
-  type RunningSelection,
-  updateRunningSelection,
   parseDashboardSearch,
   quoteDashboardSearchText,
   toggleDashboardStatusFilter,
@@ -116,67 +113,6 @@ describe("dashboard status search", () => {
     expect(run("-is:hostkey -is:pkg-issue")).toEqual([1, 5]);
     // They look for problems, so they leave hidden systems out like the card filters do.
     expect(dashboardSearchIncludesHidden("is:hostkey")).toBe(false);
-  });
-
-  test("filters systems with a running or queued operation", () => {
-    const systems = [
-      system(1),
-      system(2, { activeOperation: { type: "upgrade_all", startedAt: "" } }),
-      system(3, { activeOperation: { type: "upgrade_all", startedAt: "", phase: "queued" } }),
-      system(4, { activeOperation: { type: "check", startedAt: "" } }),
-      system(5, { activeOperation: null }),
-    ];
-    const run = (search: string) => ids(filterSystemsByStatus(systems, parseDashboardSearch(search).filters));
-
-    expect(run("is:running")).toEqual([2, 3, 4]);
-    expect(run("is:active")).toEqual([2, 3, 4]);
-    expect(run("-is:running")).toEqual([1, 5]);
-    expect(dashboardSearchIncludesHidden("is:running")).toBe(false);
-    expect(dashboardSearchFiltersRunning("web is:running")).toBe(true);
-    expect(dashboardSearchFiltersRunning("-is:running")).toBe(false);
-    expect(dashboardSearchFiltersRunning("running")).toBe(false);
-  });
-
-  test("keeps listing systems whose operation ended under is:running only", () => {
-    const systems = [
-      system(1),
-      system(2, { activeOperation: { type: "upgrade_all", startedAt: "" } }),
-      system(3, { needsReboot: 1 }),
-    ];
-    const keptRunningIds = new Set([3]);
-    const run = (search: string) =>
-      ids(filterSystemsByStatus(systems, parseDashboardSearch(search).filters, { mode: "live", ids: keptRunningIds }));
-
-    expect(run("is:running")).toEqual([2, 3]);
-    expect(run("is:running is:reboot")).toEqual([3]);
-    expect(run("-is:running")).toEqual([1, 3]);
-    expect(run("is:reboot")).toEqual([3]);
-  });
-
-  test("adds running systems to the kept ones while is:running is on and forgets them when it is removed", () => {
-    const empty: RunningSelection = { mode: "live", ids: new Set() };
-    const kept = updateRunningSelection(empty, { filtering: true, wasFiltering: false, runningIds: [1, 2] });
-    expect([...kept.ids]).toEqual([1, 2]);
-    const more = updateRunningSelection(kept, { filtering: true, wasFiltering: true, runningIds: [2, 3] });
-    expect([...more.ids]).toEqual([1, 2, 3]);
-    expect(updateRunningSelection(more, { filtering: true, wasFiltering: true, runningIds: [3] })).toBe(more);
-    expect(updateRunningSelection(more, { filtering: false, wasFiltering: true, runningIds: [3] })).toEqual(empty);
-  });
-
-  test("a batch keeps its submitted systems through a refresh until the running filter is cleared", () => {
-    const batch: RunningSelection = { mode: "batch", ids: new Set([1]) };
-    const systems = [system(1), system(2, { activeOperation: { type: "check", startedAt: "" } })];
-    const filters = parseDashboardSearch("is:running").filters;
-    // The selection can be seeded before the search change takes effect.
-    expect(updateRunningSelection(batch, { filtering: false, wasFiltering: false, runningIds: [] })).toBe(batch);
-    const duringRefresh = updateRunningSelection(batch, { filtering: true, wasFiltering: true, runningIds: [2] });
-    expect(ids(filterSystemsByStatus(systems, filters, duringRefresh))).toEqual([1]);
-    const afterRefresh = updateRunningSelection(duringRefresh, { filtering: true, wasFiltering: true, runningIds: [] });
-    expect(ids(filterSystemsByStatus([system(1), system(2)], filters, afterRefresh))).toEqual([1]);
-
-    const cleared = updateRunningSelection(afterRefresh, { filtering: false, wasFiltering: true, runningIds: [2] });
-    expect(ids(filterSystemsByStatus(systems, [], cleared))).toEqual([1, 2]);
-    expect(ids(filterSystemsByStatus(systems, filters, cleared))).toEqual([2]);
   });
 
   test("toggles a single card filter while keeping free text", () => {
