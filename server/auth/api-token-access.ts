@@ -72,6 +72,7 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("POST", "/api/systems/test-connection", "systems:add", "systems:edit"),
   allow("PUT", "/api/systems/:id/service-restart-skip-patterns", "systems:edit"),
   allow("PUT", "/api/systems/:id/service-restart", "systems:edit"),
+  allow("PUT", "/api/systems/:id/custom-links", "systems:edit"),
   allow("PUT", "/api/systems/:id", "systems:edit"),
   allow("DELETE", "/api/systems/:id", "systems:remove"),
 

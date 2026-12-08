@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ComponentProps, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Modal } from "../Modal";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { SystemForm } from "./SystemForm";
 import { SudoersSetupPanel } from "./SudoersSetupPanel";
 import { RepositorySourcesPanel } from "./RepositorySourcesPanel";
+import { SystemCustomLinksChooser } from "./SystemCustomLinksChooser";
+import { useCustomLinksEnabled } from "../../lib/custom-links";
 import {
   useCreateSystem,
   useDeleteSystem,
@@ -15,6 +17,7 @@ import { useSettings } from "../../lib/settings";
 import { useToast } from "../../context/ToastContext";
 import { useAuth } from "../../context/AuthContext";
 import { useI18n } from "../../lib/i18n";
+import { useMenuButton } from "../../hooks/useMenuButton";
 
 type SystemFormInitial = NonNullable<ComponentProps<typeof SystemForm>["initial"]>;
 type SystemFormSubmitData = Parameters<ComponentProps<typeof SystemForm>["onSubmit"]>[0];
@@ -55,19 +58,19 @@ export function getDuplicateSystemFormInitial(system: System, name: string): Sys
   };
 }
 
-export type SystemActionKind = "edit" | "duplicate" | "sudoers" | "repositorySources" | "delete";
+export type SystemActionKind = "edit" | "duplicate" | "sudoers" | "repositorySources" | "customLinks" | "delete";
 
 /** The system dialog to show: adding a system, or one action on an existing system. */
 export type SystemAction =
   | { kind: "add" }
   | { kind: SystemActionKind; system: System };
 
-/** Actions that change the system list, which read-only users cannot use. */
-const MANAGING_ACTIONS: ReadonlySet<SystemAction["kind"]> = new Set(["add", "edit", "duplicate", "delete"]);
+/** Actions that change systems, which read-only users cannot use. */
+const MANAGING_ACTIONS: ReadonlySet<SystemAction["kind"]> = new Set(["add", "edit", "duplicate", "customLinks", "delete"]);
 
 /**
  * The dialogs for adding, editing, duplicating and deleting a system, and for its
- * sudoers setup and repository sources. The caller holds which one is open.
+ * sudoers setup, repository sources and custom links. The caller holds which one is open.
  */
 export function SystemActionModals({
   action,
@@ -247,6 +250,18 @@ export function SystemActionModals({
         ) : null}
       </Modal>
 
+      <Modal
+        open={kind === "customLinks"}
+        onClose={close}
+        title={system
+          ? t("components.customLinksMenu.linksForName", { name: system.name })
+          : t("components.customLinksMenu.customLinks")}
+      >
+        {kind === "customLinks" && system ? (
+          <SystemCustomLinksChooser key={system.id} systemId={system.id} onDone={close} />
+        ) : null}
+      </Modal>
+
       <ConfirmDialog
         open={kind === "delete"}
         onClose={close}
@@ -269,6 +284,7 @@ const ICONS = {
   duplicate: "M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z",
   sudoers: "M8 9l3 3-3 3m5 0h3M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z",
   repositorySources: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z",
+  customLinks: "M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1",
   delete: "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16",
 } satisfies Record<SystemActionKind, string>;
 
@@ -320,55 +336,17 @@ export function SystemActionsMenu({
     ? t("pages.dashboard.moreSystemActionsForName", { name: system.name })
     : t("pages.systemDetail.moreSystemActions");
   const { isReadOnly } = useAuth();
-  const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-
-  const menuItems = () =>
-    Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
-
-  const closeAndFocusTrigger = () => {
-    setOpen(false);
-    triggerRef.current?.focus();
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    // Like any menu button, opening the menu moves the focus to its first item.
-    menuItems()[0]?.focus();
-    const handlePointerDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeAndFocusTrigger();
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
-
-  const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = menuItems();
-    if (items.length === 0) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    const target =
-      event.key === "ArrowDown" ? (current + 1) % items.length
-        : event.key === "ArrowUp" ? (current - 1 + items.length) % items.length
-          : event.key === "Home" ? 0
-            : event.key === "End" ? items.length - 1
-              : null;
-    if (target !== null) {
-      event.preventDefault();
-      items[target].focus();
-    } else if (event.key === "Tab") {
-      // Tab leaves the menu, as it does every menu.
-      setOpen(false);
-    }
-  };
+  const customLinksEnabled = useCustomLinksEnabled();
+  const {
+    open,
+    setOpen,
+    containerRef,
+    triggerRef,
+    listRef,
+    closeAndFocusTrigger,
+    handleMenuKeyDown,
+    handleTriggerKeyDown,
+  } = useMenuButton();
 
   const select = (kind: SystemActionKind) => {
     // The chosen item goes with the menu: hand the focus to the trigger first, so the
@@ -395,7 +373,7 @@ export function SystemActionsMenu({
   );
 
   return (
-    <div className="relative" ref={menuRef}>
+    <div className="relative" ref={containerRef}>
       <div className="flex">
         {!isReadOnly && (
           <button
@@ -417,12 +395,7 @@ export function SystemActionsMenu({
           ref={triggerRef}
           type="button"
           onClick={() => setOpen((value) => !value)}
-          onKeyDown={(event) => {
-            if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-              event.preventDefault();
-              setOpen(true);
-            }
-          }}
+          onKeyDown={handleTriggerKeyDown}
           disabled={disabled}
           className={`${buttonClass} ${
             isReadOnly
@@ -458,6 +431,7 @@ export function SystemActionsMenu({
           {!isReadOnly && menuItem("duplicate", t("pages.systemsList.duplicateSystem"))}
           {menuItem("sudoers", t("pages.systemsList.sudoersSetup"))}
           {menuItem("repositorySources", t("components.repositorySources.title"))}
+          {!isReadOnly && customLinksEnabled && menuItem("customLinks", t("components.customLinksMenu.editLinks"))}
           {!isReadOnly && (
             <div className="border-t border-border">
               {menuItem("delete", t("pages.systemsList.deleteSystem"), true)}

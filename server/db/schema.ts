@@ -599,6 +599,41 @@ export const systemScriptOverrides = sqliteTable(
   (table) => [unique().on(table.systemId, table.operationKey)],
 );
 
+// Links offered in a system's custom links menu. `isDefault` offers one on
+// every system; system_custom_links holds each system's own choices.
+export const customLinks = sqliteTable("custom_links", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  description: text("description"),
+  isDefault: integer("is_default", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+// A system's choice for one link, which wins over the link's default: `enabled`
+// adds a link to the system, or with 0 leaves a link on all systems out of it.
+export const systemCustomLinks = sqliteTable(
+  "system_custom_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    systemId: integer("system_id")
+      .notNull()
+      .references(() => systems.id, { onDelete: "cascade" }),
+    linkId: integer("link_id")
+      .notNull()
+      .references(() => customLinks.id, { onDelete: "cascade" }),
+    enabled: integer("enabled", { mode: "boolean" }).notNull(),
+  },
+  (table) => [unique().on(table.systemId, table.linkId)],
+);
+
 export const apiTokens = sqliteTable("api_tokens", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   userId: integer("user_id")

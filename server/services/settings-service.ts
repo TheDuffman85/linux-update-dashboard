@@ -111,6 +111,16 @@ export function isDistroEolDetectionEnabled(): boolean {
   return row?.value !== "false";
 }
 
+/** Custom links are offered unless an administrator has turned the feature off. */
+export function isCustomLinksEnabled(): boolean {
+  const row = getDb()
+    .select({ value: settings.value })
+    .from(settings)
+    .where(eq(settings.key, "custom_links_enabled"))
+    .get();
+  return row?.value !== "false";
+}
+
 export function syncSSHManagerWithSettings(): SSHConnectionManager {
   const maxConcurrent = getNumericSettingValue("concurrent_connections");
   const defaultTimeout = getNumericSettingValue("ssh_timeout_seconds");

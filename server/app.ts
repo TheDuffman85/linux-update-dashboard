@@ -32,6 +32,7 @@ import usersRoutes from "./routes/users";
 import accountRoutes from "./routes/account";
 import credentialsRoutes from "./routes/credentials";
 import scriptsRoutes from "./routes/scripts";
+import customLinksRoutes from "./routes/custom-links";
 import appUpdateRoutes from "./routes/app-update";
 import { applyBrandingToIndexHtml } from "./services/branding-service";
 
@@ -139,6 +140,7 @@ export function createApp() {
   app.route("/api/users", usersRoutes);
   app.route("/api/account", accountRoutes);
   app.route("/api/scripts", scriptsRoutes);
+  app.route("/api/custom-links", customLinksRoutes);
   app.route("/api/app-update", appUpdateRoutes);
 
   // Expose the canonical logo URL in every environment for external consumers
