@@ -1161,14 +1161,44 @@ export function getUpgradeBatchResults(batchId: number): Array<{ systemId: numbe
     .all();
 }
 
-/** Counts submitted system upgrades, excluding the group's pre- and post-upgrade scripts. */
+/**
+ * Counts submitted system upgrades, excluding the group's pre- and post-upgrade scripts,
+ * and lists them with when the batch started and when its last upgrade ended. The end is
+ * the last upgrade's, not the batch's: the batch stays open for the group's post-upgrade
+ * scripts, which these counts leave out.
+ */
 export function getUpgradeBatchProgress(batchId: number) {
-  const items = getUpgradeBatchResults(batchId);
+  const db = getDb();
+  const items = db
+    .select({
+      systemId: upgradeBatchItems.systemId,
+      name: systems.name,
+      status: upgradeBatchItems.status,
+      completedAt: upgradeBatchItems.completedAt,
+    })
+    .from(upgradeBatchItems)
+    .innerJoin(systems, eq(systems.id, upgradeBatchItems.systemId))
+    .where(and(eq(upgradeBatchItems.batchId, batchId), eq(upgradeBatchItems.kind, "upgrade")))
+    .orderBy(asc(upgradeBatchItems.id))
+    .all();
   if (!items.length) return null;
+  const batch = db
+    .select({ createdAt: upgradeBatches.createdAt, startedAt: upgradeBatches.startedAt, completedAt: upgradeBatches.completedAt })
+    .from(upgradeBatches)
+    .where(eq(upgradeBatches.id, batchId))
+    .get();
+  const finished = items.filter((item) => isTerminal(item.status)).length;
+  const lastCompletedAt = items.reduce<string | null>(
+    (latest, item) => item.completedAt && (!latest || item.completedAt > latest) ? item.completedAt : latest,
+    null,
+  );
   return {
     total: items.length,
-    finished: items.filter((item) => isTerminal(item.status)).length,
+    finished,
     failed: items.filter((item) => item.status === "failed").length,
+    startedAt: batch?.startedAt ?? batch?.createdAt ?? null,
+    completedAt: finished === items.length ? lastCompletedAt ?? batch?.completedAt ?? null : null,
+    systems: items.map((item) => ({ id: item.systemId, name: item.name, status: item.status })),
   };
 }
 

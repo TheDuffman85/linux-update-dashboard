@@ -46,8 +46,37 @@ describe("dashboard routes", () => {
     app.route("/api/dashboard", dashboardRoutes);
     const res = await app.request(`/api/dashboard/upgrade-batches/${batch.id}/progress`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ total: 6, finished: 4, failed: 1 });
+    expect(await res.json()).toEqual({
+      total: 6,
+      finished: 4,
+      failed: 1,
+      startedAt: batch.createdAt,
+      completedAt: null,
+      systems: hosts.map((host, i) => ({ id: host.id, name: host.name, status: statuses[i] })),
+    });
     expect((await app.request("/api/dashboard/upgrade-batches/999/progress")).status).toBe(404);
+  });
+
+  test("reports a finished batch's end as its last upgrade's, not its group scripts'", async () => {
+    const db = getDb();
+    const [batch] = db.insert(upgradeBatches).values([{ startedAt: "2026-01-01 10:00:00.000" }]).returning().all();
+    const [a, b] = db.insert(systems).values(["a", "b"].map((name) => ({
+      name, hostname: name, authType: "password" as const, username: "root",
+    }))).returning().all();
+    db.insert(upgradeBatchItems).values([
+      { batchId: batch.id, systemId: a.id, status: "success", completedAt: "2026-01-01 10:20:00.000" },
+      { batchId: batch.id, systemId: b.id, status: "failed", completedAt: "2026-01-01 10:05:00.000" },
+      { batchId: batch.id, systemId: a.id, kind: "group_post", status: "running", completedAt: null },
+    ]).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+    const body = await (await app.request(`/api/dashboard/upgrade-batches/${batch.id}/progress`)).json();
+    expect(body).toMatchObject({
+      total: 2,
+      finished: 2,
+      startedAt: "2026-01-01 10:00:00.000",
+      completedAt: "2026-01-01 10:20:00.000",
+    });
   });
 
   test("hides hidden systems from dashboard stats and systems list", async () => {

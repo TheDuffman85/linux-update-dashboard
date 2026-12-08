@@ -176,6 +176,16 @@ function trackUpgradeBatch(qc: QueryClient, batchId: number | null) {
   }
 }
 
+export type UpgradeBatchProgress = {
+  total: number;
+  finished: number;
+  failed: number;
+  /** Server timestamps; completedAt is set once every upgrade has finished. */
+  startedAt: string | null;
+  completedAt: string | null;
+  systems: Array<{ id: number; name: string; status: string }>;
+};
+
 export function useTrackedUpgradeBatch() {
   const qc = useQueryClient();
   const { data: batchId } = useQuery({
@@ -186,7 +196,7 @@ export function useTrackedUpgradeBatch() {
   });
   const progress = useQuery({
     queryKey: ["upgradeBatchProgress", batchId],
-    queryFn: () => apiFetch<{ total: number; finished: number; failed: number }>(
+    queryFn: () => apiFetch<UpgradeBatchProgress>(
       `/dashboard/upgrade-batches/${batchId}/progress`,
     ),
     enabled: batchId != null,
