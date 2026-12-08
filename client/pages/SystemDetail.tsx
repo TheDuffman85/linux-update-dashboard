@@ -8,6 +8,7 @@ import { CopyableCodeBlock } from "../components/CopyableCodeBlock";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TerminalText } from "../components/TerminalText";
 import { SystemActionModals, SystemActionsMenu, type SystemAction } from "../components/systems/SystemActions";
+import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import { ServiceRestartPanel } from "../components/systems/ServiceRestartPanel";
 import { PackageInfoModal } from "../components/systems/PackageInfoModal";
 import { isServiceRestartScanProblem, type NeedrestartReboot, type ServiceRestartScanProblem } from "../../shared/service-restart";
@@ -3207,7 +3208,12 @@ function SystemDetailPage() {
           <span className="truncate">{system.name}</span>
         </span>
       }
-      titleActions={<SystemActionsMenu system={system} onSelect={setSystemAction} align="left" />}
+      titleActions={
+        <div className="flex items-center gap-2">
+          <SystemActionsMenu system={system} onSelect={setSystemAction} align="left" />
+          <CustomLinksMenu system={system} />
+        </div>
+      }
       actions={
         <div className="flex items-center gap-2 flex-wrap justify-end">
           <button

@@ -45,7 +45,7 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Authentication:** password login with optional TOTP, passkeys/WebAuthn, OpenID Connect SSO, local users with admin or read-only roles, and API tokens with per-token permissions for external integrations.
 - **Localized UI:** Arabic, English, German, French, Hindi, Japanese, Portuguese, Spanish, Russian, and Chinese with browser-language detection.
 - **Branding:** replace the application name, light and dark mode logos, and colors shown in the sidebar, browser tab, sign-in page, and authenticator apps from **Settings > Branding**. Accent color and neutral tone can be set separately for light and dark mode, with a live preview and a low-contrast warning.
-- **Operator-friendly UI:** light, dark, or system-following theme, activity history, real-time command output, dashboard status summaries with `is:` search filters, quick links from dashboard cards to a system's updates, packages, and activity, [links to systems by hostname](#linking-to-systems), version/build info, and Docker-ready production packaging.
+- **Operator-friendly UI:** light, dark, or system-following theme, activity history, real-time command output, dashboard status summaries with `is:` search filters, quick links from dashboard cards to a system's updates, packages, and activity, [custom links](#custom-links) from each system to your other tools, [links to systems by hostname](#linking-to-systems), version/build info, and Docker-ready production packaging.
 
 ## Screenshots
 
@@ -328,6 +328,33 @@ Each system's page lives at `{LUDASH_BASE_URL}/systems/<id>`. To link to systems
 Hostnames are not unique: the same host can be added several times, for example with different users for APT and Flatpak. Such links therefore open the filtered dashboard rather than picking one system. Hidden systems are matched too. If both `host` and `search` are given, `host` is used. The search field is kept in the address as `search`, so the current search can be bookmarked or shared; editing it removes `host` and `redirect`.
 
 Links to `{LUDASH_BASE_URL}/systems`, where the former Systems page lived, open the dashboard with the same parameters. That page searched for `search` as plain text, so terms in it that the dashboard would read as filters are quoted on the way.
+
+### Custom links
+
+Custom links open other tools for a system, such as its monitoring page or a remote console, with the system's values filled in. Add them on the **Custom links** page. The URL can use these placeholders:
+
+| Placeholder | Value |
+|---|---|
+| `{{id}}` | The system's ID in the dashboard |
+| `{{name}}` | The system's name |
+| `{{hostname}}` | The hostname or IP address the dashboard connects to |
+| `{{port}}` | The SSH port |
+| `{{username}}` | The SSH user |
+
+```text
+https://librenms.example.com/device/{{hostname}}
+https://grafana.example.com/d/node?var-instance={{hostname}}
+ssh://{{username}}@{{hostname}}:{{port}}
+```
+
+Values are URL-encoded, so a system's name cannot add to or change the URL around it. An IPv6 hostname in the host part of the URL is put in brackets, as in `https://[fd00::1]/`. The URL must start with a scheme such as `https://` or `ssh://`; `javascript:`, `data:`, `vbscript:`, `file:`, and `blob:` links are refused.
+
+- **On every system:** star the link on the **Custom links** page. It is then offered on all systems, including ones you add later.
+- **On one system:** open the menu of the edit button, on the system page or on a dashboard card in edit mode, choose **Edit custom links**, and tick the links. Unticking a starred link there leaves it out on that system only.
+
+The links button next to the edit button on the system page, and next to the activity shortcut on each dashboard card, lists a system's links, each opening in a new tab. It is left out when the system offers none. Read-only users see and open the links but cannot change them. A duplicated system gets the same links as its source. API tokens cannot manage links; with the `systems:edit` permission they can choose a system's links.
+
+Custom links are on by default. To turn them off, clear **Custom links** under **Settings > General > Features**. This hides the links buttons, the **Edit custom links** menu item, and the **Custom links** page. Your links and each system's choices are kept, and they come back when you turn the feature on again.
 
 ### Users and Profile
 
@@ -864,7 +891,7 @@ If a login banner is sent by the SSH server, Test Connection shows it below the 
 ├── screenshots/              # README screenshots and capture scripts
 ├── scripts/                  # Build-time helper scripts
 ├── server/                   # Hono backend, auth, db, routes, services, ssh
-├── shared/                   # Code used by both client and server (branding theme, API token permissions)
+├── shared/                   # Code used by both client and server (branding theme, API token permissions, custom links)
 ├── tests/                    # Vitest client, server, shared, and integration tests
 ├── run.sh                    # Local dev/production/test runner
 ├── reset-dev-branch.sh       # Reset dev branch to main

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
 import type { HostKeyStatus } from "./host-key-status";
+import type { SystemCustomLink } from "./custom-links";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 import type { DashboardGroupColor } from "../../shared/dashboard-group-colors";
 
@@ -125,6 +126,8 @@ export interface System {
   upgradeScripts?: { pre: boolean; post: boolean };
   /** Custom actions the system offers in its menu. */
   customActions?: CustomActionSummary[];
+  /** Custom links the system offers, filled in with its values. */
+  customLinks?: SystemCustomLink[];
   /** Active managers with a package details script: the built-in ones and custom ones that have one. */
   packageInfoManagers?: string[];
   /** Changes whenever the server drops this system's cached package details. */

@@ -220,6 +220,7 @@ describe("Settings page", () => {
     expect(html).toContain("Activity History");
     expect(html).toContain("Connection Timeout");
     expect(html).toContain("Least-privilege root user check");
+    expect(html).toMatch(/<input type="checkbox"[^>]*checked=""[^>]*\/><span><span class="block text-sm">Custom links<\/span>/);
     expect(html).not.toContain("Min 5 seconds, max 120 seconds");
     expect(html).not.toContain("Min 10 seconds, max 900 seconds");
     expect(html).not.toContain("Update Schedule");

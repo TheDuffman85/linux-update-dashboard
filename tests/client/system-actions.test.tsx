@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 
 const {
   mockUseCreateSystem,
@@ -9,6 +10,7 @@ const {
   mockUseSettings,
   mockUseToast,
   mockUseAuth,
+  menuState,
 } = vi.hoisted(() => ({
   mockUseCreateSystem: vi.fn(),
   mockUseUpdateSystem: vi.fn(),
@@ -17,6 +19,7 @@ const {
   mockUseSettings: vi.fn(),
   mockUseToast: vi.fn(),
   mockUseAuth: vi.fn(),
+  menuState: { open: false },
 }));
 
 vi.mock("../../client/lib/systems", () => ({
@@ -36,6 +39,20 @@ vi.mock("../../client/context/ToastContext", () => ({
 
 vi.mock("../../client/context/AuthContext", () => ({
   useAuth: mockUseAuth,
+}));
+
+// Rendered to static markup, the menu cannot be clicked open: open it here instead.
+vi.mock("../../client/hooks/useMenuButton", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../client/hooks/useMenuButton")>();
+  return {
+    useMenuButton: () => ({ ...actual.useMenuButton(), open: menuState.open }),
+  };
+});
+
+vi.mock("../../client/lib/custom-links", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../client/lib/custom-links")>(),
+  useCustomLinks: () => ({ data: [], isLoading: false }),
+  useSetSystemCustomLinks: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 import type { System } from "../../client/lib/systems";
@@ -108,6 +125,11 @@ describe("system form values", () => {
 });
 
 describe("SystemActionsMenu", () => {
+  beforeEach(() => {
+    menuState.open = false;
+    mockUseSettings.mockReturnValue({ data: {} });
+  });
+
   test("offers an edit button and a closed menu to admins", () => {
     mockUseAuth.mockReturnValue({ isReadOnly: false });
     const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
@@ -122,6 +144,25 @@ describe("SystemActionsMenu", () => {
     const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
     expect(html).not.toContain("Edit system");
     expect(html).toContain('aria-label="More system actions"');
+  });
+
+  test("lets admins edit the system's custom links from the menu, but not read-only users", () => {
+    menuState.open = true;
+    mockUseAuth.mockReturnValue({ isReadOnly: false });
+    expect(renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />))
+      .toContain("Edit custom links");
+    mockUseAuth.mockReturnValue({ isReadOnly: true });
+    expect(renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />))
+      .not.toContain("Edit custom links");
+  });
+
+  test("leaves custom links out of the menu while the feature is turned off", () => {
+    menuState.open = true;
+    mockUseAuth.mockReturnValue({ isReadOnly: false });
+    mockUseSettings.mockReturnValue({ data: { custom_links_enabled: "false" } });
+    const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
+    expect(html).not.toContain("Edit custom links");
+    expect(html).toContain("Duplicate system");
   });
 });
 
@@ -152,12 +193,22 @@ describe("SystemActionModals", () => {
 
   test("never opens a managing dialog for read-only users", () => {
     mockUseAuth.mockReturnValue({ isReadOnly: true });
-    for (const kind of ["delete", "edit", "duplicate"] as const) {
+    for (const kind of ["delete", "edit", "duplicate", "customLinks"] as const) {
       const html = renderToStaticMarkup(
         <SystemActionModals action={{ kind, system }} onActionChange={vi.fn()} />,
       );
       expect(html, kind).toBe("");
     }
+  });
+
+  test("opens the system's custom links to choose from", () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <SystemActionModals action={{ kind: "customLinks", system }} onActionChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(html).toContain("Custom links for Alpha");
+    expect(html).toContain("No custom links yet.");
   });
 
   test("loads the sudoers setup only for the system it is opened for", () => {

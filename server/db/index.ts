@@ -78,6 +78,12 @@ const DEFAULT_SETTINGS = [
       "Offer service restart detection on systems that have not enabled it",
   },
   {
+    key: "custom_links_enabled",
+    value: "true",
+    description:
+      "Offer custom links on the dashboard cards and system pages",
+  },
+  {
     key: "enable_root_user_check",
     value: "true",
     description:
@@ -595,6 +601,24 @@ export function initDatabase(
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, operation_key)
+  )`);
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS custom_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    description TEXT,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS system_custom_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    system_id INTEGER NOT NULL REFERENCES systems(id) ON DELETE CASCADE,
+    link_id INTEGER NOT NULL REFERENCES custom_links(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL,
+    UNIQUE(system_id, link_id)
   )`);
 
   try {

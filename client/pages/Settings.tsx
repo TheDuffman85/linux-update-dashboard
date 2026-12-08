@@ -194,6 +194,7 @@ const GENERAL_SETTING_KEYS = [
   "concurrent_connections",
   "enable_root_user_check",
   "show_service_restart_banner",
+  "custom_links_enabled",
 ];
 // Saved in one request, so the server validates disabling password login against the
 // OIDC settings being saved.
@@ -1146,6 +1147,17 @@ export default function Settings() {
                 }
                 label={t("pages.settings.serviceRestartBanner")}
                 description={t("pages.settings.serviceRestartBannerDescription")}
+              />
+              <FeatureToggle
+                checked={form.custom_links_enabled !== "false"}
+                onChange={(checked) =>
+                  setForm({
+                    ...form,
+                    custom_links_enabled: checked ? "true" : "false",
+                  })
+                }
+                label={t("pages.settings.customLinks")}
+                description={t("pages.settings.customLinksDescription")}
               />
             </div>
           </SettingSection>

@@ -14,7 +14,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Expiry options: 30, 60, 90, 365 days, or never.
 - Storage: only the SHA-256 token hash is stored; the plain token is shown once.
 - Limit: 25 tokens per user.
-- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/credentials`, `/api/users`, or `/api/account`.
+- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/credentials`, `/api/users`, or `/api/account`.
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
 - SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
@@ -36,7 +36,7 @@ Every token can read. Write access depends on these permissions:
 | `systems:organize` | Dashboard groups, order, priorities, upgrade options, hiding updates, dismissing notices and issues, revoking a trusted host key.      |
 | `systems:remove`   | `DELETE /api/systems/:id`.                                                                                                             |
 | `systems:add`      | `POST /api/systems` and `POST /api/systems/test-connection` for new systems.                                                           |
-| `systems:edit`     | `PUT /api/systems/:id`, turning service restart detection on or off, the service-restart skip list, `POST /api/systems/test-connection` including existing systems and their host keys, revoking a trusted host key. |
+| `systems:edit`     | `PUT /api/systems/:id`, turning service restart detection on or off, the service-restart skip list, choosing a system's custom links, `POST /api/systems/test-connection` including existing systems and their host keys, revoking a trusted host key. |
 
 A missing permission returns `403`. A token never exceeds its owner's role, so a token of a read-only user or SSO role can only read, whatever its permissions.
 
@@ -87,7 +87,7 @@ To add a system with host-key verification:
 | ------ | ---------------------------------- | ----------------------------------------------------------------------------- |
 | GET    | `/api/dashboard/stats`             | Summary statistics.                                                           |
 | GET    | `/api/dashboard/upgrade-batches/:id/progress` | Counts submitted system upgrades in the batch (`total`, `finished`, `failed`) and lists them (`systems`: `id`, `name`, `status`). Finished includes success, warning, failure, and cancellation. `startedAt` is when the batch started; `completedAt` is when its last upgrade ended, `null` until all have finished. Group scripts are counted separately from system upgrades and are excluded here. |
-| GET    | `/api/dashboard/systems`           | Systems with dashboard status metadata, in dashboard order. Hidden systems are left out unless `?scope=all` is given. Credentials and host keys are never included, and `pkgManagerConfigs` (a JSON string) holds only the APT and DNF `defaultUpgradeMode`; `GET /api/systems/:id` has the full settings. |
+| GET    | `/api/dashboard/systems`           | Systems with dashboard status metadata, in dashboard order. Hidden systems are left out unless `?scope=all` is given. Credentials and host keys are never included, and `pkgManagerConfigs` (a JSON string) holds only the APT and DNF `defaultUpgradeMode`; `GET /api/systems/:id` has the full settings. Each system includes its `customLinks`, as in `GET /api/systems/:id`. |
 | GET    | `/api/app-update`                  | Application update status.                                                    |
 | GET    | `/api/settings`                    | Current settings and the signed-in user's `preferences`. `oidcAutoLoginActive` is `false` while `oidc_auto_login` lacks a configured OIDC provider or disabled password login. |
 | PUT    | `/api/settings`                    | Update settings, including the `app_name` branding setting.                   |
@@ -139,7 +139,7 @@ update is available, and release/repository URLs when available.
 | Method | Endpoint                                           | Description                                                                                                                   |
 | ------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | GET    | `/api/systems`                                     | List systems with update counts, in dashboard order. Supports `?scope=visible`.                                               |
-| GET    | `/api/systems/:id`                                 | System detail with updates, installed packages, issues, history, and command reference.                                       |
+| GET    | `/api/systems/:id`                                 | System detail with updates, installed packages, issues, history, and command reference. `system.customLinks` lists the custom links the system offers as `{ id, name, description, url }`, with the system's values filled into `url`. It is empty while the `custom_links_enabled` setting is `"false"`. |
 | POST   | `/api/systems`                                     | Add a system. API tokens need `systems:add`.                                                                                  |
 | PUT    | `/api/systems/reorder`                             | Deprecated: still accepted, but the order it stores is no longer used. Use the dashboard group endpoints to change the order. |
 | PUT    | `/api/systems/:id`                                 | Update system configuration. API tokens need `systems:edit`.                                                                  |
@@ -158,6 +158,7 @@ update is available, and release/repository URLs when available.
 | POST   | `/api/systems/:id/dismiss-root-user-banner`        | Dismiss the root-user info banner.                                                                                            |
 | POST   | `/api/systems/:id/dismiss-os-lifecycle-warning`    | Dismiss the current OS lifecycle warning snapshot.                                                                            |
 | POST   | `/api/systems/:id/revoke-host-key`                 | Clear the stored trusted host key.                                                                                            |
+| PUT    | `/api/systems/:id/custom-links`                    | Choose the custom links the system offers with `{ linkIds: number[] }`, replacing its earlier choices. A starred link left out of the list is turned off for this system. Returns `{ customLinks }` as in the system detail, or `400` for an unknown link. API tokens need `systems:edit`. |
 | PUT    | `/api/systems/:id/script-overrides`                | Update per-system script overrides. Set `system/pre_upgrade` or `system/post_upgrade` to `"none"` to opt out of a default script. API tokens cannot use this route. |
 | DELETE | `/api/systems/:id`                                 | Remove a system. API tokens need `systems:remove`. Returns `409` while an upgrade or group script on it is queued or running, while its upgrade finished but its group's post-upgrade script in the same batch has not run yet, or while it runs a group post-upgrade script that has not finished, including one that runs on each system of its group and is still owed to it. |
 | GET    | `/api/systems/:id/sudoers-preview`                 | Generate least-privilege sudoers setup instructions.                                                                          |
@@ -299,6 +300,27 @@ system offers one when its `scriptOverrides` map `system/custom_action/<id>` to
 system. Mapping the key to `"none"` turns an `isDefault` action off for that
 system. Unlike other operations, any number of custom actions can have
 `isDefault: true`. See [Custom actions](README.md#custom-actions).
+
+## Custom Links
+
+Administrators only: read-only users and API tokens get `403`. See [Custom links](README.md#custom-links).
+
+The `custom_links_enabled` setting (`"true"` by default) turns the feature off when set to `"false"`: systems then report no `customLinks`. The routes below still work, and the links and each system's choices are kept.
+
+| Method | Endpoint                | Description                                                                                                  |
+| ------ | ----------------------- | ------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/custom-links`     | List links, sorted by name, with the `systems` (`{ id, name }`) that offer each, and the `placeholders` a URL can use. |
+| POST   | `/api/custom-links`     | Create a link from `{ name, url, description?, isDefault? }`. Returns `201` with `{ link }`.                 |
+| PUT    | `/api/custom-links/:id` | Update the fields given. `isDefault: true` offers the link on every system that does not turn it off.        |
+| DELETE | `/api/custom-links/:id` | Delete a link; it disappears from every system.                                                              |
+
+A link's `url` is a template: `{{id}}`, `{{name}}`, `{{hostname}}`, `{{port}}`, and
+`{{username}}` take each system's values, URL-encoded. The URL must start with a
+scheme such as `https://`, which no placeholder can supply. `name` is at most 60
+characters, `url` at most 2000, and `description` at most 200. A link that cannot be saved returns `400` with
+`error`, a `code` (`nameRequired`, `nameTooLong`, `urlRequired`, `urlTooLong`,
+`schemeRequired`, `schemeNotAllowed`, `unknownPlaceholder`, `invalidUrl`, or
+`descriptionTooLong`), and the `values` the message uses, such as `{ "scheme": "javascript" }`.
 
 ## Credentials
 

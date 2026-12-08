@@ -4,6 +4,8 @@ import * as cacheService from "../services/cache-service";
 import * as updateService from "../services/update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
 import * as packageIssueService from "../services/package-manager-issue-service";
+import * as customLinkService from "../services/custom-link-service";
+import { isCustomLinksEnabled } from "../services/settings-service";
 import { deriveDisplayedHostKeyStatus } from "../services/host-key-status";
 import { parseServiceRestartInfo } from "../../shared/service-restart";
 import { parsePackageManagerConfigs, type PackageManagerConfigs } from "../package-manager-configs";
@@ -153,6 +155,9 @@ dashboard.get("/systems", (c) => {
   const systemIds = allSystems.map((system) => system.id);
   const lastChecks = updateService.getLatestCompletedChecks(systemIds);
   const issueCounts = packageIssueService.getVisiblePackageManagerIssueCounts(systemIds);
+  const customLinks = isCustomLinksEnabled()
+    ? customLinkService.listSystemsCustomLinks(allSystems)
+    : new Map<number, never[]>();
 
   const systemsWithMeta = allSystems.map((s) => withLifecycle({
     ...pickDashboardSystemFields(s),
@@ -162,6 +167,7 @@ dashboard.get("/systems", (c) => {
     hostKeyStatus: deriveDisplayedHostKeyStatus(s as Record<string, unknown>, lastChecks.get(s.id) ?? null),
     proxyJumpChain: systemService.getProxyJumpChain({ proxyJumpSystemId: s.proxyJumpSystemId }),
     packageIssueCount: issueCounts.get(s.id) ?? 0,
+    customLinks: customLinks.get(s.id) ?? [],
     lastCheck: lastChecks.get(s.id) ?? null,
     cacheAge: cacheService.getCacheAge(s.id),
     cacheTimestamp: cacheService.getCacheTimestamp(s.id),

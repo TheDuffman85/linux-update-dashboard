@@ -6,6 +6,7 @@ import { getEncryptor } from "../security";
 import { resolveSystemCredential } from "./credential-service";
 import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
+import { copySystemCustomLinks } from "./custom-link-service";
 import type { ApprovedHostKeyInput } from "./system-connection-validation";
 import type { SSHConnectionManager } from "../ssh/connection";
 import type { Client } from "ssh2";
@@ -1069,11 +1070,13 @@ export function createSystem(data: {
           )
           .run();
       }
-      return tx
+      const id = tx
         .insert(systems)
         .values(values as typeof systems.$inferInsert)
         .returning({ id: systems.id })
         .get().id;
+      if (source) copySystemCustomLinks(tx, source.id, id);
+      return id;
     });
   } catch (error) {
     if (isSystemConnectionUniqueConstraintError(error)) {

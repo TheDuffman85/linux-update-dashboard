@@ -10,6 +10,7 @@ import * as updateService from "../services/update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
 import * as notificationRuntime from "../services/notification-runtime";
 import * as scriptService from "../services/script-service";
+import * as customLinkService from "../services/custom-link-service";
 import { getSSHManager } from "../ssh/connection";
 import { validatePackageName } from "../ssh/parsers/types";
 import * as outputStream from "../services/output-stream";
@@ -41,7 +42,7 @@ import {
   isDashboardGroupColor,
 } from "../../shared/dashboard-group-colors";
 import { resolveSystemCredential } from "../services/credential-service";
-import { getActivityHistoryLimit } from "../services/settings-service";
+import { getActivityHistoryLimit, isCustomLinksEnabled } from "../services/settings-service";
 import {
   clearTrustChallenge,
   getTrustChallenge,
@@ -772,6 +773,7 @@ systems.get("/:id", (c) => {
         name: script.name,
         description: script.description,
       })),
+      customLinks: isCustomLinksEnabled() ? customLinkService.listSystemCustomLinks(system) : [],
       packageInfoManagers: listPackageInfoManagers(id, system as Parameters<typeof listPackageInfoManagers>[1]),
       packageInfoVersion: getPackageInfoVersion(id),
     },
@@ -1427,6 +1429,31 @@ systems.put("/:id/script-overrides", async (c) => {
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : "Failed to update script overrides" }, 400);
   }
+});
+
+// Which custom links the system offers: the IDs replace its earlier choices.
+systems.put("/:id/custom-links", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const system = systemService.getSystem(id);
+  if (!system) return c.json({ error: "System not found" }, 404);
+  const body = asObject(await c.req.json().catch(() => null));
+  const linkIds = body?.linkIds;
+  if (
+    !Array.isArray(linkIds) ||
+    !linkIds.every((linkId) => typeof linkId === "number" && Number.isSafeInteger(linkId) && linkId > 0)
+  ) {
+    return c.json({ error: "linkIds must be a list of custom link IDs" }, 400);
+  }
+  try {
+    customLinkService.setSystemCustomLinks(id, linkIds as number[]);
+  } catch (error) {
+    if (error instanceof customLinkService.CustomLinkNotFoundError) {
+      return c.json({ error: error.message }, 400);
+    }
+    throw error;
+  }
+  return c.json({ customLinks: customLinkService.listSystemCustomLinks(system) });
 });
 
 systems.post("/:id/dismiss-needs-reboot", async (c) => {

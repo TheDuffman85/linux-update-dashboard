@@ -11,6 +11,7 @@ import {
 } from "./lib/i18n";
 import { useUpdatePreferences, useUpdateSettings } from "./lib/settings";
 import { useDocumentBranding } from "./lib/branding";
+import { useCustomLinksEnabled } from "./lib/custom-links";
 import { quoteDashboardSearchText } from "./lib/dashboard-search";
 
 const Login = lazy(() => import("./pages/Login"));
@@ -23,6 +24,7 @@ const Notifications = lazy(() => import("./pages/Notifications"));
 const Schedules = lazy(() => import("./pages/Schedules"));
 const Credentials = lazy(() => import("./pages/Credentials"));
 const Scripts = lazy(() => import("./pages/Scripts"));
+const CustomLinks = lazy(() => import("./pages/CustomLinks"));
 
 // The Systems page was merged into the dashboard, which takes the same
 // host=, search= and redirect=1 parameters, so old links keep working. The
@@ -68,6 +70,12 @@ function AdminGuard({ children }: { children: React.ReactNode }) {
   const { isReadOnly } = useAuth();
   if (isReadOnly) return <Navigate to="/dashboard" replace />;
   return <AuthGuard>{children}</AuthGuard>;
+}
+
+/** With custom links turned off in the settings, their page leads back to the dashboard. */
+function CustomLinksGuard({ children }: { children: React.ReactNode }) {
+  if (!useCustomLinksEnabled()) return <Navigate to="/dashboard" replace />;
+  return <>{children}</>;
 }
 
 const LANGUAGE_PROMPT_STORAGE_KEY = "ludash.languagePermanentPromptDismissed";
@@ -245,6 +253,16 @@ export default function App() {
           element={
             <AdminGuard>
               <Scripts />
+            </AdminGuard>
+          }
+        />
+        <Route
+          path="/custom-links"
+          element={
+            <AdminGuard>
+              <CustomLinksGuard>
+                <CustomLinks />
+              </CustomLinksGuard>
             </AdminGuard>
           }
         />

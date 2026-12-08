@@ -10,6 +10,7 @@ import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
 import { SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
+import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
 import { useRefreshCache, useTrackedUpgradeBatch, useUpgradeAllBatch } from "../lib/updates";
 import {
@@ -458,13 +459,14 @@ function getStatsGridClass(
   return STATS_GRID_CLASSES[optionalCards];
 }
 
-function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly" | "hidden"> & Partial<Pick<System, "hostKeyStatus" | "proxyJumpChain" | "packageIssueCount">>; upgrading: boolean; checking: boolean }) {
+function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly" | "hidden"> & Partial<Pick<System, "hostKeyStatus" | "proxyJumpChain" | "packageIssueCount" | "customLinks">>; upgrading: boolean; checking: boolean }) {
   const { t } = useI18n();
   const updateState = deriveSystemUpdateState(system, { upgrading, checking });
   const maintaining = updateState === "maintaining";
   const dotColor = getSystemStatusDotClass(updateState);
   const lifecycleBadge = getLifecycleBadge(system, t, { capitalized: true });
   const proxyJump = system.proxyJumpChain?.[0];
+  const hasCustomLinks = (system.customLinks?.length ?? 0) > 0;
 
   const sectionLinks = [
     { id: SYSTEM_SECTION_IDS.availableUpdates, label: t("pages.systemDetail.availableUpdates"), Icon: AvailableUpdatesIcon },
@@ -478,7 +480,8 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
         to={`/systems/${system.id}`}
         className="block p-4 rounded-xl"
       >
-        <div className="flex items-center gap-2 mb-2 min-w-0 pr-24">
+        {/* Room for the shortcuts in the top right corner, one more with custom links. */}
+        <div className={`flex items-center gap-2 mb-2 min-w-0 ${hasCustomLinks ? "pr-32" : "pr-24"}`}>
           {upgrading || maintaining || checking ? (
             <span className={`spinner spinner-sm !w-3.5 !h-3.5 shrink-0 ${upgrading || maintaining ? "!border-blue-500" : "!border-sky-400"} !border-t-transparent`} />
           ) : (
@@ -579,6 +582,7 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
             <Icon className="w-4 h-4" />
           </Link>
         ))}
+        {hasCustomLinks && <CustomLinksMenu system={system} size="compact" align="right" />}
       </div>
     </div>
   );

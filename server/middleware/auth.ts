@@ -17,7 +17,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export const MANAGEMENT_PREFIXES = [
   "/api/auth", "/api/settings", "/api/tokens",
   "/api/passkeys", "/api/notifications", "/api/schedules",
-  "/api/scripts", "/api/credentials", "/api/users", "/api/account",
+  "/api/scripts", "/api/custom-links", "/api/credentials", "/api/users", "/api/account",
 ];
 
 // Areas where every signed-in user manages their own account.

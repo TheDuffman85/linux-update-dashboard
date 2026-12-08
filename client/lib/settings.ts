@@ -78,8 +78,13 @@ export function useUpdateSettings() {
   return useMutation({
     mutationFn: (data: Record<string, string>) =>
       apiFetch<{ status: string; oidcError?: string }>("/settings", { method: "PUT", body: JSON.stringify(data) }),
-    onSuccess: () => {
+    onSuccess: (_result, data) => {
       qc.invalidateQueries({ queryKey: ["settings"] });
+      // The server leaves out the systems' links while custom links are turned off.
+      if ("custom_links_enabled" in data) {
+        qc.invalidateQueries({ queryKey: ["dashboard", "systems"] });
+        qc.invalidateQueries({ queryKey: ["system"] });
+      }
     },
   });
 }
