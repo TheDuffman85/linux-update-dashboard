@@ -1,5 +1,5 @@
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { apiFetch, pollJob } from "./client";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { ApiError, apiFetch, pollJob } from "./client";
 import type { ToastType } from "../context/ToastContext";
 
 export type DefaultUpgradeModeOverride = "standard" | "aggressive";
@@ -154,6 +154,50 @@ export function useAutoremove() {
   });
 }
 
+const TRACKED_BATCH_KEY = ["trackedUpgradeBatchId"] as const;
+const TRACKED_BATCH_STORAGE = "ludash.dashboard.tracked-upgrade-batch";
+
+function readTrackedBatchId(): number | null {
+  try {
+    const id = Number(window.sessionStorage.getItem(TRACKED_BATCH_STORAGE));
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function trackUpgradeBatch(qc: QueryClient, batchId: number | null) {
+  qc.setQueryData(TRACKED_BATCH_KEY, batchId);
+  try {
+    if (batchId === null) window.sessionStorage.removeItem(TRACKED_BATCH_STORAGE);
+    else window.sessionStorage.setItem(TRACKED_BATCH_STORAGE, String(batchId));
+  } catch {
+    // The query cache keeps the batch available during navigation in this tab.
+  }
+}
+
+export function useTrackedUpgradeBatch() {
+  const qc = useQueryClient();
+  const { data: batchId } = useQuery({
+    queryKey: TRACKED_BATCH_KEY,
+    queryFn: readTrackedBatchId,
+    initialData: readTrackedBatchId,
+    enabled: false,
+  });
+  const progress = useQuery({
+    queryKey: ["upgradeBatchProgress", batchId],
+    queryFn: () => apiFetch<{ total: number; finished: number; failed: number }>(
+      `/dashboard/upgrade-batches/${batchId}/progress`,
+    ),
+    enabled: batchId != null,
+    refetchInterval: ({ state: { data, error } }) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return data && data.finished === data.total ? false : 3000;
+    },
+  });
+  return { batchId, progress, dismiss: () => trackUpgradeBatch(qc, null) };
+}
+
 export function useUpgradeAllBatch() {
   const qc = useQueryClient();
   return useMutation({
@@ -165,7 +209,8 @@ export function useUpgradeAllBatch() {
         method: "POST",
         body: JSON.stringify({ items }),
       }),
-    onSuccess: async () => {
+    onSuccess: async ({ batchId }) => {
+      trackUpgradeBatch(qc, batchId);
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },

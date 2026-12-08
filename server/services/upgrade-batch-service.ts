@@ -1161,6 +1161,17 @@ export function getUpgradeBatchResults(batchId: number): Array<{ systemId: numbe
     .all();
 }
 
+/** Counts submitted system upgrades, excluding the group's pre- and post-upgrade scripts. */
+export function getUpgradeBatchProgress(batchId: number) {
+  const items = getUpgradeBatchResults(batchId);
+  if (!items.length) return null;
+  return {
+    total: items.length,
+    finished: items.filter((item) => isTerminal(item.status)).length,
+    failed: items.filter((item) => item.status === "failed").length,
+  };
+}
+
 /** Final status of each group script in the batch. */
 export function getUpgradeBatchGroupScriptResults(
   batchId: number,

@@ -9,7 +9,8 @@ import type { System } from "./systems";
  * systems it counts. `is:hidden` has no card: it lists the hidden systems,
  * which the cards do not count. `is:hostkey` (a host key that needs approval
  * or is not verified) and `is:pkg-issue` (a package manager issue) have no
- * card either.
+ * card either. `is:running` (an operation running or queued) is counted on
+ * the client, since the stats do not include it.
  */
 export type DashboardStatusFilter =
   | "uptodate"
@@ -21,10 +22,17 @@ export type DashboardStatusFilter =
   | "unreachable"
   | "hidden"
   | "hostkey"
-  | "pkg-issue";
+  | "pkg-issue"
+  | "running";
 
 type FilterableSystem = Pick<System, "updateCount" | "isReachable" | "needsReboot" | "osLifecycleStatus" | "lastCheck"> &
-  Partial<Pick<System, "serviceRestartCount" | "hidden" | "hostKeyStatus" | "packageIssueCount">>;
+  Partial<Pick<System, "id" | "serviceRestartCount" | "hidden" | "hostKeyStatus" | "packageIssueCount" | "activeOperation">>;
+
+/** A manual running filter follows live operations. Upgrade All follows its submitted systems. */
+export interface RunningSelection {
+  mode: "live" | "batch";
+  ids: ReadonlySet<number>;
+}
 
 const FILTER_ALIASES: Record<string, DashboardStatusFilter> = {
   uptodate: "uptodate",
@@ -47,6 +55,8 @@ const FILTER_ALIASES: Record<string, DashboardStatusFilter> = {
   "pkg-issues": "pkg-issue",
   "package-issue": "pkg-issue",
   "package-issues": "pkg-issue",
+  running: "running",
+  active: "running",
 };
 
 const FILTER_TOKEN = /^(-?)is:([a-z-]+)$/i;
@@ -66,6 +76,8 @@ const FILTER_PREDICATES: Record<DashboardStatusFilter, (system: FilterableSystem
   // A system without a status yet is not flagged.
   hostkey: (s) => s.hostKeyStatus === "needs_approval" || s.hostKeyStatus === "verification_disabled",
   "pkg-issue": (s) => (s.packageIssueCount ?? 0) > 0,
+  // Queued Upgrade All items count too: the server reports them as an operation.
+  running: (s) => !!s.activeOperation,
 };
 
 export interface ParsedDashboardSearch {
@@ -136,9 +148,10 @@ export function filterDashboardSystems<T extends DashboardSearchableSystem>(
   systems: T[],
   search: string,
   t: Parameters<typeof filterSystems>[2],
+  runningSelection?: RunningSelection,
 ): T[] {
   const { filters, hosts, text } = parseDashboardSearch(search);
-  const byStatus = filterSystemsByStatus(systems, filters);
+  const byStatus = filterSystemsByStatus(systems, filters, runningSelection);
   const byHost = hosts.length === 0
     ? byStatus
     : byStatus.filter((system) => hosts.some((host) => findSystemsByHost([system], host).length > 0));
@@ -148,11 +161,34 @@ export function filterDashboardSystems<T extends DashboardSearchableSystem>(
 export function filterSystemsByStatus<T extends FilterableSystem>(
   systems: T[],
   filters: ParsedDashboardSearch["filters"],
+  runningSelection?: RunningSelection,
 ): T[] {
   if (filters.length === 0) return systems;
   return systems.filter((system) =>
-    filters.every(({ filter, negated }) => FILTER_PREDICATES[filter](system) !== negated),
+    filters.every(({ filter, negated }) => {
+      if (filter === "running" && !negated && runningSelection) {
+        if (system.id !== undefined && runningSelection.ids.has(system.id)) return true;
+        if (runningSelection.mode === "batch") return false;
+      }
+      return FILTER_PREDICATES[filter](system) !== negated;
+    }),
   );
+}
+
+/** Keep completed systems visible until the operator removes the running filter. */
+export function updateRunningSelection(
+  current: RunningSelection,
+  { filtering, wasFiltering, runningIds }: { filtering: boolean; wasFiltering: boolean; runningIds: readonly number[] },
+): RunningSelection {
+  if (!filtering) return wasFiltering ? { mode: "live", ids: new Set() } : current;
+  if (current.mode === "batch") return current;
+  const added = runningIds.filter((id) => !current.ids.has(id));
+  return added.length === 0 ? current : { mode: "live", ids: new Set([...current.ids, ...added]) };
+}
+
+/** Whether a search filters for running systems (`is:running`, not `-is:running`). */
+export function dashboardSearchFiltersRunning(search: string): boolean {
+  return parseDashboardSearch(search).filters.some(({ filter, negated }) => filter === "running" && !negated);
 }
 
 export function isDashboardStatusFilterActive(search: string, filter: DashboardStatusFilter): boolean {
