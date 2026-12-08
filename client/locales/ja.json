@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "ファイル名に sudoers ルールで使用できない文字が含まれています。",
   "components.repositorySources.editBlocked.redacted": "マスクされた認証情報を含みます。失われないようホスト上で編集してください。",
   "components.repositorySources.editBlocked.tooLarge": "64 KiB を超えています。ホスト上で編集してください。",
-  "components.repositorySources.editBlocked.truncated": "大きすぎるためダッシュボードでは編集できません。"
+  "components.repositorySources.editBlocked.truncated": "大きすぎるためダッシュボードでは編集できません。",
+  "common.tryAgain": "再試行",
+  "components.systemForm.scriptsLoadFailed": "スクリプトとパッケージマネージャーの定義を読み込めなかったため、まだ保存できません。",
+  "components.systemForm.checkAfterSaving": "保存後に更新を確認",
+  "components.systemForm.checkAfterSavingDescription": "オフにすると、先にパッケージマネージャーとスクリプトを設定できます。その後、システムのページから最初の確認を開始できます。",
+  "pages.customLinks.unusableCount": "{count} 台で無効",
+  "pages.customLinks.unusableOnNames": "{names} では省略されます: 値から有効な URL になりません。"
 }

@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "Имя файла содержит символы, которые нельзя использовать в правиле sudoers.",
   "components.repositorySources.editBlocked.redacted": "Содержит скрытые учётные данные; измените его на хосте, чтобы не потерять их.",
   "components.repositorySources.editBlocked.tooLarge": "Больше 64 КиБ; измените его на хосте.",
-  "components.repositorySources.editBlocked.truncated": "Слишком большой для изменения в панели."
+  "components.repositorySources.editBlocked.truncated": "Слишком большой для изменения в панели.",
+  "common.tryAgain": "Повторить",
+  "components.systemForm.scriptsLoadFailed": "Не удалось загрузить скрипты и определения менеджеров пакетов, поэтому сохранить пока нельзя.",
+  "components.systemForm.checkAfterSaving": "Проверить обновления после сохранения",
+  "components.systemForm.checkAfterSavingDescription": "Отключите, чтобы сначала настроить менеджеры пакетов и скрипты. Затем первую проверку можно запустить на странице системы.",
+  "pages.customLinks.unusableCount": "Недействительна на {count}",
+  "pages.customLinks.unusableOnNames": "Не показывается на {names}: их значения не дают допустимый URL."
 }

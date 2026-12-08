@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "O nome do arquivo contém caracteres que não podem ser usados em uma regra do sudoers.",
   "components.repositorySources.editBlocked.redacted": "Contém credenciais mascaradas; edite-o no host para não perdê-las.",
   "components.repositorySources.editBlocked.tooLarge": "Maior que 64 KiB; edite-o no host.",
-  "components.repositorySources.editBlocked.truncated": "Grande demais para editar pelo painel."
+  "components.repositorySources.editBlocked.truncated": "Grande demais para editar pelo painel.",
+  "common.tryAgain": "Tentar novamente",
+  "components.systemForm.scriptsLoadFailed": "Não foi possível carregar os scripts e as definições dos gerenciadores de pacotes, por isso ainda não é possível salvar.",
+  "components.systemForm.checkAfterSaving": "Verificar atualizações após salvar",
+  "components.systemForm.checkAfterSavingDescription": "Desative para configurar primeiro os gerenciadores de pacotes e os scripts. Depois, você pode iniciar a primeira verificação na página do sistema.",
+  "pages.customLinks.unusableCount": "Inválido em {count}",
+  "pages.customLinks.unusableOnNames": "Omitido em {names}: os valores deles não formam uma URL válida."
 }

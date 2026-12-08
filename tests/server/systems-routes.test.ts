@@ -17,6 +17,8 @@ import { buildOperationKey, createCustomPackageManager, createScript, getSystemO
 import { createCredential } from "../../server/services/credential-service";
 import { issueValidatedConfigToken } from "../../server/services/system-connection-validation";
 import { initSSHManager } from "../../server/ssh/connection";
+import * as updateService from "../../server/services/update-service";
+import { getPackageInfoVersion } from "../../server/services/package-info-service";
 
 vi.mock("../../server/generated/distro-lifecycle-data.json", async () => ({
   default: { catalog: (await import("../fixtures/distro-lifecycle-catalog.json")).default },
@@ -241,12 +243,89 @@ describe("systems reorder route", () => {
       flatpak: { refreshAppstreamOnCheck: false },
     });
 
+    // Secrets reach a package details lookup outside its cache key, so a save drops
+    // the system's cached details.
+    const version = getPackageInfoVersion(id);
+    expect((await put({ pkgManagerSecretRefs: {} })).status).toBe(200);
+    expect(getPackageInfoVersion(id)).not.toBe(version);
+
+    // Clearing the settings turns APT's auto-hide off, including the legacy column
+    // read when the setting is missing.
+    expect((await put({ pkgManagerConfigs: {} })).status).toBe(200);
+    const cleared = await (await app.request(`/api/systems/${id}`)).json();
+    expect(cleared.system.autoHideKeptBackUpdates).toBe(0);
+    expect(cleared.system.pkgManagerConfigs?.apt?.autoHideKeptBackUpdates).not.toBe(true);
+
     expect((await put({ disabledPkgManagers: "apt" })).status).toBe(400);
     expect((await app.request("/api/systems/9999/package-managers", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ disabledPkgManagers: [] }),
     })).status).toBe(404);
+  });
+
+  test("turns APT auto-hide off when a system's settings are saved without it", async () => {
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const credentialId = createSystemCredential("root");
+    const created = await app.request("/api/systems", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "legacy", hostname: "legacy.local", port: 22, credentialId,
+        hostKeyVerificationEnabled: false, checkForUpdates: false,
+        pkgManagerConfigs: { apt: { autoHideKeptBackUpdates: true } },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const { id } = await created.json();
+    const detail = async () => (await (await app.request(`/api/systems/${id}`)).json()).system;
+    expect((await detail()).autoHideKeptBackUpdates).toBe(1);
+
+    const res = await app.request(`/api/systems/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "legacy", hostname: "legacy.local", port: 22, credentialId,
+        hostKeyVerificationEnabled: false, pkgManagerConfigs: {},
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect((await detail()).autoHideKeptBackUpdates).toBe(0);
+  });
+
+  test("changes no script override when one in the request is invalid", async () => {
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const id = getDb().insert(systems).values({
+      name: "overrides", hostname: "overrides.local", username: "root",
+    }).returning({ id: systems.id }).get().id;
+    const pre = createScript({
+      name: "pre", type: "system", operation: "pre_upgrade", pkgManager: null,
+      steps: [{ label: "Run", command: "true" }],
+    });
+
+    const res = await app.request(`/api/systems/${id}/script-overrides`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scriptOverrides: { "system/pre_upgrade": pre.id, "system/post_upgrade": "deleted-script" } }),
+    });
+    expect(res.status).toBe(400);
+    expect(getSystemOverrides(id)).toEqual({});
+
+    // A value that is not a script ID is refused, not taken for a removal.
+    setSystemOverrides(id, { "system/pre_upgrade": pre.id });
+    const post = createScript({
+      name: "post", type: "system", operation: "post_upgrade", pkgManager: null,
+      steps: [{ label: "Run", command: "true" }],
+    });
+    const typed = await app.request(`/api/systems/${id}/script-overrides`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scriptOverrides: { "system/pre_upgrade": false, "system/post_upgrade": post.id } }),
+    });
+    expect(typed.status).toBe(400);
+    expect(getSystemOverrides(id)).toEqual({ "system/pre_upgrade": pre.id });
   });
 
   test("does not expose the removed Upgrade All grouping routes", async () => {
@@ -726,6 +805,31 @@ describe("systems reorder route", () => {
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body.error).toContain("already exists");
+  });
+
+  test("leaves the first check of a new system for later when asked to", async () => {
+    const checkUpdates = vi.spyOn(updateService, "checkUpdates").mockResolvedValue([]);
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const credentialId = createSystemCredential("root");
+    const create = (name: string, extra: Record<string, unknown> = {}) => app.request("/api/systems", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name, hostname: `${name}.local`, port: 22, credentialId, hostKeyVerificationEnabled: false, ...extra,
+      }),
+    });
+
+    expect((await create("later", { checkForUpdates: false })).status).toBe(201);
+    expect(checkUpdates).not.toHaveBeenCalled();
+
+    const res = await create("now");
+    expect(res.status).toBe(201);
+    expect(checkUpdates).toHaveBeenCalledWith((await res.json()).id);
+
+    expect((await create("bad", { checkForUpdates: "no" })).status).toBe(400);
+    expect(listSystems().some((system) => system.name === "bad")).toBe(false);
+    checkUpdates.mockRestore();
   });
 
   test("allows creating a system without a validated host-key token", async () => {

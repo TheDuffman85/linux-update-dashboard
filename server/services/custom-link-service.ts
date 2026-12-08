@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { customLinks, systemCustomLinks, systems } from "../db/schema";
 import {
@@ -20,7 +20,10 @@ export interface CustomLink {
 
 /** A link as the Custom links page lists it, with the systems that offer it. */
 export interface CustomLinkSummary extends CustomLink {
+  /** The systems it is assigned to, or all of them when it is starred. */
   systems: Array<{ id: number; name: string }>;
+  /** Those of `systems` whose values do not make a valid URL: their menus leave it out. */
+  unusableOn: Array<{ id: number; name: string }>;
 }
 
 /** A link as a system's menu offers it, with the system's values filled in. */
@@ -78,15 +81,28 @@ function offers(link: CustomLink, choices: Map<number, boolean> | undefined): bo
 export function listCustomLinks(): CustomLinkSummary[] {
   const links = listAllLinks();
   const allSystems = getDb()
-    .select({ id: systems.id, name: systems.name })
+    .select({
+      id: systems.id,
+      name: systems.name,
+      hostname: systems.hostname,
+      port: systems.port,
+      username: systems.username,
+    })
     .from(systems)
     .orderBy(asc(sql`${systems.name} COLLATE NOCASE`), asc(systems.id))
     .all();
   const choices = getChoices(allSystems.map((system) => system.id));
-  return links.map((link) => ({
-    ...link,
-    systems: allSystems.filter((system) => offers(link, choices.get(system.id))),
-  }));
+  return links.map((link) => {
+    const offeredOn = allSystems.filter((system) => offers(link, choices.get(system.id)));
+    return {
+      ...link,
+      // The assignments, so the chooser keeps them even where the link cannot open.
+      systems: offeredOn.map(({ id, name }) => ({ id, name })),
+      unusableOn: offeredOn
+        .filter((system) => expandCustomLinkUrl(link.url, system) === null)
+        .map(({ id, name }) => ({ id, name })),
+    };
+  });
 }
 
 export function getCustomLink(id: number): CustomLink | null {
@@ -166,7 +182,8 @@ export function listSystemCustomLinks(target: SystemLinkTarget): SystemCustomLin
 
 /**
  * Sets which of the other links a system offers. Links on all systems are always
- * offered and get no row, so the system keeps following the star when it changes.
+ * offered and cannot be chosen here, so their rows stay as they are: a choice made
+ * before a link was put on all systems comes back when it is taken off again.
  */
 export function setSystemCustomLinks(systemId: number, linkIds: number[]): void {
   const links = listAllLinks();
@@ -175,10 +192,17 @@ export function setSystemCustomLinks(systemId: number, linkIds: number[]): void 
   for (const id of wanted) {
     if (!known.has(id)) throw new CustomLinkNotFoundError();
   }
+  const choosable = links.filter((link) => !link.isDefault);
+  if (choosable.length === 0) return;
   getDb().transaction((tx) => {
-    tx.delete(systemCustomLinks).where(eq(systemCustomLinks.systemId, systemId)).run();
-    const rows = links
-      .filter((link) => !link.isDefault && wanted.has(link.id))
+    tx.delete(systemCustomLinks)
+      .where(and(
+        eq(systemCustomLinks.systemId, systemId),
+        inArray(systemCustomLinks.linkId, choosable.map((link) => link.id)),
+      ))
+      .run();
+    const rows = choosable
+      .filter((link) => wanted.has(link.id))
       .map((link) => ({ systemId, linkId: link.id, enabled: true }));
     if (rows.length > 0) tx.insert(systemCustomLinks).values(rows).run();
   });

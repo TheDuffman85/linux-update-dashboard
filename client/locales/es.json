@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "El nombre del archivo contiene caracteres que no se pueden usar en una regla de sudoers.",
   "components.repositorySources.editBlocked.redacted": "Contiene credenciales ocultas; edítalo en el host para no perderlas.",
   "components.repositorySources.editBlocked.tooLarge": "Supera los 64 KiB; edítalo en el host.",
-  "components.repositorySources.editBlocked.truncated": "Demasiado grande para editarlo desde el panel."
+  "components.repositorySources.editBlocked.truncated": "Demasiado grande para editarlo desde el panel.",
+  "common.tryAgain": "Reintentar",
+  "components.systemForm.scriptsLoadFailed": "No se pudieron cargar los scripts ni las definiciones de gestores de paquetes, así que aún no se puede guardar.",
+  "components.systemForm.checkAfterSaving": "Buscar actualizaciones después de guardar",
+  "components.systemForm.checkAfterSavingDescription": "Desactívalo para configurar primero los gestores de paquetes y los scripts. Después puedes iniciar la primera comprobación desde la página del sistema.",
+  "pages.customLinks.unusableCount": "No válido en {count}",
+  "pages.customLinks.unusableOnNames": "Omitido en {names}: sus valores no forman una URL válida."
 }

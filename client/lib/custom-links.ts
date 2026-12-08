@@ -29,8 +29,10 @@ export interface CustomLink {
   isDefault: boolean;
   createdAt: string;
   updatedAt: string;
-  /** The systems that offer the link. */
+  /** The systems the link is assigned to, or all of them when it is starred. */
   systems: Array<{ id: number; name: string }>;
+  /** Those of `systems` whose values do not make a valid URL: their menus leave it out. */
+  unusableOn: Array<{ id: number; name: string }>;
 }
 
 /** A link in a system's menu, with the system's values filled in. */

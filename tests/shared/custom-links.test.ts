@@ -65,13 +65,18 @@ describe("custom link URLs", () => {
     expect(expandCustomLinkUrl("https://{{hostname}}/", v6)).toBe("https://[fd00::1]/");
     expect(expandCustomLinkUrl("https://[{{hostname}}]/", v6)).toBe("https://[fd00::1]/");
     expect(expandCustomLinkUrl("https://nms/device/{{hostname}}", v6)).toBe("https://nms/device/fd00%3A%3A1");
-    expect(expandCustomLinkUrl("https://{{hostname}}/", { ...system, hostname: "fe80::1%eth0" }))
-      .toBe("https://[fe80::1%25eth0]/");
+    // Browsers' URL parser refuses a zone in the host, so such a link is left out.
+    expect(expandCustomLinkUrl("https://{{hostname}}/", { ...system, hostname: "fe80::1%eth0" })).toBeNull();
     expect(URL.canParse(expandCustomLinkUrl("https://{{hostname}}:8443/", v6) ?? "")).toBe(true);
   });
 
   test("refuses a URL whose scheme is not allowed", () => {
     expect(expandCustomLinkUrl("javascript:alert({{id}})", system)).toBeNull();
     expect(expandCustomLinkUrl("{{name}}", { ...system, name: "javascript:alert(1)" })).toBeNull();
+  });
+
+  test("refuses a URL that a system's values make unparsable", () => {
+    expect(expandCustomLinkUrl("https://{{name}}/logs", { ...system, name: "Web Server" })).toBeNull();
+    expect(expandCustomLinkUrl("https://{{name}}/logs", { ...system, name: "web" })).toBe("https://web/logs");
   });
 });

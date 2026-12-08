@@ -186,12 +186,26 @@ export function CustomLinkEditor({
   );
 }
 
-function systemsSummary(link: CustomLink, t: ReturnType<typeof useI18n>["t"]): string {
-  if (link.systems.length === 0) return t("pages.customLinks.notOnAnySystem");
-  const names = link.systems.map((system) => system.name);
+/**
+ * The systems whose menus offer the link. One assigned to a system whose values
+ * do not make a valid URL stays assigned, but its menu leaves the link out.
+ */
+function usableSystems(link: CustomLink): CustomLink["systems"] {
+  const unusable = new Set(link.unusableOn.map((system) => system.id));
+  return link.systems.filter((system) => !unusable.has(system.id));
+}
+
+function listNames(systems: CustomLink["systems"], t: ReturnType<typeof useI18n>["t"]): string {
+  const names = systems.map((system) => system.name);
   const visible = names.slice(0, 3).join(", ");
   const extra = names.length > 3 ? t("pages.customLinks.andCountMore", { count: names.length - 3 }) : "";
-  return t("pages.customLinks.offeredOnNames", { names: `${visible}${extra}` });
+  return `${visible}${extra}`;
+}
+
+function systemsSummary(link: CustomLink, t: ReturnType<typeof useI18n>["t"]): string {
+  const usable = usableSystems(link);
+  if (usable.length === 0) return t("pages.customLinks.notOnAnySystem");
+  return t("pages.customLinks.offeredOnNames", { names: listNames(usable, t) });
 }
 
 export default function CustomLinks() {
@@ -303,12 +317,19 @@ export default function CustomLinks() {
                       <h2 className="text-sm font-semibold truncate">{link.name}</h2>
                       {link.isDefault && <Badge variant="success" small>{t("pages.customLinks.allSystems")}</Badge>}
                       <span title={systemsSummary(link, t)}>
-                        <Badge variant={link.systems.length > 0 ? "info" : "muted"} small>
-                          {link.systems.length === 1
+                        <Badge variant={usableSystems(link).length > 0 ? "info" : "muted"} small>
+                          {usableSystems(link).length === 1
                             ? t("pages.customLinks.oneSystem")
-                            : t("pages.customLinks.countSystems", { count: link.systems.length })}
+                            : t("pages.customLinks.countSystems", { count: usableSystems(link).length })}
                         </Badge>
                       </span>
+                      {link.unusableOn.length > 0 && (
+                        <span title={t("pages.customLinks.unusableOnNames", { names: listNames(link.unusableOn, t) })}>
+                          <Badge variant="warning" small>
+                            {t("pages.customLinks.unusableCount", { count: link.unusableOn.length })}
+                          </Badge>
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                       {link.description || t("pages.customLinks.noDescription")}
@@ -395,7 +416,7 @@ export default function CustomLinks() {
         title={t("pages.customLinks.deleteLink")}
         message={t("pages.customLinks.deleteLinkMessage", {
           name: deleteTarget?.name ?? "",
-          count: deleteTarget?.systems.length ?? 0,
+          count: deleteTarget ? usableSystems(deleteTarget).length : 0,
         })}
         confirmLabel={t("pages.customLinks.delete")}
         danger

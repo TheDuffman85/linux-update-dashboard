@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "يحتوي اسم الملف على أحرف لا يمكن استخدامها في قاعدة sudoers.",
   "components.repositorySources.editBlocked.redacted": "يحتوي على بيانات اعتماد مخفية؛ عدّله على المضيف حتى لا تُفقد.",
   "components.repositorySources.editBlocked.tooLarge": "أكبر من 64 كيلوبايت؛ عدّله على المضيف.",
-  "components.repositorySources.editBlocked.truncated": "كبير جدًا لتعديله من لوحة التحكم."
+  "components.repositorySources.editBlocked.truncated": "كبير جدًا لتعديله من لوحة التحكم.",
+  "common.tryAgain": "إعادة المحاولة",
+  "components.systemForm.scriptsLoadFailed": "تعذّر تحميل البرامج النصية وتعريفات مديري الحزم، لذلك لا يمكن الحفظ بعد.",
+  "components.systemForm.checkAfterSaving": "التحقق من التحديثات بعد الحفظ",
+  "components.systemForm.checkAfterSavingDescription": "أوقف هذا الخيار لإعداد مديري الحزم والبرامج النصية أولاً، ثم يمكنك بدء التحقق الأول من صفحة النظام.",
+  "pages.customLinks.unusableCount": "غير صالح على {count}",
+  "pages.customLinks.unusableOnNames": "محذوف على {names}: قيمها لا تكوّن عنوان URL صالحًا."
 }

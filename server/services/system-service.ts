@@ -1310,9 +1310,9 @@ export function updateSystemPackageManagers(
   }
   if (data.pkgManagerConfigs !== undefined) {
     values.pkgManagerConfigs = serializePackageManagerConfigs(data.pkgManagerConfigs, listPackageManagerDefinitions());
-    // The column older code reads, kept in step with APT's setting.
-    const aptAutoHide = getAptAutoHideKeptBackUpdates(data.pkgManagerConfigs);
-    if (aptAutoHide !== undefined) values.autoHideKeptBackUpdates = aptAutoHide ? 1 : 0;
+    // The column older code reads, kept in step with APT's setting. It is also read
+    // when APT's setting is missing, so a replacement without it turns it off.
+    values.autoHideKeptBackUpdates = getAptAutoHideKeptBackUpdates(data.pkgManagerConfigs) === true ? 1 : 0;
   }
   if (data.pkgManagerSecretRefs !== undefined) {
     values.pkgManagerSecretRefs = serializePackageManagerSecretRefs(data.pkgManagerSecretRefs, listPackageManagerDefinitions());

@@ -11,6 +11,7 @@ import {
 import { getSystemPackageManagers, managersInScriptOverrides } from "../../lib/system-package-managers";
 import type { System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
+import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 
 const SCRIPT_OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   detect: "pages.scripts.operation.detect",
@@ -76,7 +77,10 @@ export function SystemScriptsForm({
   loading?: boolean;
 }) {
   const { t } = useI18n();
-  const { data: scriptsData } = useScripts();
+  const scripts = useScripts();
+  const scriptsData = scripts.data;
+  // Without the scripts there is nothing to choose from, so nothing to save yet.
+  const scriptsLoaded = scriptsData !== undefined;
   const initialOverrides = system.scriptOverrides ?? {};
   const [scriptOverrides, setScriptOverrides] = useState<Record<string, string>>(initialOverrides);
 
@@ -136,6 +140,7 @@ export function SystemScriptsForm({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!scriptsLoaded) return;
     onSubmit(getScriptOverrideChanges(initialOverrides, scriptOverrides));
   };
 
@@ -149,6 +154,8 @@ export function SystemScriptsForm({
       <p className="text-xs text-slate-400">
         {t("components.systemScripts.description")}
       </p>
+
+      <ScriptDefinitionsLoadError scripts={scripts} />
 
       <div className="rounded-lg border border-border p-3 space-y-3">
         <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -268,7 +275,7 @@ export function SystemScriptsForm({
         </button>
         <button
           type="submit"
-          disabled={loading || !scriptsData}
+          disabled={loading || !scriptsLoaded}
           className="px-4 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50"
         >
           {loading ? <span className="spinner spinner-sm" /> : t("common.save")}

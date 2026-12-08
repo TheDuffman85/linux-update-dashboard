@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useToast } from "../../context/ToastContext";
 import { CredentialForm } from "../credentials/CredentialForm";
 import { Modal } from "../Modal";
+import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 import { useCreateCredential, useCredentials, type CredentialKind } from "../../lib/credentials";
 import {
   getLegacyCustomConfigKey,
@@ -12,7 +13,7 @@ import {
   type PackageManagerConfigs,
   type PackageManagerSecretRefs,
 } from "../../lib/package-manager-configs";
-import { useScripts } from "../../lib/scripts";
+import { useScripts, type CustomPackageManagerDefinition } from "../../lib/scripts";
 import { getSystemPackageManagers, managersInScriptOverrides } from "../../lib/system-package-managers";
 import type { System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
@@ -22,6 +23,35 @@ export interface SystemPackageManagersData {
   disabledPkgManagers: string[];
   pkgManagerConfigs: PackageManagerConfigs;
   pkgManagerSecretRefs: PackageManagerSecretRefs;
+}
+
+/**
+ * Fills in each given custom manager's non-secret entries, with their defaults where
+ * unset. They are merged into the manager's settings, so a built-in one such as
+ * deb-get's pinned-update setting is kept.
+ */
+export function withCustomManagerDefaults(
+  configs: PackageManagerConfigs,
+  managers: Pick<CustomPackageManagerDefinition, "name" | "configEntries">[],
+): PackageManagerConfigs {
+  const next: PackageManagerConfigs = { ...configs };
+  for (const manager of managers) {
+    if (manager.configEntries.length === 0) continue;
+    const value = next[manager.name];
+    const current = value && typeof value === "object" && !Array.isArray(value)
+      ? value as CustomPackageManagerConfig
+      : {};
+    const merged: CustomPackageManagerConfig = { ...current };
+    for (const entry of manager.configEntries) {
+      if (entry.secret) continue;
+      // Stored under the key without the manager's prefix, as the settings are read.
+      const storedKey = getLegacyCustomConfigKey(manager.name, entry.key);
+      merged[storedKey] = current[entry.key] ?? current[storedKey] ?? entry.defaultValue;
+      if (storedKey !== entry.key) delete merged[entry.key];
+    }
+    next[manager.name] = merged;
+  }
+  return next;
 }
 
 /** The system's package managers: which ones are on, and their settings. */
@@ -46,7 +76,10 @@ export function SystemPackageManagersForm({
 }) {
   const { t } = useI18n();
   const { addToast } = useToast();
-  const { data: scriptsData } = useScripts();
+  const scripts = useScripts();
+  const scriptsData = scripts.data;
+  // Without the definitions, custom managers' settings would be saved as empty.
+  const definitionsLoaded = scriptsData !== undefined;
   const { data: allCredentials } = useCredentials();
   const createCredential = useCreateCredential();
   const secretCredentials =
@@ -133,26 +166,16 @@ export function SystemPackageManagersForm({
     });
   };
 
-  const packageManagerConfigsWithCustomDefaults = (): PackageManagerConfigs => {
-    const next: PackageManagerConfigs = { ...pkgManagerConfigs };
-    for (const manager of customPackageManagers) {
-      if (!visiblePackageManagers.includes(manager.name)) continue;
-      if (!isManagerEnabled(manager.name) || manager.configEntries.length === 0) continue;
-      const current = next[manager.name] && typeof next[manager.name] === "object" && !Array.isArray(next[manager.name])
-        ? next[manager.name] as CustomPackageManagerConfig
-        : {};
-      next[manager.name] = Object.fromEntries(
-        manager.configEntries.filter((entry) => !entry.secret).map((entry) => [
-          entry.key,
-          current[entry.key] ?? current[getLegacyCustomConfigKey(manager.name, entry.key)] ?? entry.defaultValue,
-        ]),
-      );
-    }
-    return next;
-  };
+  const packageManagerConfigsWithCustomDefaults = (): PackageManagerConfigs =>
+    withCustomManagerDefaults(
+      pkgManagerConfigs,
+      customPackageManagers.filter((manager) =>
+        visiblePackageManagers.includes(manager.name) && isManagerEnabled(manager.name)),
+    );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!definitionsLoaded) return;
     onSubmit({
       disabledPkgManagers: [...disabledManagers],
       pkgManagerConfigs: normalizePackageManagerConfigs(
@@ -195,6 +218,8 @@ export function SystemPackageManagersForm({
         <p className="text-xs text-slate-400">
           Enable package managers for this system and adjust manager-specific behavior where it is useful.
         </p>
+
+        <ScriptDefinitionsLoadError scripts={scripts} />
 
         {visiblePackageManagers.length === 0 && (
           <div className="rounded-lg border border-dashed border-border bg-slate-50 px-3 py-2 text-sm text-slate-500 dark:bg-slate-900/60 dark:text-slate-400">
@@ -568,7 +593,7 @@ export function SystemPackageManagersForm({
           </button>
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !definitionsLoaded}
             className="px-4 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50"
           >
             {loading ? <span className="spinner spinner-sm" /> : t("common.save")}

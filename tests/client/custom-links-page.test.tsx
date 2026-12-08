@@ -33,6 +33,7 @@ const link = (overrides: Record<string, unknown>) => ({
   createdAt: "",
   updatedAt: "",
   systems: [],
+  unusableOn: [],
   ...overrides,
 });
 

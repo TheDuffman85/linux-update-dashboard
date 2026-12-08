@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "文件名包含无法用于 sudoers 规则的字符。",
   "components.repositorySources.editBlocked.redacted": "包含已隐藏的凭据；请在主机上编辑以免丢失。",
   "components.repositorySources.editBlocked.tooLarge": "大于 64 KiB；请在主机上编辑。",
-  "components.repositorySources.editBlocked.truncated": "文件过大，无法在仪表板中编辑。"
+  "components.repositorySources.editBlocked.truncated": "文件过大，无法在仪表板中编辑。",
+  "common.tryAgain": "重试",
+  "components.systemForm.scriptsLoadFailed": "无法加载脚本和包管理器定义，因此暂时无法保存。",
+  "components.systemForm.checkAfterSaving": "保存后检查更新",
+  "components.systemForm.checkAfterSavingDescription": "关闭此项可先设置包管理器和脚本，之后可在系统页面上启动首次检查。",
+  "pages.customLinks.unusableCount": "在 {count} 个系统上无效",
+  "pages.customLinks.unusableOnNames": "在 {names} 上被省略：其值无法构成有效的 URL。"
 }
