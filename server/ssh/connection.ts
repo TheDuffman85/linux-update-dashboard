@@ -16,11 +16,22 @@ import {
 import {
   MAX_PROXY_JUMP_DEPTH,
   getSystem,
+  persistTrustedHostKey,
 } from "../services/system-service";
 import type { ApprovedHostKeyInput } from "../services/system-connection-validation";
 import type { SecretInput } from "./secret-input";
 
 const { Client: SshClient, utils } = ssh2;
+
+/**
+ * Test-only escape hatch: `run.sh test` sets LUDASH_TEST_MODE, and with
+ * LUDASH_TEST_AUTO_APPROVE_HOST_KEYS=true every host key that would need
+ * approval (unknown or changed) is trusted automatically. The test containers
+ * get fresh host keys on every rebuild, so approving them by hand gets old.
+ */
+export function isHostKeyAutoApproveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.LUDASH_TEST_MODE === "true" && env.LUDASH_TEST_AUTO_APPROVE_HOST_KEYS === "true";
+}
 
 // Non-interactive SSH sessions often have a minimal PATH; force C locale so
 // package-manager output is always in English for reliable parsing.
@@ -535,6 +546,40 @@ export class SSHConnectionManager {
     };
   }
 
+  private autoApproveHostKey(
+    hop: ResolvedSSHHop,
+    key: Buffer,
+    reason: "missing" | "mismatch"
+  ): void {
+    const challenge = this.createHostKeyChallenge(hop, key, reason);
+    const stored = hop.systemId ? getSystem(hop.systemId) : undefined;
+    // Only persist for a saved system whose stored address is the one being
+    // reached; an unsaved or edited-but-not-saved address is trusted for this
+    // connection only.
+    const persisted =
+      !!stored && stored.hostname === hop.hostname && stored.port === hop.port;
+    if (persisted) {
+      try {
+        persistTrustedHostKey(stored.id, challenge);
+      } catch (error) {
+        logger.warn("Failed to persist auto-approved SSH host key", {
+          systemId: stored.id,
+          error: getSSHErrorMessage(error),
+        });
+      }
+    }
+    logger.warn("SSH host key auto-approved (LUDASH_TEST_AUTO_APPROVE_HOST_KEYS)", {
+      systemId: hop.systemId,
+      hopRole: hop.role,
+      host: hop.hostname,
+      port: hop.port,
+      reason,
+      algorithm: challenge.algorithm,
+      fingerprintSha256: challenge.fingerprintSha256,
+      persisted,
+    });
+  }
+
   private async connectSingleHop(
     hop: ResolvedSSHHop,
     hopIndex: number,
@@ -561,6 +606,11 @@ export class SSHConnectionManager {
       const currentKey = key.toString("base64");
       const expectedKey = approvedHostKey?.rawKey || hop.trustedHostKey;
       if (expectedKey && expectedKey === currentKey) return true;
+
+      if (isHostKeyAutoApproveEnabled()) {
+        this.autoApproveHostKey(hop, key, expectedKey ? "mismatch" : "missing");
+        return true;
+      }
 
       hostKeyError = new HostKeyVerificationError([
         this.createHostKeyChallenge(

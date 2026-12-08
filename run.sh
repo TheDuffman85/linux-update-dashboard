@@ -171,8 +171,16 @@ cd "$PROJECT_ROOT" || exit 1
 
 ensure_native_dependencies
 
+# LUDASH_TEST_MODE is owned by this script: only `run.sh test` turns on
+# test-only behavior such as LUDASH_TEST_AUTO_APPROVE_HOST_KEYS.
+unset LUDASH_TEST_MODE
+
 if [ "$MODE" == "test" ]; then
     log "Starting in TEST mode..."
+    export LUDASH_TEST_MODE=true
+    if [ "$LUDASH_TEST_AUTO_APPROVE_HOST_KEYS" == "true" ]; then
+        log "SSH host keys will be auto-approved (LUDASH_TEST_AUTO_APPROVE_HOST_KEYS=true)."
+    fi
 
     if ! command -v docker &> /dev/null; then
         log "Error: 'docker' is not installed."
