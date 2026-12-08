@@ -23,6 +23,7 @@ import {
   type HostKeyStatus,
 } from "../../lib/host-key-status";
 import { useScripts } from "../../lib/scripts";
+import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 import { PACKAGE_MANAGER_ORDER } from "../../lib/system-package-managers";
 import { useI18n } from "../../lib/i18n";
 
@@ -47,6 +48,8 @@ interface SystemFormData {
   readOnly?: boolean;
   scriptOverrides?: Record<string, string | null | undefined>;
   sourceSystemId?: number;
+  /** For a new system: false leaves the first check for later. */
+  checkForUpdates?: boolean;
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
@@ -92,7 +95,12 @@ export function SystemForm({
   const createCredential = useCreateCredential();
   const { data: allCredentials } = useCredentials();
   const { data: allSystems } = useSystems();
-  const { data: scriptsData } = useScripts();
+  const scripts = useScripts();
+  const scriptsData = scripts.data;
+  // A duplicate takes over its source's package manager settings and script
+  // overrides, which are sent as read against the definitions: without them,
+  // they would be sent empty.
+  const waitsForDefinitions = systemId === undefined && sourceSystemId !== undefined && !scriptsData;
   const { addToast } = useToast();
   const credentials =
     allCredentials?.filter((credential) =>
@@ -134,6 +142,7 @@ export function SystemForm({
         : {});
   const [hidden, setHidden] = useState(initial?.hidden === true);
   const [readOnly, setReadOnly] = useState(initial?.readOnly === true);
+  const [checkForUpdates, setCheckForUpdates] = useState(true);
   const [repositorySourceEditingEnabled, setRepositorySourceEditingEnabled] = useState(
     initial?.repositorySourceEditingEnabled === true
   );
@@ -230,6 +239,7 @@ export function SystemForm({
   ]);
 
   const submitForm = () => {
+    if (waitsForDefinitions) return;
     const validationError = validateSystemForm({
       name,
       hostname,
@@ -287,6 +297,9 @@ export function SystemForm({
           ),
         }
         : {}),
+      // Package managers and scripts are set in their own dialogs once the system
+      // exists, so a new one can wait with its first check until they are.
+      ...(systemId === undefined ? { checkForUpdates } : {}),
       sourceSystemId,
     });
   };
@@ -867,6 +880,26 @@ export function SystemForm({
           </label>
         )}
 
+        {sourceSystemId !== undefined && <ScriptDefinitionsLoadError scripts={scripts} />}
+
+        {systemId === undefined && (
+          <label className="flex items-start gap-3 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checkForUpdates}
+              onChange={(e) => setCheckForUpdates(e.target.checked)}
+              className="rounded mt-0.5"
+            />
+            <span className="min-w-0">
+              <span className="block text-slate-700 dark:text-slate-200">
+                {t("components.systemForm.checkAfterSaving")}
+              </span>
+              <span className="block text-xs text-slate-400 mt-0.5">
+                {t("components.systemForm.checkAfterSavingDescription")}
+              </span>
+            </span>
+          </label>
+        )}
 
         {testResult && (
           <div className={`p-3 rounded-lg text-sm ${testResult.success ? "bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400" : "bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400"}`}>
@@ -917,7 +950,7 @@ export function SystemForm({
             </button>
             <button
               type="submit"
-              disabled={loading || credentialId <= 0}
+              disabled={loading || credentialId <= 0 || waitsForDefinitions}
               className="px-4 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50"
             >
               {loading ? <span className="spinner spinner-sm" /> : t("common.save")}

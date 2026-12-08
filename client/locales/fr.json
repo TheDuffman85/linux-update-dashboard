@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "Le nom du fichier contient des caractères inutilisables dans une règle sudoers.",
   "components.repositorySources.editBlocked.redacted": "Contient des identifiants masqués ; modifiez-le sur l'hôte pour ne pas les perdre.",
   "components.repositorySources.editBlocked.tooLarge": "Plus de 64 Kio ; modifiez-le sur l'hôte.",
-  "components.repositorySources.editBlocked.truncated": "Trop volumineux pour être modifié depuis le tableau de bord."
+  "components.repositorySources.editBlocked.truncated": "Trop volumineux pour être modifié depuis le tableau de bord.",
+  "common.tryAgain": "Réessayer",
+  "components.systemForm.scriptsLoadFailed": "Les scripts et les définitions des gestionnaires de paquets n'ont pas pu être chargés ; l'enregistrement n'est donc pas encore possible.",
+  "components.systemForm.checkAfterSaving": "Rechercher des mises à jour après l'enregistrement",
+  "components.systemForm.checkAfterSavingDescription": "Désactivez cette option pour configurer d'abord les gestionnaires de paquets et les scripts. Vous pourrez ensuite lancer la première vérification depuis la page du système.",
+  "pages.customLinks.unusableCount": "Invalide sur {count}",
+  "pages.customLinks.unusableOnNames": "Omis sur {names} : leurs valeurs ne donnent pas une URL valide."
 }

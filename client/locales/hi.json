@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "फ़ाइल नाम में ऐसे अक्षर हैं जिन्हें sudoers नियम में उपयोग नहीं किया जा सकता।",
   "components.repositorySources.editBlocked.redacted": "इसमें छिपाए गए क्रेडेंशियल हैं; उन्हें खोने से बचाने के लिए इसे होस्ट पर संपादित करें।",
   "components.repositorySources.editBlocked.tooLarge": "64 KiB से बड़ी है; इसे होस्ट पर संपादित करें।",
-  "components.repositorySources.editBlocked.truncated": "डैशबोर्ड से संपादित करने के लिए बहुत बड़ी है।"
+  "components.repositorySources.editBlocked.truncated": "डैशबोर्ड से संपादित करने के लिए बहुत बड़ी है।",
+  "common.tryAgain": "फिर से प्रयास करें",
+  "components.systemForm.scriptsLoadFailed": "स्क्रिप्ट और पैकेज मैनेजर परिभाषाएँ लोड नहीं हो सकीं, इसलिए अभी सहेजा नहीं जा सकता।",
+  "components.systemForm.checkAfterSaving": "सहेजने के बाद अपडेट जाँचें",
+  "components.systemForm.checkAfterSavingDescription": "पहले पैकेज मैनेजर और स्क्रिप्ट सेट करने के लिए इसे बंद करें। फिर आप सिस्टम के पेज से पहली जाँच शुरू कर सकते हैं।",
+  "pages.customLinks.unusableCount": "{count} पर अमान्य",
+  "pages.customLinks.unusableOnNames": "{names} पर छोड़ा गया: उनके मानों से मान्य URL नहीं बनता।"
 }

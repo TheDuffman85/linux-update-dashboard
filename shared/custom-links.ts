@@ -154,7 +154,7 @@ function fillHostname(hostname: string, prefix: string): string {
 /**
  * Fills a link's placeholders with a system's values, URL-encoded. An IPv6
  * hostname in the host part of the URL is bracketed instead. Null when the
- * result is not a link that may be opened.
+ * result is not a link that may be opened or does not parse as a URL.
  */
 export function expandCustomLinkUrl(url: string, values: CustomLinkValues): string | null {
   const expanded = url.replace(PLACEHOLDER_PATTERN, (match, name: string, offset: number) => {
@@ -162,5 +162,6 @@ export function expandCustomLinkUrl(url: string, values: CustomLinkValues): stri
     const value = String(values[name] ?? "");
     return name === "hostname" ? fillHostname(value, url.slice(0, offset)) : encodeURIComponent(value);
   });
-  return isAllowedScheme(expanded) ? expanded : null;
+  // A value can make the link unparsable, such as a name with a space in the host.
+  return isAllowedScheme(expanded) && URL.canParse(expanded) ? expanded : null;
 }

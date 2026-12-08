@@ -21,6 +21,7 @@ import {
   clearPackageInfoCache,
   fetchPackageInfo,
   getPackageInfoVersion,
+  invalidatePackageInfoCache,
   listPackageInfoManagers,
   PackageInfoError,
 } from "../services/package-info-service";
@@ -1009,6 +1010,10 @@ systems.post("/", async (c) => {
   if (body.sourceSystemId !== undefined && body.sourceSystemId !== null && !sourceIdCandidate) {
     return c.json({ error: "sourceSystemId must be a positive integer" }, 400);
   }
+  if (body.checkForUpdates !== undefined && typeof body.checkForUpdates !== "boolean") {
+    return c.json({ error: "checkForUpdates must be a boolean" }, 400);
+  }
+  const checkForUpdates = body.checkForUpdates !== false;
   const parsedConfig = parseConnectionConfig(body);
   if (!parsedConfig.config) {
     return c.json({ error: parsedConfig.error || "Invalid connection config" }, 400);
@@ -1100,14 +1105,17 @@ systems.post("/", async (c) => {
 
   logApiTokenSystemChange(c, "system created", systemId);
 
-  // Trigger initial check in background
   await notificationRuntime.syncSystemState(systemId);
-  updateService.checkUpdates(systemId).catch((error) => {
-    logger.error("Initial update check failed after system creation", {
-      systemId,
-      error: String(error),
+  // The first check runs in the background, unless the caller wants to set up the
+  // system's package managers and scripts before anything runs on it.
+  if (checkForUpdates) {
+    updateService.checkUpdates(systemId).catch((error) => {
+      logger.error("Initial update check failed after system creation", {
+        systemId,
+        error: String(error),
+      });
     });
-  });
+  }
 
   return c.json({ id: systemId }, 201);
 });
@@ -1256,8 +1264,12 @@ systems.put("/:id", async (c) => {
         autoHideKeptBackUpdates,
       );
     }
+    // The legacy column is read when APT's setting is missing, so configs sent
+    // without it turn it off rather than leaving an older value in force.
     const effectiveAutoHideKeptBackUpdates =
-      getAptAutoHideKeptBackUpdates(pkgManagerConfigs) ?? autoHideKeptBackUpdates;
+      getAptAutoHideKeptBackUpdates(pkgManagerConfigs) ??
+      autoHideKeptBackUpdates ??
+      (pkgManagerConfigs !== undefined ? false : undefined);
     const excludeFromUpgradeAll =
       typeof body.excludeFromUpgradeAll === "boolean" ? body.excludeFromUpgradeAll : undefined;
     const hidden = typeof body.hidden === "boolean" ? body.hidden : undefined;
@@ -1454,6 +1466,9 @@ systems.put("/:id/package-managers", async (c) => {
       : undefined,
   });
   hiddenUpdateService.reconcileCachedKeptBackAutoHide(id);
+  // Secrets reach the lookup on stdin, outside the cache key, so a changed
+  // assignment or setting must not serve details read with the old ones.
+  invalidatePackageInfoCache(id);
   await notificationRuntime.syncSystemState(id);
   return c.json({ status: "ok" });
 });
@@ -1480,7 +1495,10 @@ systems.put("/:id/custom-links", async (c) => {
     }
     throw error;
   }
-  return c.json({ customLinks: customLinkService.listSystemCustomLinks(system) });
+  // The choices are kept while the feature is off, but no link is handed out.
+  return c.json({
+    customLinks: isCustomLinksEnabled() ? customLinkService.listSystemCustomLinks(system) : [],
+  });
 });
 
 systems.post("/:id/dismiss-needs-reboot", async (c) => {

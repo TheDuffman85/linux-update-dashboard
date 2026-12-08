@@ -605,6 +605,7 @@ export function useCreateSystem() {
       readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
       sourceSystemId?: number;
+      checkForUpdates?: boolean;
     }) => apiFetch<{ id: number }>("/systems", { method: "POST", body: JSON.stringify(data) }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["systems"] });

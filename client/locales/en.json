@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "The file name contains characters that cannot be used in a sudoers rule.",
   "components.repositorySources.editBlocked.redacted": "Contains masked credentials; edit it on the host so they are not lost.",
   "components.repositorySources.editBlocked.tooLarge": "Larger than 64 KiB; edit it on the host.",
-  "components.repositorySources.editBlocked.truncated": "Too large to edit from the dashboard."
+  "components.repositorySources.editBlocked.truncated": "Too large to edit from the dashboard.",
+  "common.tryAgain": "Try again",
+  "components.systemForm.scriptsLoadFailed": "The scripts and package manager definitions could not be loaded, so this cannot be saved yet.",
+  "components.systemForm.checkAfterSaving": "Check for updates after saving",
+  "components.systemForm.checkAfterSavingDescription": "Turn this off to set up package managers and scripts first. You can then start the first check from the system's page.",
+  "pages.customLinks.unusableCount": "Invalid on {count}",
+  "pages.customLinks.unusableOnNames": "Left out on {names}: their values do not make a valid URL."
 }

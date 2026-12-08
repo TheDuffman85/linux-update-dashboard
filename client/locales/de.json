@@ -1871,5 +1871,11 @@
   "components.repositorySources.editBlocked.path": "Der Dateiname enthält Zeichen, die in einer sudoers-Regel nicht verwendet werden können.",
   "components.repositorySources.editBlocked.redacted": "Enthält maskierte Zugangsdaten; bearbeite sie auf dem Host, damit sie nicht verloren gehen.",
   "components.repositorySources.editBlocked.tooLarge": "Größer als 64 KiB; bearbeite sie direkt auf dem Host.",
-  "components.repositorySources.editBlocked.truncated": "Zu groß zum Bearbeiten im Dashboard."
+  "components.repositorySources.editBlocked.truncated": "Zu groß zum Bearbeiten im Dashboard.",
+  "common.tryAgain": "Erneut versuchen",
+  "components.systemForm.scriptsLoadFailed": "Die Skripte und Paketmanager-Definitionen konnten nicht geladen werden, daher kann noch nicht gespeichert werden.",
+  "components.systemForm.checkAfterSaving": "Nach dem Speichern nach Updates suchen",
+  "components.systemForm.checkAfterSavingDescription": "Deaktivieren, um zuerst Paketmanager und Skripte einzurichten. Die erste Prüfung kann dann auf der Seite des Systems gestartet werden.",
+  "pages.customLinks.unusableCount": "Ungültig auf {count}",
+  "pages.customLinks.unusableOnNames": "Ausgelassen auf {names}: Ihre Werte ergeben keine gültige URL."
 }

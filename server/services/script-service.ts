@@ -2491,7 +2491,12 @@ export function getSystemOverrides(systemId: number): Record<string, string> {
   return Object.fromEntries(rows.map((row) => [row.operationKey, row.scriptId]));
 }
 
-function validateSystemOverride(operationKey: string, scriptId: string | null | undefined): void {
+function validateSystemOverride(operationKey: string, scriptId: unknown): asserts scriptId is string | null | undefined {
+  // Only an empty value removes an override; anything else that is not a script ID
+  // is refused rather than taken for a removal.
+  if (scriptId !== null && scriptId !== undefined && typeof scriptId !== "string") {
+    throw new Error(`Override for ${operationKey} must be a script ID or null`);
+  }
   const actionScriptId = parseCustomActionKey(operationKey);
   if (actionScriptId) {
     if (!scriptId || scriptId === NO_UPGRADE_SCRIPT) return;
@@ -2522,39 +2527,47 @@ function validateSystemOverride(operationKey: string, scriptId: string | null | 
   }
 }
 
+/** Changes the overrides given and keeps the rest; one invalid entry changes nothing. */
 export function setSystemOverrides(systemId: number, overrides: Record<string, string | null | undefined>): Record<string, string> {
   const db = getDb();
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
-  for (const [operationKey, scriptId] of Object.entries(overrides)) {
-    validateSystemOverride(operationKey, scriptId);
-    db.delete(systemScriptOverrides)
-      .where(and(eq(systemScriptOverrides.systemId, systemId), eq(systemScriptOverrides.operationKey, operationKey)))
-      .run();
-    if (!scriptId) continue;
-    db.insert(systemScriptOverrides)
-      .values({ systemId, operationKey, scriptId, createdAt: now, updatedAt: now })
-      .run();
-  }
-  return getSystemOverrides(systemId);
+  const entries = Object.entries(overrides);
+  return db.transaction(() => {
+    for (const [operationKey, scriptId] of entries) {
+      validateSystemOverride(operationKey, scriptId);
+    }
+    for (const [operationKey, scriptId] of entries) {
+      db.delete(systemScriptOverrides)
+        .where(and(eq(systemScriptOverrides.systemId, systemId), eq(systemScriptOverrides.operationKey, operationKey)))
+        .run();
+      if (!scriptId) continue;
+      db.insert(systemScriptOverrides)
+        .values({ systemId, operationKey, scriptId, createdAt: now, updatedAt: now })
+        .run();
+    }
+    return getSystemOverrides(systemId);
+  });
 }
 
 export function replaceSystemOverrides(systemId: number, overrides: Record<string, string | null | undefined>): Record<string, string> {
   const db = getDb();
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   const entries = Object.entries(overrides);
-  for (const [operationKey, scriptId] of entries) {
-    validateSystemOverride(operationKey, scriptId);
-  }
-  db.delete(systemScriptOverrides)
-    .where(eq(systemScriptOverrides.systemId, systemId))
-    .run();
-  for (const [operationKey, scriptId] of entries) {
-    if (!scriptId) continue;
-    db.insert(systemScriptOverrides)
-      .values({ systemId, operationKey, scriptId, createdAt: now, updatedAt: now })
+  return db.transaction(() => {
+    for (const [operationKey, scriptId] of entries) {
+      validateSystemOverride(operationKey, scriptId);
+    }
+    db.delete(systemScriptOverrides)
+      .where(eq(systemScriptOverrides.systemId, systemId))
       .run();
-  }
-  return getSystemOverrides(systemId);
+    for (const [operationKey, scriptId] of entries) {
+      if (!scriptId) continue;
+      db.insert(systemScriptOverrides)
+        .values({ systemId, operationKey, scriptId, createdAt: now, updatedAt: now })
+        .run();
+    }
+    return getSystemOverrides(systemId);
+  });
 }
 
 /** Drops a system's overrides of the given package managers' scripts. */

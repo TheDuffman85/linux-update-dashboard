@@ -62,7 +62,8 @@ vi.mock("../../client/components/Badge", () => ({
 }));
 
 import { SystemForm } from "../../client/components/systems/SystemForm";
-import { SystemPackageManagersForm } from "../../client/components/systems/SystemPackageManagersForm";
+import { SystemPackageManagersForm, withCustomManagerDefaults } from "../../client/components/systems/SystemPackageManagersForm";
+import { normalizePackageManagerConfigs } from "../../client/lib/package-manager-configs";
 import { getScriptOverrideChanges, SystemScriptsForm } from "../../client/components/systems/SystemScriptsForm";
 import type { ScriptOperation } from "../../client/lib/scripts";
 
@@ -159,6 +160,90 @@ describe("system package manager and script dialogs", () => {
     expect(html).not.toContain("Package Managers");
     expect(html).not.toContain("Optional overrides");
     expect(html).not.toContain("Custom APT");
+  });
+
+  test("offers to leave the first check for later only when adding a system", () => {
+    const form = (systemId?: number) => renderToStaticMarkup(
+      <SystemForm
+        initial={{ name: "Debian", hostname: "debian.local", port: 22, credentialId: 1 }}
+        systemId={systemId}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(form()).toContain("Check for updates after saving");
+    expect(form(1)).not.toContain("Check for updates after saving");
+  });
+
+  test("cannot save either dialog until the definitions are loaded", () => {
+    const saveButton = (html: string) => html.match(/<button type="submit"[^>]*>/)?.[0] ?? "";
+    const render = () => [
+      renderToStaticMarkup(
+        <SystemPackageManagersForm system={managers()} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+      ),
+      renderToStaticMarkup(
+        <SystemScriptsForm system={managers()} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+      ),
+    ];
+
+    for (const html of render()) expect(saveButton(html)).not.toContain(` disabled=""`);
+
+    mockUseScripts.mockReturnValue({ data: undefined, isError: false, isFetching: true, refetch: vi.fn() });
+    for (const html of render()) {
+      expect(saveButton(html)).toContain(` disabled=""`);
+      expect(html).not.toContain("could not be loaded");
+    }
+
+    mockUseScripts.mockReturnValue({ data: undefined, isError: true, isFetching: false, refetch: vi.fn() });
+    for (const html of render()) {
+      expect(saveButton(html)).toContain(` disabled=""`);
+      expect(html).toContain("could not be loaded, so this cannot be saved yet.");
+      expect(html).toContain("Try again");
+    }
+  });
+
+  test("cannot save a duplicate until the definitions are loaded, which a new system needs not", () => {
+    const saveButton = (html: string) => html.match(/<button type="submit"[^>]*>/)?.[0] ?? "";
+    const form = (sourceSystemId?: number) => renderToStaticMarkup(
+      <SystemForm
+        initial={{ name: "Debian copy", hostname: "debian.local", port: 22, credentialId: 1 }}
+        sourceSystemId={sourceSystemId}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(saveButton(form(1))).not.toContain(` disabled=""`);
+
+    mockUseScripts.mockReturnValue({ data: undefined, isError: true, isFetching: false, refetch: vi.fn() });
+    expect(saveButton(form(1))).toContain(` disabled=""`);
+    expect(form(1)).toContain("could not be loaded, so this cannot be saved yet.");
+    expect(saveButton(form())).not.toContain(` disabled=""`);
+    expect(form()).not.toContain("could not be loaded");
+  });
+
+  test("keeps a manager's own settings when filling in its custom entries", () => {
+    const debGet = {
+      name: "deb-get",
+      configEntries: [{ key: "githubToken", secret: true, envVar: "GITHUB_TOKEN", defaultValue: "" }],
+    };
+    const custom = {
+      name: "custom-apt",
+      configEntries: [
+        { key: "mirror", defaultValue: "https://mirror" },
+        { key: "channel", defaultValue: "stable" },
+      ],
+    };
+    const filled = withCustomManagerDefaults(
+      { "deb-get": { autoHideKeptBackUpdates: false }, "custom-apt": { channel: "beta" } },
+      [debGet, custom] as never,
+    );
+    expect(filled).toEqual({
+      "deb-get": { autoHideKeptBackUpdates: false },
+      "custom-apt": { channel: "beta", mirror: "https://mirror" },
+    });
+    // What the dialog sends keeps deb-get's pinned-update setting.
+    expect(normalizePackageManagerConfigs(filled, [debGet, custom] as never, false)?.["deb-get"])
+      .toEqual({ autoHideKeptBackUpdates: false });
   });
 
   test("hides custom package-manager controls until the manager is detected", () => {

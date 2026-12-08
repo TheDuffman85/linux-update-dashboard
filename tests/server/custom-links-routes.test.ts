@@ -145,6 +145,34 @@ describe("custom links", () => {
       expect(await systemLinks(a.id)).toEqual([]);
     });
 
+    test("keeps a system's choice of a link while it is starred", async () => {
+      const a = addSystem("a");
+      const link = createCustomLink({ name: "NMS", url: "https://nms/{{id}}" });
+      const other = createCustomLink({ name: "Wiki", url: "https://wiki/{{name}}" });
+      await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [link.id] }));
+
+      await app.request(`/api/custom-links/${link.id}`, json("PUT", { isDefault: true }));
+      // Saving the chooser, which cannot change a starred link, leaves its choice alone.
+      await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [other.id] }));
+      await app.request(`/api/custom-links/${link.id}`, json("PUT", { isDefault: false }));
+
+      expect((await systemLinks(a.id)).map((item) => item.id).sort()).toEqual([link.id, other.id].sort());
+    });
+
+    test("leaves out a link a system's values make unparsable", async () => {
+      const spaced = addSystem("Web Server", "web.local");
+      createCustomLink({ name: "Logs", url: "https://{{name}}/logs", isDefault: true });
+      createCustomLink({ name: "NMS", url: "https://nms/{{name}}", isDefault: true });
+      expect((await systemLinks(spaced.id)).map((item) => item.url)).toEqual(["https://nms/Web%20Server"]);
+
+      // The page tells the assignment from a link the system can open.
+      const list = await (await app.request("/api/custom-links")).json();
+      const logs = list.links.find((link: { name: string }) => link.name === "Logs");
+      expect(logs.systems).toEqual([{ id: spaced.id, name: "Web Server" }]);
+      expect(logs.unusableOn).toEqual([{ id: spaced.id, name: "Web Server" }]);
+      expect(list.links.find((link: { name: string }) => link.name === "NMS").unusableOn).toEqual([]);
+    });
+
     test("refuses unknown links and malformed lists", async () => {
       const a = addSystem("a");
       expect((await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [99] }))).status).toBe(400);
@@ -183,6 +211,9 @@ describe("custom links", () => {
 
       setEnabled("false");
       expect(await systemLinks(a.id)).toEqual([]);
+      const saved = await app.request(`/api/systems/${a.id}/custom-links`, json("PUT", { linkIds: [] }));
+      expect(saved.status).toBe(200);
+      expect((await saved.json()).customLinks).toEqual([]);
       const body = await (await app.request("/api/dashboard/systems")).json();
       expect(body.systems[0].customLinks).toEqual([]);
 
