@@ -461,7 +461,7 @@ The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `
 
 Hidden systems are left out of the dashboard and its status cards, but a text or `host:` search finds them, and `is:hidden` lists them all. Edit mode shows them too, so they can be grouped, moved, and given an upgrade priority. Their cards have a dashed border. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Running**, **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
 
-A manual `is:running` search picks up new operations and keeps finished systems in view until you clear the filter. In the Upgrade All dialog, **Show only running systems after starting** limits that view to the systems submitted in that batch, including any still queued. **Show all systems** clears the batch filter at any time. With either checkbox setting, the status beside the search shows how many systems in your most recent Upgrade All run have finished and how many failed. The browser remembers the checkbox setting.
+A manual `is:running` search picks up new operations and keeps finished systems in view until you clear the filter. In the Upgrade All dialog, **Filter the dashboard to the systems in this run** limits that view to the systems submitted in that batch, including any still queued. **Show all systems** clears the batch filter at any time. With either checkbox setting, the status beside the search shows how many systems in your most recent Upgrade All run have finished and how many failed. The browser remembers the checkbox setting.
 
 ## Read-only systems
 

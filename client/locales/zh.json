@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "没有正在运行的操作。",
   "pages.dashboard.running": "运行中",
   "pages.dashboard.showAllSystems": "显示所有系统",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "开始后仅显示运行中的系统",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "将仪表板筛选为本次运行的系统",
   "pages.dashboard.sortSystemsByName": "按名称排序系统",
   "pages.dashboard.statHint.issues": "上次更新检查失败或以警告结束的系统。点击切换 is:issues 筛选。",
   "pages.dashboard.statHint.os-warning": "操作系统版本已停止支持、即将停止支持或正在失去标准支持的系统。点击切换 is:os-warning 筛选。",

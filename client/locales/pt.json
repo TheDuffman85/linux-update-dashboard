@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "Nenhuma operação em execução.",
   "pages.dashboard.running": "Em execução",
   "pages.dashboard.showAllSystems": "Mostrar todos os sistemas",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "Mostrar apenas sistemas em execução após iniciar",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "Filtrar o painel pelos sistemas desta execução",
   "pages.dashboard.sortSystemsByName": "Ordenar sistemas por nome",
   "pages.dashboard.statHint.issues": "Sistemas cuja última verificação de atualizações falhou ou terminou com um aviso. Clique para ativar ou desativar o filtro is:issues.",
   "pages.dashboard.statHint.os-warning": "Sistemas cuja versão do SO está em fim de vida, perto dele ou perdendo o suporte padrão. Clique para ativar ou desativar o filtro is:os-warning.",

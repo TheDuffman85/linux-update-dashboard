@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "Es läuft kein Vorgang.",
   "pages.dashboard.running": "Laufend",
   "pages.dashboard.showAllSystems": "Alle Systeme anzeigen",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "Nach dem Start nur laufende Systeme anzeigen",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "Dashboard auf die Systeme dieses Laufs filtern",
   "pages.dashboard.sortSystemsByName": "Systeme nach Name sortieren",
   "pages.dashboard.statHint.issues": "Systeme, deren letzte Update-Prüfung fehlgeschlagen ist oder mit einer Warnung endete. Klicken, um den Filter is:issues umzuschalten.",
   "pages.dashboard.statHint.os-warning": "Systeme, deren OS-Version das Lebensende erreicht hat, kurz davor steht oder den Standard-Support verliert. Klicken, um den Filter is:os-warning umzuschalten.",

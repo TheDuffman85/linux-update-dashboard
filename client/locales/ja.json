@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "実行中の操作はありません。",
   "pages.dashboard.running": "実行中",
   "pages.dashboard.showAllSystems": "すべてのシステムを表示",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "開始後は実行中のシステムのみ表示",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "ダッシュボードを今回の実行のシステムに絞り込む",
   "pages.dashboard.sortSystemsByName": "システムを名前順に並べ替え",
   "pages.dashboard.statHint.issues": "前回の更新確認が失敗したか、警告で終わったシステム。クリックすると is:issues フィルターを切り替えます。",
   "pages.dashboard.statHint.os-warning": "OS リリースがサポート終了、終了間近、または標準サポートの終了を迎えるシステム。クリックすると is:os-warning フィルターを切り替えます。",

@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "لا توجد عملية قيد التشغيل.",
   "pages.dashboard.running": "قيد التشغيل",
   "pages.dashboard.showAllSystems": "عرض كل الأنظمة",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "عرض الأنظمة قيد التشغيل فقط بعد البدء",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "تصفية لوحة التحكم على أنظمة هذا التشغيل",
   "pages.dashboard.sortSystemsByName": "ترتيب الأنظمة حسب الاسم",
   "pages.dashboard.statHint.issues": "الأنظمة التي فشل فحص التحديثات الأخير لها أو انتهى بتحذير. انقر لتبديل عامل التصفية is:issues.",
   "pages.dashboard.statHint.os-warning": "الأنظمة التي انتهى دعم إصدار نظام تشغيلها أو اقترب من نهايته أو يفقد الدعم القياسي. انقر لتبديل عامل التصفية is:os-warning.",

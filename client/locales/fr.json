@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "Aucune opération en cours.",
   "pages.dashboard.running": "En cours",
   "pages.dashboard.showAllSystems": "Afficher tous les systèmes",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "N'afficher que les systèmes en cours après le lancement",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "Filtrer le tableau de bord sur les systèmes de cette exécution",
   "pages.dashboard.sortSystemsByName": "Trier les systèmes par nom",
   "pages.dashboard.statHint.issues": "Systèmes dont la dernière vérification des mises à jour a échoué ou s'est terminée par un avertissement. Cliquez pour activer ou désactiver le filtre is:issues.",
   "pages.dashboard.statHint.os-warning": "Systèmes dont la version de l'OS est en fin de vie, proche de la fin de vie ou en perte de support standard. Cliquez pour activer ou désactiver le filtre is:os-warning.",
