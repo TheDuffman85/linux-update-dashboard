@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "Нет выполняющихся операций.",
   "pages.dashboard.running": "Выполняется",
   "pages.dashboard.showAllSystems": "Показать все системы",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "После запуска показывать только выполняющиеся системы",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "Отфильтровать панель по системам этого запуска",
   "pages.dashboard.sortSystemsByName": "Сортировать системы по имени",
   "pages.dashboard.statHint.issues": "Системы, последняя проверка обновлений которых завершилась ошибкой или предупреждением. Нажмите, чтобы включить или выключить фильтр is:issues.",
   "pages.dashboard.statHint.os-warning": "Системы, версия ОС которых достигла конца срока поддержки, близка к нему или теряет стандартную поддержку. Нажмите, чтобы включить или выключить фильтр is:os-warning.",

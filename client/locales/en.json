@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "No operation is running.",
   "pages.dashboard.running": "Running",
   "pages.dashboard.showAllSystems": "Show all systems",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "Show only running systems after starting",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "Filter the dashboard to the systems in this run",
   "pages.dashboard.sortSystemsByName": "Sort systems by name",
   "pages.dashboard.statHint.issues": "Systems whose last update check failed or ended with a warning. Click to toggle the is:issues filter.",
   "pages.dashboard.statHint.os-warning": "Systems whose OS release is end-of-life, near end-of-life, or losing standard support. Click to toggle the is:os-warning filter.",

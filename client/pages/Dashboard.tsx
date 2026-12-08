@@ -1485,7 +1485,7 @@ export default function Dashboard() {
             onChange={toggleShowRunningAfterUpgrade}
             className="rounded"
           />
-          {t("pages.dashboard.showOnlyRunningSystemsAfterStarting")}
+          {t("pages.dashboard.filterDashboardToSystemsInThisRun")}
         </label>
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           <button

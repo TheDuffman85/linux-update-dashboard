@@ -374,7 +374,7 @@
   "pages.dashboard.noOperationRunning": "कोई ऑपरेशन नहीं चल रहा है।",
   "pages.dashboard.running": "चल रहा है",
   "pages.dashboard.showAllSystems": "सभी सिस्टम दिखाएँ",
-  "pages.dashboard.showOnlyRunningSystemsAfterStarting": "शुरू करने के बाद केवल चल रहे सिस्टम दिखाएँ",
+  "pages.dashboard.filterDashboardToSystemsInThisRun": "डैशबोर्ड को इस रन के सिस्टम तक फ़िल्टर करें",
   "pages.dashboard.sortSystemsByName": "सिस्टम को नाम से क्रमबद्ध करें",
   "pages.dashboard.statHint.issues": "ऐसे सिस्टम जिनकी पिछली अपडेट जांच विफल रही या चेतावनी के साथ समाप्त हुई। is:issues फ़िल्टर बदलने के लिए क्लिक करें।",
   "pages.dashboard.statHint.os-warning": "ऐसे सिस्टम जिनका OS रिलीज़ एंड-ऑफ़-लाइफ़ है, उसके करीब है, या मानक सपोर्ट खो रहा है। is:os-warning फ़िल्टर बदलने के लिए क्लिक करें।",
