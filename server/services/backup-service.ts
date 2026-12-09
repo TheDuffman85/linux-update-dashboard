@@ -86,8 +86,12 @@ export class BackupError extends Error {
   }
 }
 
-/** The tables each part of a restore replaces. */
-const PART_TABLES: Record<RestorePart, readonly string[]> = {
+/**
+ * The tables each part of a restore replaces. Every table of the schema is either
+ * here or in EXCLUDED_TABLES: a test fails when a new table is in neither, so a
+ * restore cannot silently leave one out.
+ */
+export const PART_TABLES: Record<RestorePart, readonly string[]> = {
   systems: [
     "credentials",
     "dashboard_groups",
@@ -101,6 +105,9 @@ const PART_TABLES: Record<RestorePart, readonly string[]> = {
     "update_history",
     "upgrade_batches",
     "upgrade_batch_items",
+    "custom_links",
+    "system_custom_links",
+    "system_custom_link_order",
   ],
   schedules: ["schedules"],
   notifications: ["notifications", "notification_delivered_updates"],
@@ -115,6 +122,24 @@ const PART_TABLES: Record<RestorePart, readonly string[]> = {
     "oidc_logout_versions",
   ],
   settings: ["settings"],
+};
+
+/** The tables no restore touches, and why. */
+export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
+  sqlite_sequence: "SQLite keeps it in step with the tables it counts for",
+};
+
+/**
+ * The tables outside the systems part that point at systems, and how a restore
+ * without the systems keeps them right: "remap" points their `system_ids` lists at
+ * the current systems with the same name, host, and port; "drop" leaves them empty,
+ * since their rows only mean something with the systems they were taken with. A
+ * test fails when another table outside the systems part points at systems.
+ */
+export const SYSTEM_REFERENCES: Readonly<Record<string, "remap" | "drop">> = {
+  schedules: "remap",
+  notifications: "remap",
+  notification_delivered_updates: "drop",
 };
 
 // --- tar (ustar, regular files only) ---
@@ -611,9 +636,9 @@ export function applyRestore(stagedDbPath: string, dbPath: string, parts: Restor
       for (const part of parts) {
         for (const table of PART_TABLES[part]) {
           if (!hasTable(sqlite, table)) continue;
-          // Delivery records point at systems: keep them only with the systems they name.
+          // Rows that only mean something with the systems they name are kept only with them.
           const copy = hasTable(sqlite, table, "b") &&
-            !(table === "notification_delivered_updates" && !parts.includes("systems"));
+            !(SYSTEM_REFERENCES[table] === "drop" && !parts.includes("systems"));
           sqlite.prepare(`DELETE FROM main."${table}"`).run();
           if (!copy) continue;
           const backupColumns = new Set(
@@ -629,7 +654,11 @@ export function applyRestore(stagedDbPath: string, dbPath: string, parts: Restor
       }
 
       if (!parts.includes("systems")) {
-        remapSystemIds(sqlite, (["schedules", "notifications"] as const).filter((part) => parts.includes(part)));
+        const restored = new Set(parts.flatMap((part) => PART_TABLES[part]));
+        remapSystemIds(
+          sqlite,
+          Object.keys(SYSTEM_REFERENCES).filter((table) => SYSTEM_REFERENCES[table] === "remap" && restored.has(table)),
+        );
       }
       if (parts.includes("users")) {
         // Sign everyone out: a session must not carry over to the restored account with the same id.

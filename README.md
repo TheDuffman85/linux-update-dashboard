@@ -419,7 +419,7 @@ To take backups on a schedule, run the `backup` command, for example from cron o
 docker exec -it linux-update-dashboard node dist/server/cli.js backup
 ```
 
-To restore, choose the backup under **Settings > Backup** and enter its password. You then choose what to restore: systems (with their groups, credentials, and update history), schedules, notifications, scripts, user accounts, and settings. Each part you choose replaces the same part of the dashboard, and the others are kept. Schedules and notifications restored without the systems are linked to the current systems with the same name, address, and port. Restoring the accounts signs everyone out.
+To restore, choose the backup under **Settings > Backup** and enter its password. You then choose what to restore: systems (with their groups, credentials, custom links, and update history), schedules, notifications, scripts, user accounts, and settings. Each part you choose replaces the same part of the dashboard, and the others are kept. Schedules and notifications restored without the systems are linked to the current systems with the same name, address, and port. Restoring the accounts signs everyone out.
 
 The restore happens the next time the dashboard starts, for example after `docker restart linux-update-dashboard`, and can be canceled until then. **Restart and restore now** does it right away instead: the dashboard stops its background work, restores the backup, and starts again without the container restarting, while the page waits and reloads. Anything changed since the backup in the restored parts is lost, and checks or upgrades in progress are interrupted. If it fails, the current data is kept and the backup is set aside in a `restore-failed-<time>` folder.
 
