@@ -112,6 +112,13 @@ export interface ScriptsResponse {
   packageManagers: CustomPackageManagerDefinition[];
   placeholders: PlaceholderHelpEntry[];
   operationProfiles?: ScriptOperationProfile[];
+  /** The script "Standard" runs per operation key; null where it runs nothing. */
+  standardScripts?: Record<string, string | null>;
+}
+
+/** Systems a new default does not reach, because they chose something else. */
+export interface SystemsKeepingOwnChoice {
+  systemsKeepingOwnChoice?: Array<{ systemId: number; systemName: string }>;
 }
 
 export interface CustomPackageManagerBundle {
@@ -201,7 +208,7 @@ export function useCreateScript() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (script: Partial<ScriptDefinition>) =>
-      apiFetch<{ script: ScriptDefinition }>("/scripts", {
+      apiFetch<{ script: ScriptDefinition } & SystemsKeepingOwnChoice>("/scripts", {
         method: "POST",
         body: JSON.stringify(script),
       }),
@@ -213,11 +220,28 @@ export function useUpdateScript() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, ...script }: Partial<ScriptDefinition> & { id: string }) =>
-      apiFetch<{ script: ScriptDefinition }>(`/scripts/${encodeURIComponent(id)}`, {
+      apiFetch<{ script: ScriptDefinition } & SystemsKeepingOwnChoice>(`/scripts/${encodeURIComponent(id)}`, {
         method: "PUT",
         body: JSON.stringify(script),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["scripts"] }),
+  });
+}
+
+/** Switches the systems that keep their own choice for a default script's operation to Standard. */
+export function useSwitchSystemsToDefault() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, systemIds }: { id: string; systemIds: number[] }) =>
+      apiFetch<{ updated: number }>(`/scripts/${encodeURIComponent(id)}/switch-systems-to-default`, {
+        method: "POST",
+        body: JSON.stringify({ systemIds }),
+      }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["scripts"] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["system"] });
+    },
   });
 }
 

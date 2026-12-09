@@ -8,6 +8,7 @@ const {
   mockUseRevokeHostKey,
   mockUseSystems,
   mockUseTestConnection,
+  mockUseDetectSystemPackageManagers,
   mockUseScripts,
   mockUseToast,
 } = vi.hoisted(() => ({
@@ -16,6 +17,7 @@ const {
   mockUseRevokeHostKey: vi.fn(),
   mockUseSystems: vi.fn(),
   mockUseTestConnection: vi.fn(),
+  mockUseDetectSystemPackageManagers: vi.fn(),
   mockUseScripts: vi.fn(),
   mockUseToast: vi.fn(),
 }));
@@ -29,6 +31,7 @@ vi.mock("../../client/lib/systems", () => ({
   useRevokeHostKey: mockUseRevokeHostKey,
   useSystems: mockUseSystems,
   useTestConnection: mockUseTestConnection,
+  useDetectSystemPackageManagers: mockUseDetectSystemPackageManagers,
 }));
 
 vi.mock("../../client/lib/scripts", async () => {
@@ -62,10 +65,11 @@ vi.mock("../../client/components/Badge", () => ({
 }));
 
 import { SystemForm } from "../../client/components/systems/SystemForm";
-import { SystemPackageManagersForm, withCustomManagerDefaults } from "../../client/components/systems/SystemPackageManagersForm";
+import { SystemPackageManagersForm, withoutCustomManagerDefaults } from "../../client/components/systems/SystemPackageManagersForm";
 import { normalizePackageManagerConfigs } from "../../client/lib/package-manager-configs";
 import { getScriptOverrideChanges, SystemScriptsForm } from "../../client/components/systems/SystemScriptsForm";
 import type { ScriptOperation } from "../../client/lib/scripts";
+import { compareDetectedPackageManagers } from "../../client/lib/system-package-managers";
 
 const customAptOperations: ScriptOperation[] = [
   "detect",
@@ -92,6 +96,7 @@ describe("system package manager and script dialogs", () => {
     mockUseRevokeHostKey.mockReturnValue({ mutate: vi.fn(), isPending: false });
     mockUseSystems.mockReturnValue({ data: [] });
     mockUseTestConnection.mockReturnValue({ mutate: vi.fn(), isPending: false });
+    mockUseDetectSystemPackageManagers.mockReturnValue({ mutate: vi.fn(), isPending: false });
     mockUseToast.mockReturnValue({ addToast: vi.fn() });
     mockUseScripts.mockReturnValue({
       data: {
@@ -124,6 +129,8 @@ describe("system package manager and script dialogs", () => {
   });
 
   const managers = (overrides: {
+    id?: number;
+    pkgManagersDetectionStale?: number;
     detectedPkgManagers?: string[];
     disabledPkgManagers?: string[];
     pkgManagerConfigs?: Record<string, unknown>;
@@ -137,6 +144,55 @@ describe("system package manager and script dialogs", () => {
     scriptOverrides: {},
     ...overrides,
   }) as Parameters<typeof SystemPackageManagersForm>[0]["system"];
+
+  test("offers to detect the package managers again", () => {
+    const html = renderToStaticMarkup(
+      <SystemPackageManagersForm system={managers()} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+    expect(html).toContain("Detect again");
+    expect(html).not.toContain("Detecting...");
+    expect(html).toMatch(/<button type="submit"(?![^>]* disabled="")/);
+  });
+
+  test("says when at the next update check", () => {
+    const pending = renderToStaticMarkup(
+      <SystemPackageManagersForm
+        system={managers({ pkgManagersDetectionStale: 1 })}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const settled = renderToStaticMarkup(
+      <SystemPackageManagersForm system={managers()} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+    expect(pending).toContain("at the next update check");
+    expect(settled).not.toContain("at the next update check");
+  });
+
+  test("cannot save the package managers while they are being detected again", () => {
+    mockUseDetectSystemPackageManagers.mockReturnValue({ mutate: vi.fn(), isPending: true });
+    const html = renderToStaticMarkup(
+      <SystemPackageManagersForm system={managers()} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+    expect(html).toContain("Detecting...");
+    expect(html).toMatch(/<button type="submit"[^>]* disabled=""/);
+  });
+
+  test("points to detecting again from the scripts dialog", () => {
+    const html = renderToStaticMarkup(
+      <SystemScriptsForm system={managers()} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+    expect(html).toContain("Detect it again under Package managers.");
+  });
+
+  test("tells which package managers detecting again added and removed", () => {
+    expect(compareDetectedPackageManagers(["apt", "snap"], ["apt", "flatpak", "brewlinux"])).toEqual({
+      added: ["flatpak", "brewlinux"],
+      removed: ["snap"],
+    });
+    expect(compareDetectedPackageManagers(["apt"], ["apt"])).toEqual({ added: [], removed: [] });
+    expect(compareDetectedPackageManagers(["apt"], [])).toEqual({ added: [], removed: ["apt"] });
+  });
 
   test("leaves package managers and scripts out of the system form", () => {
     const html = renderToStaticMarkup(
@@ -221,7 +277,7 @@ describe("system package manager and script dialogs", () => {
     expect(form()).not.toContain("could not be loaded");
   });
 
-  test("keeps a manager's own settings when filling in its custom entries", () => {
+  test("stores only the custom entries a system set away from their default", () => {
     const debGet = {
       name: "deb-get",
       configEntries: [{ key: "githubToken", secret: true, envVar: "GITHUB_TOKEN", defaultValue: "" }],
@@ -233,16 +289,25 @@ describe("system package manager and script dialogs", () => {
         { key: "channel", defaultValue: "stable" },
       ],
     };
-    const filled = withCustomManagerDefaults(
-      { "deb-get": { autoHideKeptBackUpdates: false }, "custom-apt": { channel: "beta" } },
+    const stored = withoutCustomManagerDefaults(
+      {
+        "deb-get": { autoHideKeptBackUpdates: false },
+        // channel differs from its default; mirror was filled in with it by older versions.
+        "custom-apt": { channel: "beta", mirror: "https://mirror" },
+      },
       [debGet, custom] as never,
     );
-    expect(filled).toEqual({
+    expect(stored).toEqual({
       "deb-get": { autoHideKeptBackUpdates: false },
-      "custom-apt": { channel: "beta", mirror: "https://mirror" },
+      "custom-apt": { channel: "beta" },
     });
+    // A manager left entirely at its defaults stores nothing, so it follows them.
+    expect(withoutCustomManagerDefaults(
+      { "custom-apt": { channel: "stable", mirror: "https://mirror" } },
+      [custom] as never,
+    )).toEqual({});
     // What the dialog sends keeps deb-get's pinned-update setting.
-    expect(normalizePackageManagerConfigs(filled, [debGet, custom] as never, false)?.["deb-get"])
+    expect(normalizePackageManagerConfigs(stored, [debGet, custom] as never, false)?.["deb-get"])
       .toEqual({ autoHideKeptBackUpdates: false });
   });
 
@@ -258,6 +323,69 @@ describe("system package manager and script dialogs", () => {
     expect(html).not.toContain("Custom APT");
     expect(html).not.toContain("Saved config is shown here even though this package manager is not currently detected.");
     expect(scriptsHtml).not.toContain("Custom APT");
+  });
+
+  test("keeps a missing configured manager and its detector accessible", () => {
+    const system = managers({
+      pkgManagerConfigs: { "custom-apt": { path: "/srv/packages" } },
+      scriptOverrides: { "custom-apt/detect": "custom:detect" },
+    });
+    const settings = renderToStaticMarkup(
+      <SystemPackageManagersForm system={system} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+    const scripts = renderToStaticMarkup(
+      <SystemScriptsForm system={system} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+    for (const html of [settings, scripts]) {
+      expect(html).toContain("Custom APT");
+      expect(html).toContain("Not detected");
+    }
+    expect(scripts).toContain("Custom APT detect");
+    expect(scripts).not.toContain("Custom APT check_updates");
+  });
+
+  test("offers to remove a manager only while it is not detected", () => {
+    const system = managers({
+      pkgManagerConfigs: {
+        apt: { autoHideKeptBackUpdates: false },
+        "custom-apt": { path: "/srv/packages" },
+      },
+    });
+    const html = renderToStaticMarkup(
+      <SystemPackageManagersForm system={system} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+
+    expect(html).toContain('aria-label="Remove Custom APT"');
+    expect(html).not.toContain('aria-label="Remove APT"');
+  });
+
+  test("shows saved script choices of a missing manager so they can be removed", () => {
+    const system = managers({
+      scriptOverrides: {
+        "custom-apt/check_updates": "custom:check_updates",
+        "apt/check_updates": "builtin:apt:check_updates",
+      },
+    });
+    const html = renderToStaticMarkup(
+      <SystemScriptsForm system={system} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+
+    expect(html).toContain("Not detected");
+    expect(html).toContain("Custom APT check_updates");
+    // Operations without a saved choice stay hidden while the manager is missing.
+    expect(html).not.toContain("Custom APT upgrade_all");
+    expect(html).toContain('aria-label="Remove the script choices for Custom APT"');
+    expect(html).not.toContain('aria-label="Remove the script choices for APT"');
+  });
+
+  test("offers no script removal for a missing manager without script choices", () => {
+    const system = managers({ pkgManagerConfigs: { "custom-apt": { path: "/srv/packages" } } });
+    const html = renderToStaticMarkup(
+      <SystemScriptsForm system={system} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+    );
+
+    expect(html).toContain("Custom APT");
+    expect(html).not.toContain("Remove the script choices");
   });
 
   test("lists the script overrides of each enabled package manager", () => {
@@ -333,6 +461,42 @@ describe("system package manager and script dialogs", () => {
     expect(html).toContain("channel");
     expect(html).toContain("Release channel");
     expect(html).toContain("edge");
+    // A value of its own says so, and can go back to the default.
+    expect(html).toContain("Set for this system. Default: stable");
+    expect(html).toContain("Reset to default");
+
+    const following = renderToStaticMarkup(
+      <SystemPackageManagersForm
+        system={managers({ detectedPkgManagers: ["custom-apt"] })}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(following).toContain("Uses the package manager&#x27;s default.");
+    expect(following).not.toContain("Reset to default");
+  });
+
+  test("names the script Standard runs in the scripts dialog", () => {
+    const current = mockUseScripts.getMockImplementation()?.() ?? mockUseScripts();
+    mockUseScripts.mockReturnValue({
+      data: {
+        ...current.data,
+        standardScripts: {
+          "custom-apt/check_updates": "custom:check_updates",
+          "system/reboot": null,
+        },
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <SystemScriptsForm
+        system={managers({ detectedPkgManagers: ["custom-apt"] })}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(html).toContain("Standard (Custom APT check_updates)");
   });
 
   test("hides configs for deleted custom package managers", () => {

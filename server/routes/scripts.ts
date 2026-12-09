@@ -4,6 +4,18 @@ import * as scriptService from "../services/script-service";
 const scripts = new Hono();
 const MAX_PARSER_SAMPLE_OUTPUT_LENGTH = 50_000;
 
+/**
+ * Added when a script just became the default for its operation: the systems that keep
+ * their own choice, which the new default does not reach.
+ */
+function ownChoicesAfter(
+  before: scriptService.ScriptDefinition | null,
+  script: scriptService.ScriptDefinition,
+): { systemsKeepingOwnChoice?: Array<{ systemId: number; systemName: string }> } {
+  if (!script.isDefault || before?.isDefault || script.operation === "custom_action") return {};
+  return { systemsKeepingOwnChoice: scriptService.listSystemsKeepingOwnChoice(script.id) };
+}
+
 function asObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -19,7 +31,7 @@ scripts.post("/", async (c) => {
   if (!body) return c.json({ error: "Invalid request body" }, 400);
   try {
     const script = scriptService.createScript(body as Partial<scriptService.ScriptDefinition>);
-    return c.json({ script }, 201);
+    return c.json({ script, ...ownChoicesAfter(null, script) }, 201);
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : "Failed to create script" }, 400);
   }
@@ -141,10 +153,29 @@ scripts.put("/:id", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
   if (!body) return c.json({ error: "Invalid request body" }, 400);
   try {
+    const before = scriptService.getScriptById(c.req.param("id"));
     const script = scriptService.updateScript(c.req.param("id"), body as Partial<scriptService.ScriptDefinition>);
-    return c.json({ script });
+    return c.json({ script, ...ownChoicesAfter(before, script) });
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : "Failed to update script" }, 400);
+  }
+});
+
+// Switches the systems that keep their own choice for a default script's operation to
+// Standard, so they run the default.
+scripts.post("/:id/switch-systems-to-default", async (c) => {
+  try {
+    const raw = await c.req.text();
+    const body = raw ? asObject(JSON.parse(raw)) : {};
+    if (!body) return c.json({ error: "Invalid request body" }, 400);
+    const ids = body.systemIds;
+    if (ids !== undefined && (!Array.isArray(ids) || !ids.every((id) => Number.isSafeInteger(id) && id > 0))) {
+      return c.json({ error: "systemIds must be an array of positive integers" }, 400);
+    }
+    const updated = scriptService.switchSystemsToDefault(c.req.param("id"), ids);
+    return c.json({ updated });
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : "Failed to switch systems to the default" }, 400);
   }
 });
 

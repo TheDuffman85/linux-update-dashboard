@@ -17,6 +17,7 @@ import {
   formatScriptCommand,
   useImportPackageManagerBundle,
   useScripts,
+  useSwitchSystemsToDefault,
   useUpdatePackageManager,
   useUpdateScript,
   type CustomPackageManagerBundle,
@@ -30,6 +31,7 @@ import {
   type CustomParserConfig,
   type CustomSystemInfoConfig,
   type ScriptUsage,
+  type SystemsKeepingOwnChoice,
 } from "../lib/scripts";
 import {
   getLegacyCustomConfigKey,
@@ -2264,8 +2266,18 @@ export default function Scripts() {
   const updatePackageManager = useUpdatePackageManager();
   const deletePackageManager = useDeletePackageManager();
   const importPackageManagerBundle = useImportPackageManagerBundle();
+  const switchSystemsToDefault = useSwitchSystemsToDefault();
   const { addToast } = useToast();
   const { t } = useI18n();
+  // A new default does not reach systems with their own choice; offer to switch them.
+  const [ownChoices, setOwnChoices] = useState<{
+    script: ScriptDefinition;
+    systems: NonNullable<SystemsKeepingOwnChoice["systemsKeepingOwnChoice"]>;
+  } | null>(null);
+  const offerToSwitchOwnChoices = (result: { script: ScriptDefinition } & SystemsKeepingOwnChoice) => {
+    const systems = result.systemsKeepingOwnChoice ?? [];
+    if (systems.length > 0) setOwnChoices({ script: result.script, systems });
+  };
   const [typeFilter, setTypeFilter] = useState<"all" | ScriptType>("all");
   const [sourceFilter, setSourceFilter] = useState<"all" | "builtin" | "custom">("all");
   const [managerFilter, setManagerFilter] = useState("all");
@@ -2415,11 +2427,20 @@ export default function Scripts() {
   }, [data, packageManagerImportBundle, packageManagerImportKeyConflict, packageManagerImportTarget]);
   const [confirmPackageManagerReplace, setConfirmPackageManagerReplace] = useState(false);
 
+  const showScriptSaved = (message: string, detectionChanged: boolean) => {
+    if (detectionChanged) {
+      addToast(`${message} ${t("pages.scripts.detectionRefreshHint")}`, "success", { durationMs: 12000 });
+    } else {
+      addToast(message, "success");
+    }
+  };
+
   const saveScript = (script: ScriptDefinition) => {
     const callbacks = {
-      onSuccess: () => {
+      onSuccess: (result: { script: ScriptDefinition } & SystemsKeepingOwnChoice) => {
         setEditing(null);
-        addToast(t("pages.scripts.scriptSaved"), "success");
+        showScriptSaved(t("pages.scripts.scriptSaved"), result.script.operation === "detect" || editing?.operation === "detect");
+        offerToSwitchOwnChoices(result);
       },
       onError: (err: Error) => addToast(err.message, "danger"),
     };
@@ -2436,13 +2457,14 @@ export default function Scripts() {
     updateScript.mutate(
       { ...script, isDefault: !(script.isDefault ?? false) },
       {
-        onSuccess: () => {
-          addToast(
+        onSuccess: (result) => {
+          showScriptSaved(
             action
               ? script.isDefault ? t("pages.scripts.customActionAllSystemsCleared") : t("pages.scripts.customActionAllSystemsSet")
               : script.isDefault ? t("pages.scripts.scriptDefaultCleared") : t("pages.scripts.scriptSetAsDefault"),
-            "success",
+            script.operation === "detect",
           );
+          offerToSwitchOwnChoices(result);
         },
         onError: (err: Error) => addToast(err.message, "danger"),
         onSettled: () => setDefaultingScriptId(null),
@@ -2944,6 +2966,37 @@ export default function Scripts() {
       </ConfirmDialog>
 
       <ConfirmDialog
+        open={ownChoices !== null}
+        onClose={() => {
+          if (!switchSystemsToDefault.isPending) setOwnChoices(null);
+        }}
+        onConfirm={() => {
+          if (!ownChoices) return;
+          switchSystemsToDefault.mutate({ id: ownChoices.script.id, systemIds: ownChoices.systems.map((system) => system.systemId) }, {
+            onSuccess: ({ updated }) => {
+              setOwnChoices(null);
+              addToast(t("pages.scripts.switchedSystemsToStandard", { count: updated }), "success");
+            },
+            onError: (err) => addToast(err.message, "danger"),
+          });
+        }}
+        title={t("pages.scripts.systemsKeepOwnChoiceTitle")}
+        message={t("pages.scripts.systemsKeepOwnChoiceMessage", {
+          name: ownChoices?.script.name ?? "",
+          count: ownChoices?.systems.length ?? 0,
+        })}
+        cancelLabel={t("pages.scripts.keepExistingOverrides")}
+        confirmLabel={t("pages.scripts.switchToStandard")}
+        loading={switchSystemsToDefault.isPending}
+      >
+        <ul className="max-h-48 overflow-y-auto list-disc pl-5 text-sm text-slate-600 dark:text-slate-300">
+          {(ownChoices?.systems ?? []).map((system) => (
+            <li key={system.systemId}>{system.systemName}</li>
+          ))}
+        </ul>
+      </ConfirmDialog>
+
+      <ConfirmDialog
         open={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => {
@@ -2951,7 +3004,7 @@ export default function Scripts() {
           deleteScript.mutate(deleteTarget.id, {
             onSuccess: () => {
               setDeleteTarget(null);
-              addToast(t("pages.scripts.scriptDeleted"), "success");
+              showScriptSaved(t("pages.scripts.scriptDeleted"), deleteTarget.operation === "detect");
             },
             onError: (err) => addToast(err.message, "danger"),
           });
