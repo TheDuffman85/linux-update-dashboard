@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "未配置单点登录。",
   "pages.settings.authenticatorCode": "身份验证器代码",
   "pages.settings.disableTotp": "禁用双重身份验证",
-  "pages.settings.disableTotpDescription": "输入当前密码以禁用此账户的身份验证器代码登录。",
+  "pages.settings.disableTotpDescription": "输入当前密码和身份验证器应用中的代码，以禁用此账户的身份验证器代码登录。",
   "pages.settings.enableTotp": "启用双重身份验证",
   "pages.settings.failedToDisableTotp": "无法禁用双重身份验证",
   "pages.settings.failedToEnableTotp": "无法启用双重身份验证",

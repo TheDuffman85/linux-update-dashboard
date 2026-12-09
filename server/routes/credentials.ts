@@ -1,13 +1,9 @@
 import { Hono } from "hono";
 import * as credentialService from "../services/credential-service";
 import { clearPackageInfoCache } from "../services/package-info-service";
+import { parseId } from "../utils/request-input";
 
 const credentialsRouter = new Hono();
-
-function parseId(raw: string): number | null {
-  const id = Number(raw);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function parseCredentialIdList(input: unknown): number[] | null {
   if (!Array.isArray(input)) return null;

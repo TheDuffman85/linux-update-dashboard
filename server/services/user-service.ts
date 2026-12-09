@@ -4,7 +4,7 @@ import { apiTokens, userPreferences, users, webauthnCredentials } from "../db/sc
 import { isOidcAutoLinkEnabled } from "../auth/auth-config";
 import { getConfiguredIssuer } from "../auth/oidc";
 import { isLinkedAccount, isOidcOnlyAccount } from "../auth/password";
-import { normalizeLinkedSsoRole } from "../auth/session";
+import { normalizeLinkedSsoRole, normalizeUserRole } from "../auth/session";
 import type { UserRole } from "../auth/oidc";
 
 export const USER_PREFERENCE_KEYS = ["language", "time_format"] as const;
@@ -133,7 +133,7 @@ export function summarizeUser(user: ManagedUser, currentUserId: number): UserSum
   return {
     id: user.id,
     username: user.username,
-    role: user.role === "read-only" ? "read-only" : "admin",
+    role: normalizeUserRole(user.role),
     source: isOidcOnlyAccount(user) ? "oidc" : "local",
     disabled: user.disabled === 1,
     passwordChangeRequired: user.passwordChangeRequired === 1,

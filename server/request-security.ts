@@ -1,7 +1,5 @@
 import type { Context } from "hono";
 import { getConnInfo } from "@hono/node-server/conninfo";
-import { lookup } from "dns/promises";
-import { isIP } from "net";
 import { config, hasConfiguredBaseUrl } from "./config";
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
@@ -200,150 +198,75 @@ export function getTrustedPublicOrigin(c: Context): string {
   return getCanonicalOrigin().origin;
 }
 
-export function isTrustedReturnOrigin(value: string): boolean {
+/**
+ * Whether the browser may be sent back to `value` after an SSO sign-in.
+ * Without a configured base URL only the host the request came in on is
+ * trusted, plus loopback origins (Vite dev server on another port), so a
+ * Referer from another site cannot turn the sign-in into an open redirect.
+ */
+export function isTrustedReturnOrigin(value: string, requestOrigin: string): boolean {
   const parsed = parseOrigin(value);
   if (!parsed) return false;
-  // When no explicit base URL is set, accept any valid origin for the
-  // return redirect (the OIDC callback sets an httpOnly cookie with it).
-  if (!hasConfiguredBaseUrl()) return true;
-  return isTrustedOriginUrl(parsed);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (hasConfiguredBaseUrl()) return isTrustedOriginUrl(parsed);
+
+  const request = parseOrigin(requestOrigin);
+  if (!request) return false;
+  const host = normalizeHost(parsed.hostname);
+  const requestHost = normalizeHost(request.hostname);
+  if (isLoopbackHost(host) && isLoopbackHost(requestHost)) return true;
+  // The scheme and port may differ behind a TLS-terminating proxy that is not trusted.
+  return host === requestHost;
+}
+
+/**
+ * Whether a browser request comes from another origin than the one it was sent
+ * to. Requests without Origin or Sec-Fetch-Site (non-browser clients) pass.
+ */
+export function isCrossOriginBrowserRequest(c: Context): boolean {
+  if (c.req.header("sec-fetch-site") === "cross-site") return true;
+  const origin = c.req.header("origin");
+  if (!origin) return false;
+  const parsed = parseOrigin(origin);
+  return !parsed || parsed.origin !== getPublicRequestOrigin(c);
+}
+
+/**
+ * The client address as seen by the outermost trusted proxy. Proxies append
+ * to X-Forwarded-For, so everything left of the entries they added is
+ * whatever the client chose to send and must not be trusted.
+ */
+function pickForwardedFor(header: string | undefined, hops: number): string | null {
+  const entries = (header ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (entries.length === 0) return null;
+  return entries[Math.max(0, entries.length - hops)];
 }
 
 export function getClientIp(c: Context): string | null {
   if (config.trustProxy) {
     const forwarded =
-      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+      pickForwardedFor(c.req.header("x-forwarded-for"), config.trustedProxyHops || 1) ||
       c.req.header("x-real-ip")?.trim();
     if (forwarded) return forwarded;
   }
 
-  const directIp = getConnInfo(c).remote.address;
-  if (directIp) return directIp.trim();
-
-  return null;
+  // Requests handled without a socket (app.request in-process) have no address.
+  let directIp: string | undefined;
+  try {
+    directIp = getConnInfo(c).remote.address;
+  } catch {
+    return null;
+  }
+  return directIp ? directIp.trim() : null;
 }
 
 export function isLoopbackRequest(c: Context): boolean {
   const ip = getClientIp(c);
   if (!ip) return false;
   return isLoopbackIp(ip);
-}
-
-function isPrivateOrReservedIPv4(address: string): boolean {
-  const octets = address.split(".").map((part) => Number(part));
-  if (
-    octets.length !== 4 ||
-    octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)
-  ) {
-    return true;
-  }
-
-  const [a, b, c] = octets;
-  if (a === 0) return true;
-  if (a === 10) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  if (a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 192 && b === 0 && c === 0) return true;
-  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
-  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
-  if (a >= 224) return true;
-
-  return false;
-}
-
-function isPrivateOrReservedIPv6(address: string): boolean {
-  const lower = address.toLowerCase();
-  if (lower === "::" || lower === "::1" || lower === "0:0:0:0:0:0:0:1")
-    return true;
-  if (lower.startsWith("fc") || lower.startsWith("fd")) return true; // ULA
-  if (
-    lower.startsWith("fe8") ||
-    lower.startsWith("fe9") ||
-    lower.startsWith("fea") ||
-    lower.startsWith("feb")
-  )
-    return true; // link-local
-  if (lower.startsWith("ff")) return true; // multicast
-  if (lower.startsWith("2001:db8:")) return true; // documentation
-  if (lower.startsWith("::ffff:")) {
-    const mapped = lower.slice("::ffff:".length);
-    if (isIP(mapped) === 4) {
-      return isPrivateOrReservedIPv4(mapped);
-    }
-  }
-  return false;
-}
-
-export function isPrivateOrReservedIp(address: string): boolean {
-  const version = isIP(address);
-  if (version === 4) return isPrivateOrReservedIPv4(address);
-  if (version === 6) return isPrivateOrReservedIPv6(address);
-  return true;
-}
-
-export async function isSafeOutboundUrl(
-  rawUrl: string,
-): Promise<{ safe: boolean; reason?: string }> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { safe: false, reason: "Invalid URL format" };
-  }
-
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return { safe: false, reason: "URL must use http or https" };
-  }
-
-  const hostname = normalizeHost(parsed.hostname);
-  if (!hostname) return { safe: false, reason: "URL hostname is required" };
-
-  if (isLoopbackHost(hostname)) {
-    return { safe: false, reason: "URL must not point to loopback addresses" };
-  }
-  if (hostname === "metadata.google.internal") {
-    return {
-      safe: false,
-      reason: "URL must not point to internal metadata services",
-    };
-  }
-
-  if (isIP(hostname)) {
-    if (isPrivateOrReservedIp(hostname)) {
-      return {
-        safe: false,
-        reason: "URL must not point to private or reserved IP addresses",
-      };
-    }
-    return { safe: true };
-  }
-
-  try {
-    const records = await lookup(hostname, { all: true, verbatim: true });
-    if (!records.length) {
-      return {
-        safe: false,
-        reason: "Hostname did not resolve to an IP address",
-      };
-    }
-    for (const record of records) {
-      if (isPrivateOrReservedIp(record.address)) {
-        return {
-          safe: false,
-          reason: "URL hostname resolves to private or reserved IP addresses",
-        };
-      }
-    }
-  } catch {
-    return { safe: false, reason: "Unable to resolve URL hostname" };
-  }
-
-  return { safe: true };
 }
 
 export const __testing = {

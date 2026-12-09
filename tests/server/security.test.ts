@@ -79,7 +79,7 @@ describe("CredentialEncryptor", () => {
     expect(enc2.decrypt(cipher)).toBe(plaintext);
   });
 
-  test("decrypts ciphertexts with shorter GCM auth tags", () => {
+  test("only the migration path accepts shorter GCM auth tags", () => {
     const key = randomBytes(32);
     const iv = randomBytes(16);
     const plaintext = "legacy-short-tag-secret";
@@ -89,7 +89,8 @@ describe("CredentialEncryptor", () => {
     const ciphertext = Buffer.concat([iv, tag, encrypted]).toString("base64");
 
     const enc = new CredentialEncryptor(key.toString("base64"));
-    expect(enc.decrypt(ciphertext)).toBe(plaintext);
+    expect(() => enc.decrypt(ciphertext)).toThrow();
+    expect(enc.decryptWithMetadata(ciphertext)).toEqual({ plaintext, authTagLength: 12 });
   });
 });
 

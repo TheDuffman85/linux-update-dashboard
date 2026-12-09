@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "Единый вход не настроен.",
   "pages.settings.authenticatorCode": "Код аутентификатора",
   "pages.settings.disableTotp": "Отключить двухфакторную аутентификацию",
-  "pages.settings.disableTotpDescription": "Введите текущий пароль, чтобы отключить вход с кодом аутентификатора для этой учетной записи.",
+  "pages.settings.disableTotpDescription": "Введите текущий пароль и код из приложения-аутентификатора, чтобы отключить вход с кодом аутентификатора для этой учетной записи.",
   "pages.settings.enableTotp": "Включить двухфакторную аутентификацию",
   "pages.settings.failedToDisableTotp": "Не удалось отключить двухфакторную аутентификацию",
   "pages.settings.failedToEnableTotp": "Не удалось включить двухфакторную аутентификацию",

@@ -246,7 +246,7 @@ settingsRouter.get("/", (c) => {
 
 // Update settings
 settingsRouter.put("/", async (c) => {
-  const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return c.json({ error: "Invalid request body" }, 400);
   }

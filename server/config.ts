@@ -19,6 +19,8 @@ export interface Config {
   minScheduleIntervalMinutes: number;
   baseUrl: string;
   trustProxy: boolean;
+  /** Reverse proxies in front of the app that append to X-Forwarded-For. */
+  trustedProxyHops: number;
   timeZone: string | null;
 }
 
@@ -36,7 +38,8 @@ function getSecretKey(dbPath: string, envKey?: string): string {
 
   const key = randomBytes(32).toString("hex");
   mkdirSync(dirname(keyFile), { recursive: true });
-  writeFileSync(keyFile, key);
+  // Created owner-only, so the key is never readable by others, not even briefly.
+  writeFileSync(keyFile, key, { mode: 0o600 });
   try { chmodSync(keyFile, 0o600); } catch { /* Windows doesn't support chmod */ }
   return key;
 }
@@ -64,14 +67,26 @@ export function getEncryptionSalt(dbPath: string, rawKey: string): Buffer | null
   // First run — generate a random salt
   const salt = randomBytes(16);
   mkdirSync(dirname(saltFile), { recursive: true });
-  writeFileSync(saltFile, salt.toString("hex"));
+  writeFileSync(saltFile, salt.toString("hex"), { mode: 0o600 });
   try { chmodSync(saltFile, 0o600); } catch { /* Windows */ }
   return salt;
+}
+
+/**
+ * LUDASH_TRUST_PROXY is "true" for one reverse proxy, or the number of proxies
+ * in a chain (say 2 for a CDN in front of nginx). Anything else trusts none.
+ */
+export function parseTrustedProxyHops(value: string | undefined): number {
+  const trimmed = value?.trim().toLowerCase();
+  if (trimmed === "true") return 1;
+  if (trimmed && /^\d+$/.test(trimmed)) return Math.min(Number(trimmed), 10);
+  return 0;
 }
 
 function loadConfig(): Config {
   const dbPath = process.env.LUDASH_DB_PATH || "./data/dashboard.db";
   const sessionKey = resolveSecretEnv("LUDASH_SECRET_KEY");
+  const trustedProxyHops = parseTrustedProxyHops(process.env.LUDASH_TRUST_PROXY);
 
   return {
     dbPath,
@@ -101,7 +116,8 @@ function loadConfig(): Config {
       10
     ),
     baseUrl: process.env.LUDASH_BASE_URL || "http://localhost:3001",
-    trustProxy: process.env.LUDASH_TRUST_PROXY === "true",
+    trustProxy: trustedProxyHops > 0,
+    trustedProxyHops,
     timeZone: getConfiguredTimeZone(),
   };
 }

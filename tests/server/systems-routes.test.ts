@@ -19,6 +19,7 @@ import { issueValidatedConfigToken } from "../../server/services/system-connecti
 import { initSSHManager } from "../../server/ssh/connection";
 import * as updateService from "../../server/services/update-service";
 import { getPackageInfoVersion } from "../../server/services/package-info-service";
+import { removeInstalledPackagesByName, replaceInstalledPackagesForManager } from "../../server/services/installed-package-service";
 
 vi.mock("../../server/generated/distro-lifecycle-data.json", async () => ({
   default: { catalog: (await import("../fixtures/distro-lifecycle-catalog.json")).default },
@@ -1629,6 +1630,57 @@ describe("systems reorder route", () => {
     });
   });
 
+  test("refuses invalid script overrides before saving the system", async () => {
+    const credentialId = createSystemCredential("root");
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const create = () =>
+      app.request("/api/systems", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Script Override Invalid",
+          hostname: "script-invalid.local",
+          port: 22,
+          credentialId,
+          hostKeyVerificationEnabled: false,
+          scriptOverrides: { "system/pre_upgrade": "deleted-script" },
+        }),
+      });
+
+    const res = await create();
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Script not found: deleted-script" });
+    expect(listSystems().some((system) => system.hostname === "script-invalid.local")).toBe(false);
+
+    // Nothing was left behind, so a retry is refused for the same reason, not as a duplicate.
+    expect((await create()).status).toBe(400);
+
+    const systemId = getDb().insert(systems).values({
+      name: "Script Override Update",
+      hostname: "script-update.local",
+      port: 22,
+      credentialId,
+      authType: "password",
+      username: "root",
+    }).returning({ id: systems.id }).get().id;
+    const updateRes = await app.request(`/api/systems/${systemId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Renamed",
+        hostname: "script-update.local",
+        port: 22,
+        credentialId,
+        hostKeyVerificationEnabled: false,
+        scriptOverrides: { "system/pre_upgrade": "deleted-script" },
+      }),
+    });
+    expect(updateRes.status).toBe(400);
+    expect(getDb().select().from(systems).where(eq(systems.id, systemId)).get()?.name)
+      .toBe("Script Override Update");
+  });
+
   test("bearer tokens cannot mutate script overrides through systems routes", async () => {
     const token = await createBearerToken();
     const protectedApp = new Hono();
@@ -2524,6 +2576,28 @@ describe("systems reorder route", () => {
     expect(body.hiddenUpdates).toHaveLength(1);
     expect(body.hiddenUpdates[0].packageName).toBe("openssl");
     expect(body.hiddenUpdates[0].hideReason).toBe("manual");
+
+    // The UI's polled request leaves the packages out and loads them by version.
+    const light = await (await app.request(`/api/systems/${systemId}?installedPackages=0`)).json();
+    expect(light.installedPackages).toBeUndefined();
+    const version = light.system.installedPackagesVersion;
+    expect(version).toBe(body.system.installedPackagesVersion);
+
+    const packagesRes = await app.request(`/api/systems/${systemId}/installed-packages`);
+    expect(packagesRes.status).toBe(200);
+    const packagesBody = await packagesRes.json();
+    expect(packagesBody.version).toBe(version);
+    expect(packagesBody.installedPackages).toEqual(body.installedPackages);
+
+    // Any change to the packages changes the version.
+    replaceInstalledPackagesForManager(systemId, "apt", [
+      { pkgManager: "apt", packageName: "bash", currentVersion: "5.2", architecture: "amd64", repository: null },
+    ]);
+    const afterUpgrade = await (await app.request(`/api/systems/${systemId}?installedPackages=0`)).json();
+    expect(afterUpgrade.system.installedPackagesVersion).not.toBe(version);
+    removeInstalledPackagesByName(systemId, "apt", ["bash"]);
+    const afterRemoval = await (await app.request(`/api/systems/${systemId}?installedPackages=0`)).json();
+    expect(afterRemoval.system.installedPackagesVersion).toBe("0-0");
   });
 
   test("kept-back auto-hide setting immediately reconciles cached updates", async () => {

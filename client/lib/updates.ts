@@ -72,21 +72,6 @@ export function useCheckUpdates() {
   });
 }
 
-export function useCheckAll() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () =>
-      apiFetch<{ status: string }>("/systems/check-all", { method: "POST" }),
-    onSuccess: () => {
-      // Will be stale until checks complete, poll will pick up changes
-      setTimeout(() => {
-        qc.invalidateQueries({ queryKey: ["systems"] });
-        qc.invalidateQueries({ queryKey: ["dashboard"] });
-      }, 5000);
-    },
-  });
-}
-
 export function useCancelOperation() {
   const qc = useQueryClient();
   return useMutation({

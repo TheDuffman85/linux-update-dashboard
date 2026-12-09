@@ -24,6 +24,7 @@ import {
   updateUserAccess,
   type ManagedUser,
 } from "../services/user-service";
+import { asObject } from "../utils/request-input";
 
 type AuthEnv = {
   Variables: {
@@ -33,12 +34,6 @@ type AuthEnv = {
 
 // Only administrators get here: the auth middleware keeps read-only users and API tokens out.
 const usersRouter = new Hono<AuthEnv>();
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function parseRole(value: unknown): UserRole | null {
   return value === "admin" || value === "read-only" ? value : null;

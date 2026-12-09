@@ -31,6 +31,7 @@ import {
   useDismissPackageIssue,
   buildPackageSummaryMap,
   packageSummaryKey,
+  useInstalledPackages,
   type CustomActionSummary,
 } from "../lib/systems";
 import { getCheckResultToast, useAutoremove, useCancelOperation, useCheckUpdates, useHideUpdate, useUnhideUpdate } from "../lib/updates";
@@ -2641,6 +2642,9 @@ function HistoryList({
 
 // Each system gets a fresh page: an open dialog, selection or search belongs to the
 // system it was made on, and must not follow the user to another one (say via Back).
+// Stable while the list loads, so memoized values that depend on it stay put.
+const EMPTY_INSTALLED_PACKAGES: InstalledPackage[] = [];
+
 export default function SystemDetail() {
   const { id } = useParams();
   return <SystemDetailPage key={id} />;
@@ -2688,9 +2692,13 @@ function SystemDetailPage() {
   const [pendingDismissIssue, setPendingDismissIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingHideUpdate, setPendingHideUpdate] = useState<CachedUpdate | null>(null);
   const [packageInfoTarget, setPackageInfoTarget] = useState<PackageInfoTarget | null>(null);
+  const { data: installedPackages = EMPTY_INSTALLED_PACKAGES } = useInstalledPackages(
+    systemId,
+    data?.system.installedPackagesVersion,
+  );
   const packageSummaries = useMemo(
-    () => buildPackageSummaryMap(data?.installedPackages ?? []),
-    [data?.installedPackages],
+    () => buildPackageSummaryMap(installedPackages),
+    [installedPackages],
   );
   const [selectedPackageNames, setSelectedPackageNames] = useState<string[]>([]);
   const [updateSearch, setUpdateSearch] = useState("");
@@ -2827,7 +2835,7 @@ function SystemDetailPage() {
     );
   }
 
-  const { system, updates, installedPackages, hiddenUpdates, packageIssues, history } = data;
+  const { system, updates, hiddenUpdates, packageIssues, history } = data;
   const visiblePackageIssues = getVisiblePackageIssuesForCurrentCheck(packageIssues, system.lastCheck);
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionBusy);

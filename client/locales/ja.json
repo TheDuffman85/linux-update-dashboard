@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "シングルサインオンが構成されていません。",
   "pages.settings.authenticatorCode": "認証コード",
   "pages.settings.disableTotp": "二要素認証を無効化",
-  "pages.settings.disableTotpDescription": "このアカウントの認証コードによるサインインを無効にするには、現在のパスワードを入力してください。",
+  "pages.settings.disableTotpDescription": "このアカウントの認証コードによるサインインを無効にするには、現在のパスワードと認証アプリのコードを入力してください。",
   "pages.settings.enableTotp": "二要素認証を有効化",
   "pages.settings.failedToDisableTotp": "二要素認証を無効にできませんでした",
   "pages.settings.failedToEnableTotp": "二要素認証を有効にできませんでした",

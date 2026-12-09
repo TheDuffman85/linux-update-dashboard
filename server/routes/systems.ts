@@ -10,6 +10,7 @@ import * as updateService from "../services/update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
 import * as notificationRuntime from "../services/notification-runtime";
 import * as scriptService from "../services/script-service";
+import { rateLimit } from "../middleware/rate-limit";
 import * as customLinkService from "../services/custom-link-service";
 import { getSSHManager } from "../ssh/connection";
 import { validatePackageName } from "../ssh/parsers/types";
@@ -66,6 +67,7 @@ import {
   validatePackageManagerSecretRefsInput,
 } from "../package-manager-configs";
 import { validateSecretRefCredentials } from "../services/package-manager-secret-service";
+import { asObject, parseId } from "../utils/request-input";
 
 type SystemsEnv = {
   Variables: {
@@ -77,18 +79,6 @@ type SystemsEnv = {
 };
 
 const systems = new Hono<SystemsEnv>();
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function parseId(raw: string): number | null {
-  const id = parseInt(raw, 10);
-  if (isNaN(id) || id <= 0) return null;
-  return id;
-}
 
 function isApiTokenRequest(c: Context<SystemsEnv>): boolean {
   return c.get("apiToken") === true;
@@ -237,6 +227,14 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
     )
   ) {
     return "scriptOverrides must be an object";
+  }
+  // Checked before the system is saved: refusing them afterwards would leave a
+  // saved system behind a failed request.
+  if (body.scriptOverrides !== undefined) {
+    const overridesError = scriptService.getSystemOverridesError(
+      body.scriptOverrides as Record<string, unknown>,
+    );
+    if (overridesError) return overridesError;
   }
   return null;
 }
@@ -710,6 +708,14 @@ systems.delete("/dashboard-groups/:id", async (c) => {
   return c.json({ status: "ok" });
 });
 
+/**
+ * GET routes that open an SSH session to the host are open to read-only users
+ * and tokens too, so each client gets a per-minute budget per system.
+ */
+function sshReadRateLimit(maxRequests: number) {
+  return rateLimit(maxRequests, 60_000);
+}
+
 // List all systems
 systems.get("/", (c) => {
   const scope = c.req.query("scope");
@@ -744,7 +750,12 @@ systems.get("/:id", (c) => {
   if (!system) return c.json({ error: "System not found" }, 404);
 
   const updates = hiddenUpdateService.getVisibleCachedUpdates(id);
-  const installedPackages = installedPackageService.getInstalledPackages(id);
+  // The UI polls this every few seconds during an operation; it loads the
+  // (often thousands of) installed packages separately, only when their version changes.
+  const includeInstalledPackages = c.req.query("installedPackages") !== "0";
+  const installedPackages = includeInstalledPackages
+    ? installedPackageService.getInstalledPackages(id)
+    : undefined;
   const hiddenUpdates = hiddenUpdateService.listActiveHiddenUpdates(id);
   const packageIssues = packageIssueService.listVisiblePackageManagerIssues(id);
   const history = updateService.getHistory(id, getActivityHistoryLimit()).map((h) => ({
@@ -779,6 +790,7 @@ systems.get("/:id", (c) => {
       customLinks: isCustomLinksEnabled() ? customLinkService.listSystemCustomLinks(system) : [],
       packageInfoManagers: listPackageInfoManagers(id, system as Parameters<typeof listPackageInfoManagers>[1]),
       packageInfoVersion: getPackageInfoVersion(id),
+      installedPackagesVersion: installedPackageService.getInstalledPackagesVersion(id),
     },
     commandReference: buildCommandReference({
       id,
@@ -790,14 +802,24 @@ systems.get("/:id", (c) => {
       serviceRestartNeedrestart: (system.serviceRestartNeedrestart as number | null) ?? 0,
     }),
     updates,
-    installedPackages,
+    ...(installedPackages ? { installedPackages } : {}),
     hiddenUpdates,
     packageIssues,
     history,
   });
 });
 
-systems.get("/:id/sudoers-preview", async (c) => {
+systems.get("/:id/installed-packages", (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  return c.json({
+    installedPackages: installedPackageService.getInstalledPackages(id),
+    version: installedPackageService.getInstalledPackagesVersion(id),
+  });
+});
+
+systems.get("/:id/sudoers-preview", sshReadRateLimit(20), async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const system = systemService.getSystem(id);
@@ -822,7 +844,7 @@ systems.get("/:id/sudoers-preview", async (c) => {
   return c.json(preview);
 });
 
-systems.get("/:id/repository-sources", async (c) => {
+systems.get("/:id/repository-sources", sshReadRateLimit(20), async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const system = systemService.getSystem(id);
@@ -843,7 +865,7 @@ systems.get("/:id/repository-sources", async (c) => {
 });
 
 // Live, read-only details for one package (never runs sudo).
-systems.get("/:id/package-info", async (c) => {
+systems.get("/:id/package-info", sshReadRateLimit(60), async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const pkgManager = c.req.query("pkgManager");

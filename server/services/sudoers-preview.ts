@@ -9,6 +9,7 @@ import type {
 import { getAppName } from "./branding-service";
 import { listEditableRepositorySourcePaths } from "./repository-source-service";
 import { isValidServiceName, parseServiceRestartInfo } from "../../shared/service-restart";
+import { shellQuote } from "../utils/shell";
 
 export interface SudoersPreviewWarning extends CommandReferenceWarning {}
 
@@ -319,15 +320,11 @@ function listRequiredSudoersExecutables(commandReference: CommandReference): str
   }));
 }
 
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
-}
-
 export function buildExecutablePathLookupCommand(executables: string[]): string {
   return executables
     .map((executable) => [
-      `resolved=$(command -v ${shellSingleQuote(executable)} 2>/dev/null || true)`,
-      `printf '%s\\t%s\\n' ${shellSingleQuote(executable)} "$resolved"`,
+      `resolved=$(command -v ${shellQuote(executable)} 2>/dev/null || true)`,
+      `printf '%s\\t%s\\n' ${shellQuote(executable)} "$resolved"`,
     ].join("; "))
     .join("; ");
 }

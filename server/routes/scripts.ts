@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import * as scriptService from "../services/script-service";
+import { asObject } from "../utils/request-input";
 
 const scripts = new Hono();
 const MAX_PARSER_SAMPLE_OUTPUT_LENGTH = 50_000;
@@ -14,12 +15,6 @@ function ownChoicesAfter(
 ): { systemsKeepingOwnChoice?: Array<{ systemId: number; systemName: string }> } {
   if (!script.isDefault || before?.isDefault || script.operation === "custom_action") return {};
   return { systemsKeepingOwnChoice: scriptService.listSystemsKeepingOwnChoice(script.id) };
-}
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
 }
 
 scripts.get("/", (c) => {

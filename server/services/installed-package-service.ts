@@ -1,4 +1,4 @@
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { and, count, eq, inArray, max, notInArray } from "drizzle-orm";
 import { getDb } from "../db";
 import { installedPackageCache } from "../db/schema";
 import type { InstalledPackage } from "../ssh/installed-packages";
@@ -15,6 +15,19 @@ export function getInstalledPackages(systemId: number) {
       installedPackageCache.currentVersion,
     )
     .all();
+}
+
+/**
+ * Changes whenever a system's installed packages do: every write deletes rows or
+ * inserts new ones, and row IDs only grow. Lets clients skip refetching the list.
+ */
+export function getInstalledPackagesVersion(systemId: number): string {
+  const row = getDb()
+    .select({ rows: count(), lastId: max(installedPackageCache.id) })
+    .from(installedPackageCache)
+    .where(eq(installedPackageCache.systemId, systemId))
+    .get();
+  return `${row?.rows ?? 0}-${row?.lastId ?? 0}`;
 }
 
 export function replaceInstalledPackagesForManager(

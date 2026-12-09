@@ -61,6 +61,8 @@ import {
   hasUnsafeRegexConstruct,
   type OutputRule,
 } from "../../shared/output-rules";
+import { shellQuote } from "../utils/shell";
+import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
 export type { OutputRule } from "../../shared/output-rules";
 
@@ -212,7 +214,7 @@ export interface PlaceholderHelpEntry {
   example: string;
 }
 
-const BUILTIN_MANAGER_ORDER = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
+const BUILTIN_MANAGER_ORDER = BUILTIN_PACKAGE_MANAGERS;
 const MANAGER_LABELS: Record<string, string> = {
   apt: "APT",
   dnf: "DNF",
@@ -837,10 +839,6 @@ export function parseScriptId(id: string): { kind: "builtin"; key: string } | { 
     return Number.isInteger(customId) && customId > 0 ? { kind: "custom", id: customId } : null;
   }
   return null;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
 function normalizeConfigPlaceholder(command: string): string {
@@ -2702,6 +2700,21 @@ export function setSystemOverrides(systemId: number, overrides: Record<string, s
     if (detectionOverridesKey(after) !== before) markPackageManagerDetectionStale(systemId);
     return after;
   });
+}
+
+/**
+ * Checks overrides without storing them, so a request can be refused before
+ * anything else of it is written. Returns the reason they are invalid, or null.
+ */
+export function getSystemOverridesError(overrides: Record<string, unknown>): string | null {
+  try {
+    for (const [operationKey, scriptId] of Object.entries(overrides)) {
+      validateSystemOverride(operationKey, scriptId);
+    }
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 export function replaceSystemOverrides(systemId: number, overrides: Record<string, string | null | undefined>): Record<string, string> {

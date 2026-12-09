@@ -29,7 +29,6 @@ import { resolveSecretInput, withSecretEnvNote } from "./package-manager-secret-
 import { applyPackageOwnershipClaims } from "./package-ownership";
 import type { SecretInput } from "../ssh/secret-input";
 import {
-  describeUpgradeBehaviors,
   getManagerConfig,
   parsePackageManagerConfigs,
   type PackageManagerConfigs,
@@ -630,13 +629,6 @@ function getSystemPackageManagerConfigs(system: {
   pkgManagerConfigs?: string | null;
 }): PackageManagerConfigs | null {
   return parsePackageManagerConfigs(system.pkgManagerConfigs ?? null, listPackageManagerDefinitions());
-}
-
-export function getConfiguredUpgradeBehaviorDescriptions(systemId: number): string[] {
-  const system = systemService.getSystem(systemId);
-  if (!system) return [];
-  const pkgManagers = systemService.getActivePkgManagers(system);
-  return describeUpgradeBehaviors(pkgManagers, getSystemPackageManagerConfigs(system));
 }
 
 function getUpgradeAllPkgManagers(systemId: number, system: { pkgManager?: string | null }): string[] {
@@ -2584,6 +2576,36 @@ export async function applyUpgradeAll(
   systemId: number,
   options?: UpgradeAllExecutionOptions,
 ): Promise<OperationResult> {
+  return runUpgradeAll(systemId, "upgrade_all", options);
+}
+
+/** Like applyUpgradeAll, with each manager's full-upgrade steps where it has them. */
+export async function applyFullUpgradeAll(systemId: number): Promise<OperationResult> {
+  return runUpgradeAll(systemId, "full_upgrade_all");
+}
+
+/**
+ * The steps of an upgrade of everything for one manager. Managers without a
+ * full upgrade (most but APT and DNF) use their normal upgrade instead.
+ */
+function resolveUpgradeAllSteps(
+  systemId: number,
+  operation: UpgradeAllOperation,
+  pkgManager: string,
+  pkgManagerConfig: ReturnType<typeof getManagerConfig>,
+) {
+  const steps = resolveRuntimeSteps({ systemId, operation, pkgManager, pkgManagerConfig });
+  if (steps.length || operation === "upgrade_all") return steps;
+  return resolveRuntimeSteps({ systemId, operation: "upgrade_all", pkgManager, pkgManagerConfig });
+}
+
+type UpgradeAllOperation = "upgrade_all" | "full_upgrade_all";
+
+async function runUpgradeAll(
+  systemId: number,
+  operation: UpgradeAllOperation,
+  options?: UpgradeAllExecutionOptions,
+): Promise<OperationResult> {
   return withLock(systemId, async () => {
     // Resuming only follows an upgrade that started before the system became read-only.
     if (!options?.resume && !options?.resumeHook) {
@@ -2597,7 +2619,7 @@ export async function applyUpgradeAll(
     }
     let unfinishedHistoryId = options?.resume?.historyId ?? options?.queuedHistoryId;
     const now = getCurrentTimestamp();
-    setActiveOperation(systemId, { type: "upgrade_all", startedAt: now });
+    setActiveOperation(systemId, { type: operation, startedAt: now });
     await requestNotificationRuntimeSystemSync(systemId);
     outputStream.resetStream(systemId);
     try {
@@ -2607,7 +2629,7 @@ export async function applyUpgradeAll(
     }
     if (options?.resumeHook?.phase === "post_upgrade") {
       // The upgrade already ended before the restart, so only its script is left.
-      const hooks = createUpgradeHookSession(systemId, "upgrade_all", options);
+      const hooks = createUpgradeHookSession(systemId, operation, options);
       hooks.postSteps = options.resumeHook.steps;
       hooks.preStagePassed = true;
       return await finalizeUpgrade(hooks, options.resumeHook.upgradeResult, options.resumeHook.completion);
@@ -2639,7 +2661,7 @@ export async function applyUpgradeAll(
     const signal = getCancellationSignal(systemId);
     const sudoPassword = systemService.getSudoPassword(system as Record<string, unknown>);
     let conn;
-    const hooks = createUpgradeHookSession(systemId, "upgrade_all", options);
+    const hooks = createUpgradeHookSession(systemId, operation, options);
     try {
       throwIfActiveOperationCancelled(systemId);
       const preHookStop = await runPreUpgradeHook(hooks, !!options?.resume);
@@ -2671,12 +2693,12 @@ export async function applyUpgradeAll(
 
       for (const pmName of pkgManagers.slice(startIndex)) {
         throwIfActiveOperationCancelled(systemId);
-        const steps = resolveRuntimeSteps({
+        const steps = resolveUpgradeAllSteps(
           systemId,
-          operation: "upgrade_all",
-          pkgManager: pmName,
-          pkgManagerConfig: getManagerConfig(pkgManagerConfigs, pmName),
-        });
+          operation,
+          pmName,
+          getManagerConfig(pkgManagerConfigs, pmName),
+        );
         const isResumeStep = options?.resume?.pkgManager === pmName;
         // A resumed process already has its environment; the secrets are only
         // needed to keep redacting its output.
@@ -2701,7 +2723,7 @@ export async function applyUpgradeAll(
             ? options.resume!.historyId
             : options?.queuedHistoryId && allCommands.length === 1 && startIndex === 0
               ? options.queuedHistoryId
-              : insertStartedEntry(systemId, "upgrade_all", pmName, cmd, stepStartedAt);
+              : insertStartedEntry(systemId, operation, pmName, cmd, stepStartedAt);
         unfinishedHistoryId = histId;
         if (isResumeStep || histId === options?.queuedHistoryId) {
           markEntryStarted(histId, pmName, cmd, stepStartedAt);
@@ -2878,7 +2900,7 @@ export async function applyUpgradeAll(
         finishEntry(unfinishedHistoryId, "failed", { error: String(e) });
       } else logHistory(
         systemId,
-        "upgrade_all",
+        operation,
         pkgManagers.join(","),
         "failed",
         {
@@ -3137,252 +3159,6 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
       } finally {
         if (conn) sshManager.disconnect(conn);
       }
-    } finally {
-      clearActiveOperation(systemId);
-      await requestNotificationRuntimeSystemSync(systemId);
-    }
-  });
-}
-
-export async function applyFullUpgradeAll(
-  systemId: number
-): Promise<OperationResult> {
-  return withLock(systemId, async () => {
-    const readOnly = readOnlyResult(systemId);
-    if (readOnly) return readOnly;
-    const now = getCurrentTimestamp();
-    setActiveOperation(systemId, { type: "full_upgrade_all", startedAt: now });
-    await requestNotificationRuntimeSystemSync(systemId);
-    outputStream.resetStream(systemId);
-    try {
-    const system = systemService.getSystem(systemId);
-    if (!system) {
-      return { success: false, output: "System not found" };
-    }
-    const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
-
-    const db = getDb();
-    const cachedManagers = db
-      .selectDistinct({ pkgManager: updateCache.pkgManager })
-      .from(updateCache)
-      .where(eq(updateCache.systemId, systemId))
-      .all()
-      .map((r) => r.pkgManager);
-
-    const pkgManagers =
-      cachedManagers.length > 0
-        ? cachedManagers
-        : system.pkgManager
-          ? [system.pkgManager]
-          : [];
-
-    if (!pkgManagers.length) {
-      return { success: false, output: "No package manager detected" };
-    }
-
-    const allCommands: string[] = [];
-    const allOutputs: string[] = [];
-    let overallSuccess = true;
-    let reconnectionUsed = false;
-    let ruleWarning = false;
-
-    const sshManager = getSSHManager();
-    const signal = getCancellationSignal(systemId);
-    const sudoPassword = systemService.getSudoPassword(system as Record<string, unknown>);
-    let conn;
-    const hooks = createUpgradeHookSession(systemId, "full_upgrade_all");
-    try {
-      throwIfActiveOperationCancelled(systemId);
-      const preHookStop = await runPreUpgradeHook(hooks, false);
-      if (preHookStop) return await finalizeUpgrade(hooks, preHookStop);
-      throwIfActiveOperationCancelled(systemId);
-      publishSshConnectionStep(
-        (msg) => outputStream.publish(systemId, msg),
-        getStoredActiveOperation(systemId)?.startedAt ?? getCurrentTimestamp(),
-      );
-      conn = await sshManager.connect(system as Record<string, unknown>, {
-        systemId,
-      });
-      throwIfActiveOperationCancelled(systemId);
-
-      for (const pmName of pkgManagers) {
-        throwIfActiveOperationCancelled(systemId);
-        const managerConfig = getManagerConfig(pkgManagerConfigs, pmName);
-        let steps = resolveRuntimeSteps({
-          systemId,
-          operation: "full_upgrade_all",
-          pkgManager: pmName,
-          pkgManagerConfig: managerConfig,
-        });
-        if (!steps.length) {
-          steps = resolveRuntimeSteps({
-            systemId,
-            operation: "upgrade_all",
-            pkgManager: pmName,
-            pkgManagerConfig: managerConfig,
-          });
-        }
-        const maintenanceCommand = buildMaintenanceCommand(steps);
-        if (!maintenanceCommand) continue;
-        const secretInput = resolveSecretInput(system, pmName);
-        const cmd = withSecretEnvNote(maintenanceCommand, secretInput);
-        allCommands.push(cmd);
-        const stepStartedAt = getCurrentTimestamp();
-        const histId = insertStartedEntry(systemId, "full_upgrade_all", pmName, cmd, stepStartedAt);
-        outputStream.publish(systemId, { type: "started", command: cmd, pkgManager: pmName, startedAt: stepStartedAt });
-        let streamedOutput = "";
-
-        const onDataCb = (chunk: string, stream: "stdout" | "stderr") => {
-          streamedOutput += chunk;
-          outputStream.publish(systemId, { type: "output", data: chunk, stream });
-        };
-
-        const result = await sshManager.runPersistentCommand(
-          conn!,
-          cmd,
-          3600,
-          sudoPassword,
-          onDataCb,
-          {
-            signal,
-            secretInput,
-            onPersistentInfo: (info) => setActiveOperationPersistentInfo(systemId, info),
-          },
-        );
-
-        let { stdout, stderr, exitCode } = result;
-        let inferred = false;
-
-        if (exitCode === EXIT_MONITORING_LOST && result.persistentInfo) {
-          try { sshManager.disconnect(conn!); } catch {}
-          conn = undefined;
-
-          const preCount = db
-            .select()
-            .from(updateCache)
-            .where(eq(updateCache.systemId, systemId))
-            .all().length;
-
-          const reconResult = await attemptReconnection(
-            systemId,
-            result.persistentInfo,
-            preCount,
-            onDataCb,
-            secretInput,
-          );
-          if (reconResult.timedOut) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
-
-          stdout = reconResult.stdout || stdout;
-          stderr = reconResult.stderr;
-          exitCode = reconResult.exitCode;
-          inferred = reconResult.serverRebooted;
-          reconnectionUsed = true;
-        }
-
-        if (isCancelledResult(exitCode)) {
-          const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = streamedOutput || stdout || stderr;
-          finishEntry(histId, "cancelled", {
-            steps: createSingleStepHistory({
-              label: null,
-              pkgManager: pmName,
-              command: cmd,
-              output: combinedOutput,
-              error: "Operation cancelled",
-              status: "cancelled",
-              startedAt: stepStartedAt,
-              completedAt: stepCompletedAt,
-            }),
-            output: clipOutput(stdout, STEP_OUTPUT_LIMIT),
-            error: "Operation cancelled",
-          });
-          outputStream.publish(systemId, { type: "warning", message: "Operation cancelled" });
-          if (conn) {
-            sshManager.disconnect(conn);
-            conn = undefined;
-          }
-          return await finalizeUpgrade(hooks, { success: false, output: "Operation cancelled", cancelled: true });
-        }
-
-        const stepCompletedAt = getCurrentTimestamp();
-        const combinedOutput = streamedOutput || stdout || stderr;
-        const outcome = classifyMaintenanceCommand({
-          systemId,
-          pmName,
-          steps,
-          stdout,
-          stderr,
-          exitCode,
-          combinedOutput,
-          inferred,
-          reconnectionUsed,
-        });
-        if (!outcome.success) overallSuccess = false;
-        if (outcome.status === "warning" && !reconnectionUsed) ruleWarning = true;
-        allOutputs.push(outcome.output);
-
-        finishEntry(histId, outcome.status, {
-          steps: createSingleStepHistory({
-            label: null,
-            pkgManager: pmName,
-            command: cmd,
-            output: combinedOutput,
-            error: outcome.stepError,
-            status: outcome.status,
-            startedAt: stepStartedAt,
-            completedAt: stepCompletedAt,
-          }),
-          output: clipOutput(stdout, STEP_OUTPUT_LIMIT),
-          error: clipError(outcome.stepError),
-        });
-
-        // If connection was lost, can't continue with remaining package managers
-        if (reconnectionUsed) break;
-      }
-
-      if (conn) {
-        sshManager.disconnect(conn);
-        conn = undefined;
-      }
-      return await finalizeUpgrade(
-        hooks,
-        { success: overallSuccess, output: allOutputs.join("\n\n"), warning: (reconnectionUsed || ruleWarning) && overallSuccess },
-        { recheck: !reconnectionUsed },
-      );
-    } catch (e) {
-      if (conn) {
-        sshManager.disconnect(conn);
-        conn = undefined;
-      }
-      if (isOperationCancelledError(e)) {
-        outputStream.publish(systemId, { type: "warning", message: e.message });
-        return await finalizeUpgrade(hooks, { success: false, output: e.message, cancelled: true });
-      }
-      logHistory(
-        systemId,
-        "full_upgrade_all",
-        pkgManagers.join(","),
-        "failed",
-        {
-          command: allCommands.join(" && "),
-          steps: allCommands.length
-            ? createSingleStepHistory({
-                label: null,
-                pkgManager: pkgManagers[0] || "unknown",
-                command: allCommands[allCommands.length - 1] || allCommands[0],
-                output: null,
-                error: String(e),
-                status: "failed",
-              })
-            : undefined,
-          error: String(e),
-        }
-      );
-      outputStream.publish(systemId, { type: "error", message: String(e) });
-      return await finalizeUpgrade(hooks, { success: false, output: String(e) });
-    } finally {
-      if (conn) sshManager.disconnect(conn);
-    }
     } finally {
       clearActiveOperation(systemId);
       await requestNotificationRuntimeSystemSync(systemId);

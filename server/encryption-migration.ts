@@ -263,7 +263,8 @@ export function migrateEncryptionSalt(rawKey: string, newSalt: Buffer | null): v
 
   const changedRows = migrateStoredEncryptedValues((value) => {
     try {
-      return newEncryptor.encrypt(oldEncryptor.decrypt(value));
+      // Values from before the salt may also predate full-length auth tags.
+      return newEncryptor.encrypt(oldEncryptor.decryptWithMetadata(value).plaintext);
     } catch {
       return value;
     }
