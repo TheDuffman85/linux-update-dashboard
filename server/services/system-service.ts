@@ -3,6 +3,7 @@ import { getDb } from "../db";
 import { dashboardGroups, settings, systems, upgradeBatchItems, upgradeBatches } from "../db/schema";
 import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
 import { getEncryptor } from "../security";
+import { logger } from "../logger";
 import { resolveSystemCredential } from "./credential-service";
 import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
@@ -14,11 +15,14 @@ import type { PackageManagerConfigs, PackageManagerSecretRefs } from "../package
 import {
   getAptAutoHideKeptBackUpdates,
   parsePackageManagerConfigs,
+  parsePackageManagerSecretRefs,
   serializePackageManagerConfigs,
   serializePackageManagerSecretRefs,
 } from "../package-manager-configs";
 import {
   detectPackageManagersWithScripts,
+  detectionState,
+  currentDetectionRevision,
   listPackageManagerDefinitions,
   parseSystemInfoWithScript,
   removeSystemOverridesForPackageManagers,
@@ -953,6 +957,8 @@ export function createSystem(data: {
   sudoPassword?: string;
   disabledPkgManagers?: string[];
   detectedPkgManagers?: string[];
+  /** The detection revision `detectedPkgManagers` was found under. */
+  detectionRevision?: string;
   pkgManagerConfigs?: PackageManagerConfigs | null;
   pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
   autoHideKeptBackUpdates?: boolean;
@@ -1019,9 +1025,7 @@ export function createSystem(data: {
     values.detectedPkgManagers = JSON.stringify(detectedPkgManagers);
     values.pkgManager = detectedPkgManagers[0] ?? null;
   }
-  if (data.pkgManagerConfigs !== undefined) {
-    values.pkgManagerConfigs = serializePackageManagerConfigs(data.pkgManagerConfigs, listPackageManagerDefinitions());
-  }
+  Object.assign(values, packageManagerDetectionSettings(undefined, data));
   if (data.pkgManagerSecretRefs !== undefined) {
     values.pkgManagerSecretRefs = serializePackageManagerSecretRefs(data.pkgManagerSecretRefs, listPackageManagerDefinitions());
   }
@@ -1144,6 +1148,8 @@ export function updateSystem(
     sudoPassword?: string;
     disabledPkgManagers?: string[];
     detectedPkgManagers?: string[];
+    /** The detection revision `detectedPkgManagers` was found under. */
+    detectionRevision?: string;
     pkgManagerConfigs?: PackageManagerConfigs | null;
     pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
     autoHideKeptBackUpdates?: boolean;
@@ -1205,9 +1211,7 @@ export function updateSystem(
     values.detectedPkgManagers = JSON.stringify(detectedPkgManagers);
     values.pkgManager = detectedPkgManagers[0] ?? null;
   }
-  if (data.pkgManagerConfigs !== undefined) {
-    values.pkgManagerConfigs = serializePackageManagerConfigs(data.pkgManagerConfigs, listPackageManagerDefinitions());
-  }
+  Object.assign(values, packageManagerDetectionSettings(existing, data));
   if (data.pkgManagerSecretRefs !== undefined) {
     values.pkgManagerSecretRefs = serializePackageManagerSecretRefs(data.pkgManagerSecretRefs, listPackageManagerDefinitions());
   }
@@ -1265,6 +1269,11 @@ export function updateSystem(
   }
   const targetChanged =
     connectionTargetKey(existing) !== connectionTargetKey({ ...existing, ...values } as ConnectionTargetFields);
+  // The managers found describe the old machine: unless the form brings a detection
+  // of the new one, the next check detects again.
+  if (targetChanged && data.detectedPkgManagers === undefined) {
+    Object.assign(values, detectionState(true));
+  }
 
   try {
     db.update(systems)
@@ -1292,12 +1301,19 @@ export function updateSystemPackageManagers(
   systemId: number,
   data: {
     disabledPkgManagers?: string[];
+    detectedPkgManagers?: string[];
+    /** The detection revision `detectedPkgManagers` was found under. */
+    detectionRevision?: string;
     pkgManagerConfigs?: PackageManagerConfigs | null;
     pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
+    /** Managers whose settings, secret assignments, disabled mark and script overrides are dropped. */
+    removedPkgManagers?: string[];
   },
 ): void {
   const existing = getSystem(systemId);
   if (!existing) throw new Error("System not found");
+  const removed = normalizeStringList(data.removedPkgManagers ?? []).filter((manager) => manager !== "system");
+  if (removed.length > 0) data = withoutPackageManagers(existing, data, removed);
   const values: Record<string, unknown> = {
     updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
   };
@@ -1308,8 +1324,21 @@ export function updateSystemPackageManagers(
   if (data.disabledPkgManagers !== undefined) {
     values.disabledPkgManagers = JSON.stringify(data.disabledPkgManagers);
   }
+  let detectedPkgManagersChanged = false;
+  if (data.detectedPkgManagers !== undefined) {
+    // Only managers that still exist, in the order detection found them. An empty
+    // list is kept as it is: detection ran and found none.
+    const known = new Set(listPackageManagerDefinitions().map((definition) => definition.name));
+    const detectedPkgManagers = normalizeStringListPreservingOrder(data.detectedPkgManagers)
+      .filter((manager) => known.has(manager));
+    values.detectedPkgManagers = JSON.stringify(detectedPkgManagers);
+    values.pkgManager = detectedPkgManagers[0] ?? null;
+    detectedPkgManagersChanged =
+      JSON.stringify(detectedPkgManagers) !==
+        JSON.stringify(normalizeStringListPreservingOrder(existing.detectedPkgManagers));
+  }
+  Object.assign(values, packageManagerDetectionSettings(existing, data));
   if (data.pkgManagerConfigs !== undefined) {
-    values.pkgManagerConfigs = serializePackageManagerConfigs(data.pkgManagerConfigs, listPackageManagerDefinitions());
     // The column older code reads, kept in step with APT's setting. It is also read
     // when APT's setting is missing, so a replacement without it turns it off.
     values.autoHideKeptBackUpdates = getAptAutoHideKeptBackUpdates(data.pkgManagerConfigs) === true ? 1 : 0;
@@ -1322,12 +1351,71 @@ export function updateSystemPackageManagers(
     .set(values as Partial<typeof systems.$inferInsert>)
     .where(eq(systems.id, systemId))
     .run();
-  if (data.disabledPkgManagers !== undefined) {
-    removeSystemOverridesForPackageManagers(systemId, data.disabledPkgManagers);
+  if (disabledPkgManagersChanged && data.disabledPkgManagers) {
+    const previouslyDisabled = new Set(normalizeStringList(existing.disabledPkgManagers));
+    removeSystemOverridesForPackageManagers(systemId, data.disabledPkgManagers.filter((manager) => !previouslyDisabled.has(manager)));
   }
-  if (disabledPkgManagersChanged) {
+  if (removed.length > 0) removeSystemOverridesForPackageManagers(systemId, removed);
+  if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
     cacheService.invalidateCache(systemId);
   }
+}
+
+/**
+ * The package manager settings to save once `removed` are forgotten: taken from what
+ * is sent, or else from what is stored, without the removed managers in them.
+ */
+function withoutPackageManagers<T extends {
+  disabledPkgManagers?: string[];
+  pkgManagerConfigs?: PackageManagerConfigs | null;
+  pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
+}>(existing: NonNullable<ReturnType<typeof getSystem>>, data: T, removed: readonly string[]): T {
+  const removedSet = new Set(removed);
+  const definitions = listPackageManagerDefinitions();
+  const touches = (value: Record<string, unknown> | null | undefined) =>
+    Object.keys(value ?? {}).some((manager) => removedSet.has(manager));
+  const keep = <V>(value: Record<string, V> | null | undefined) =>
+    Object.fromEntries(Object.entries(value ?? {}).filter(([manager]) => !removedSet.has(manager)));
+  const next: T = { ...data };
+  // A setting that was not sent is only rewritten when the removal changes it, so
+  // what is stored, such as APT's setting in the older column, stays as it is.
+  const disabled = data.disabledPkgManagers ?? normalizeStringList(existing.disabledPkgManagers);
+  if (data.disabledPkgManagers !== undefined || disabled.some((manager) => removedSet.has(manager))) {
+    next.disabledPkgManagers = disabled.filter((manager) => !removedSet.has(manager));
+  }
+  const configs = data.pkgManagerConfigs !== undefined
+    ? data.pkgManagerConfigs
+    : withLegacyAptAutoHide(
+        parsePackageManagerConfigs(existing.pkgManagerConfigs, definitions),
+        existing.autoHideKeptBackUpdates,
+      );
+  if (data.pkgManagerConfigs !== undefined || touches(configs)) {
+    next.pkgManagerConfigs = keep(configs) as PackageManagerConfigs;
+  }
+  const secretRefs = data.pkgManagerSecretRefs !== undefined
+    ? data.pkgManagerSecretRefs
+    : parsePackageManagerSecretRefs(existing.pkgManagerSecretRefs, definitions);
+  if (data.pkgManagerSecretRefs !== undefined || touches(secretRefs)) {
+    next.pkgManagerSecretRefs = keep(secretRefs) as PackageManagerSecretRefs;
+  }
+  return next;
+}
+
+/** The settings with APT's auto-hide taken from the older column when they lack it. */
+function withLegacyAptAutoHide(
+  configs: PackageManagerConfigs | null,
+  legacyValue: number | null | undefined,
+): PackageManagerConfigs | null {
+  if (legacyValue !== 1 || getAptAutoHideKeptBackUpdates(configs) !== undefined) return configs;
+  return { ...configs, apt: { ...configs?.apt, autoHideKeptBackUpdates: true } };
+}
+
+/** The same value whatever order its object keys were written in. */
+function stableStringify(value: unknown): string {
+  return JSON.stringify(value, (_key, entry) =>
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right)))
+      : entry);
 }
 
 export function deleteSystem(systemId: number): void {
@@ -1737,10 +1825,7 @@ export function updateSystemUpgradeMode(systemId: number, fullUpgrade: boolean):
 
   db.update(systems)
     .set({
-      pkgManagerConfigs: serializePackageManagerConfigs(
-        configs,
-        listPackageManagerDefinitions(),
-      ),
+      ...packageManagerDetectionSettings(system, { pkgManagerConfigs: configs }),
       updatedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
     })
     .where(eq(systems.id, systemId))
@@ -1908,25 +1993,94 @@ export async function updateSystemInfo(
     : undefined;
 }
 
+/**
+ * Detects the system's package managers and stores what was found, also when that is
+ * fewer than before or none. A manager whose detection could not finish keeps its
+ * earlier answer, and the system is marked so its next check tries again: a manager
+ * added since could otherwise go unnoticed for good.
+ */
 export async function detectAndStorePkgManager(
   systemId: number,
   sshManager: SSHConnectionManager,
   conn: Client
 ): Promise<string[]> {
-  const detected = await detectPackageManagersWithScripts(systemId, sshManager, conn);
   const db = getDb();
+  const system = getSystem(systemId);
+  const detectedBefore = normalizeStringListPreservingOrder(system?.detectedPkgManagers);
+  // Older systems only have the single manager column; it counts as found, so a
+  // detection that cannot finish does not take it away.
+  const previous = detectedBefore.length === 0 && system?.pkgManager ? [system.pkgManager] : detectedBefore;
+  // Taken before detection runs, so a detection script changed meanwhile keeps the mark.
+  const revision = currentDetectionRevision(system);
+  const { detected, unanswered } = await detectPackageManagersWithScripts(systemId, sshManager, conn, previous, system?.pkgManagerConfigs);
 
-  if (detected.length > 0) {
-    db.update(systems)
-      .set({
-        pkgManager: detected[0],
-        detectedPkgManagers: JSON.stringify(detected),
-      })
-      .where(eq(systems.id, systemId))
-      .run();
+  db.update(systems)
+    .set({
+      pkgManager: detected[0] ?? null,
+      detectedPkgManagers: JSON.stringify(detected),
+      ...detectionState(unanswered.length > 0 || revision !== currentDetectionRevision(getSystem(systemId))),
+    })
+    .where(eq(systems.id, systemId))
+    .run();
+  if (unanswered.length > 0) {
+    logger.warn("Package manager detection did not finish; retrying at the next check", {
+      systemId,
+      unanswered,
+    });
+  }
+  if (JSON.stringify(normalizeStringList(detected)) !== JSON.stringify(normalizeStringList(previous))) {
+    cacheService.invalidateCache(systemId);
   }
 
   return detected;
+}
+
+/** A preview only settles detection if it used the settings being saved. */
+function packageManagerDetectionSettings(
+  existing: ReturnType<typeof getSystem>,
+  data: { pkgManagerConfigs?: PackageManagerConfigs | null; detectedPkgManagers?: string[]; detectionRevision?: string },
+) {
+  const pkgManagerConfigs = data.pkgManagerConfigs === undefined
+    ? existing?.pkgManagerConfigs ?? null
+    : serializePackageManagerConfigs(data.pkgManagerConfigs, listPackageManagerDefinitions());
+  const settings = data.pkgManagerConfigs === undefined ? {} : { pkgManagerConfigs };
+  if (data.detectedPkgManagers !== undefined) {
+    const current = currentDetectionRevision(existing, pkgManagerConfigs);
+    return { ...settings, ...detectionState(data.detectionRevision !== current) };
+  }
+  if (existing && pkgManagerConfigs !== existing.pkgManagerConfigs && !sameDetectionConfigs(existing, pkgManagerConfigs)) {
+    return { ...settings, ...detectionState(true) };
+  }
+  return settings;
+}
+
+/**
+ * Whether the settings to save are the ones stored, once both are read the same way:
+ * keys in any order, and APT's setting from the older column where it is missing.
+ */
+function sameDetectionConfigs(
+  existing: NonNullable<ReturnType<typeof getSystem>>,
+  pkgManagerConfigs: string | null,
+): boolean {
+  const definitions = listPackageManagerDefinitions();
+  const stored = withLegacyAptAutoHide(
+    parsePackageManagerConfigs(existing.pkgManagerConfigs, definitions),
+    existing.autoHideKeptBackUpdates,
+  );
+  return stableStringify(stored ?? {}) === stableStringify(parsePackageManagerConfigs(pkgManagerConfigs, definitions) ?? {});
+}
+
+/** Whether the next check has to detect the system's package managers. */
+export function needsPkgManagerDetection(system: {
+  detectedPkgManagers: string | null;
+  pkgManagersDetectionStale?: number | null;
+}): boolean {
+  return system.pkgManagersDetectionStale === 1 || !hasDetectedPkgManagers(system);
+}
+
+/** Whether a detection found at least one package manager for the system. */
+export function hasDetectedPkgManagers(system: { detectedPkgManagers: string | null }): boolean {
+  return normalizeStringList(system.detectedPkgManagers).length > 0;
 }
 
 export function getActivePkgManagers(system: {

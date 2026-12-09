@@ -10,6 +10,7 @@ export function ConfirmDialog({
   message,
   children,
   confirmLabel = "Confirm",
+  cancelLabel,
   danger = false,
   loading = false,
 }: {
@@ -20,6 +21,7 @@ export function ConfirmDialog({
   message: string;
   children?: ReactNode;
   confirmLabel?: string;
+  cancelLabel?: string;
   danger?: boolean;
   loading?: boolean;
 }) {
@@ -36,7 +38,7 @@ export function ConfirmDialog({
           onClick={onClose}
           className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
         >
-          {t("components.confirmDialog.cancel")}
+          {cancelLabel ?? t("components.confirmDialog.cancel")}
         </button>
         <button
           onClick={onConfirm}

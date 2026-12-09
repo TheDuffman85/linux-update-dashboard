@@ -1108,6 +1108,47 @@ describe("checkUpdates", () => {
     expect(history?.status).toBe("warning");
     expect(history?.error).toContain("[apt installed packages] dpkg-query failed");
   });
+  test("detects the package managers again when none are on record", async () => {
+    const systemId = createAptSystem();
+    // A detection that failed or found nothing left an empty list behind.
+    getDb().update(systems)
+      .set({ pkgManager: null, detectedPkgManagers: "[]" })
+      .where(eq(systems.id, systemId))
+      .run();
+
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).connect = async () => ({});
+    (sshManager as any).disconnect = () => {};
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command === SYSTEM_INFO_CMD) return { stdout: SYSTEM_INFO_OUTPUT, stderr: "", exitCode: 0 };
+      if (command.includes("command -v apt ")) return { stdout: "found\n", stderr: "", exitCode: 0 };
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+
+    await checkUpdates(systemId);
+
+    const row = getDb().select().from(systems).where(eq(systems.id, systemId)).get()!;
+    expect(JSON.parse(row.detectedPkgManagers!)).toEqual(["apt"]);
+    expect(row.pkgManager).toBe("apt");
+  });
+
+  test("does not detect again while package managers are on record", async () => {
+    const systemId = createAptSystem();
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).connect = async () => ({});
+    (sshManager as any).disconnect = () => {};
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      if (command === SYSTEM_INFO_CMD) return { stdout: SYSTEM_INFO_OUTPUT, stderr: "", exitCode: 0 };
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+
+    await checkUpdates(systemId);
+
+    expect(commands.some((command) => command.includes("command -v snap "))).toBe(false);
+  });
+
   test("drops cached package details after a check, even for a manager without an inventory script", async () => {
     clearPackageInfoCacheForTests();
     const systemId = createAptSystem();

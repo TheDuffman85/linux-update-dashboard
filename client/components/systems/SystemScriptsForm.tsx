@@ -8,7 +8,7 @@ import {
   type ScriptDefinition,
   type ScriptOperation,
 } from "../../lib/scripts";
-import { getSystemPackageManagers, managersInScriptOverrides } from "../../lib/system-package-managers";
+import { getSystemPackageManagers } from "../../lib/system-package-managers";
 import type { System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
@@ -70,7 +70,7 @@ export function SystemScriptsForm({
   onCancel,
   loading = false,
 }: {
-  system: Pick<System, "detectedPkgManagers" | "disabledPkgManagers" | "pkgManagerConfigs" | "scriptOverrides">;
+  system: Pick<System, "detectedPkgManagers" | "disabledPkgManagers" | "pkgManagerConfigs" | "pkgManagerSecretRefs" | "scriptOverrides">;
   /** Receives only the overrides that changed, with null for a removed one. */
   onSubmit: (changes: Record<string, string | null>) => void;
   onCancel: () => void;
@@ -83,17 +83,25 @@ export function SystemScriptsForm({
   const scriptsLoaded = scriptsData !== undefined;
   const initialOverrides = system.scriptOverrides ?? {};
   const [scriptOverrides, setScriptOverrides] = useState<Record<string, string>>(initialOverrides);
+  // Managers not detected whose script choices were all set back to Standard here.
+  const [clearedManagers, setClearedManagers] = useState<Set<string>>(() => new Set());
+  // The saved overrides still shown, so a choice set back to Standard keeps its field.
+  const shownOverrideKeys = new Set(
+    Object.keys(initialOverrides).filter((key) => !clearedManagers.has(key.split("/")[0])),
+  );
 
   const { visible, isEnabled, label } = getSystemPackageManagers({
     detected: system.detectedPkgManagers ?? [],
     disabled: new Set(system.disabledPkgManagers ?? []),
     configured: [
       ...Object.keys(system.pkgManagerConfigs ?? {}),
-      ...managersInScriptOverrides(initialOverrides),
+      ...Object.keys(system.pkgManagerSecretRefs ?? {}),
+      ...[...shownOverrideKeys].map((key) => key.split("/")[0]).filter((manager) => manager !== "system"),
     ],
     definitions: scriptsData?.packageManagers ?? [],
   });
-  const visibleScriptPackageManagers = visible.filter(isEnabled);
+  const detected = new Set(system.detectedPkgManagers ?? []);
+  const visibleScriptPackageManagers = visible.filter((manager) => isEnabled(manager) || !detected.has(manager));
   const packageScriptOperations = PACKAGE_SCRIPT_OPERATIONS;
   const systemScriptOperations = SYSTEM_SCRIPT_OPERATIONS;
   const operationLabels = Object.fromEntries(
@@ -115,12 +123,20 @@ export function SystemScriptsForm({
     if (override === NO_UPGRADE_SCRIPT) return false;
     return !!override || !!defaultUpgradeScript(operation);
   };
-  const standardScriptLabel = (operation: ScriptOperation) => {
-    if (!isUpgradeScriptOperation(operation)) return t("common.standard");
-    const script = defaultUpgradeScript(operation);
-    return script
-      ? t("components.systemForm.standardWithDefault", { name: script.name })
-      : t("components.systemForm.standardNoDefault");
+  // Names the script "Standard" runs, so it is clear which one a system without its
+  // own choice gets: the default, else the built-in one, else the oldest custom script.
+  const standardScript = (operation: ScriptOperation, pkgManager: string | null) => {
+    const standardScripts = scriptsData?.standardScripts;
+    if (!standardScripts) return isUpgradeScriptOperation(operation) ? defaultUpgradeScript(operation) : undefined;
+    const id = standardScripts[buildOperationKey(operation, pkgManager)];
+    return id ? scriptsData?.scripts.find((script) => script.id === id) : undefined;
+  };
+  const standardScriptLabel = (operation: ScriptOperation, pkgManager: string | null = null) => {
+    const script = standardScript(operation, pkgManager);
+    if (script) return t("components.systemForm.standardWithDefault", { name: script.name });
+    return isUpgradeScriptOperation(operation)
+      ? t("components.systemForm.standardNoDefault")
+      : t("common.standard");
   };
   const customActionScripts = (scriptsData?.scripts ?? [])
     .filter((script) => script.operation === "custom_action")
@@ -138,6 +154,14 @@ export function SystemScriptsForm({
     });
   };
 
+  /** Sets every script choice of a manager that is not detected back to Standard. */
+  const clearManagerOverrides = (manager: string) => {
+    setClearedManagers((prev) => new Set(prev).add(manager));
+    setScriptOverrides((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([key]) => key.split("/")[0] !== manager)),
+    );
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!scriptsLoaded) return;
@@ -152,7 +176,8 @@ export function SystemScriptsForm({
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <p className="text-xs text-slate-400">
-        {t("components.systemScripts.description")}
+        {t("components.systemScripts.description")}{" "}
+        {t("components.systemScripts.detectHint")}
       </p>
 
       <ScriptDefinitionsLoadError scripts={scripts} />
@@ -235,12 +260,29 @@ export function SystemScriptsForm({
 
       {visibleScriptPackageManagers.map((manager) => (
         <div key={`scripts-${manager}`} className="rounded-lg border border-border p-3 space-y-3">
-          <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
-            {label(manager)}
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
+              {label(manager)}
+              {!detected.has(manager) && <span className="ml-2 text-xs font-normal">{t("components.systemPackageManagers.notDetected")}</span>}
+            </div>
+            {!detected.has(manager) && Object.keys(scriptOverrides).some((key) => key.split("/")[0] === manager) && (
+              <button
+                type="button"
+                onClick={() => clearManagerOverrides(manager)}
+                title={t("components.systemScripts.removeDescription")}
+                aria-label={t("components.systemScripts.removeManager", { name: label(manager) })}
+                className="shrink-0 px-2 py-1 text-xs rounded-lg border border-border text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40 transition-colors"
+              >
+                {t("components.systemScripts.remove")}
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {packageScriptOperations.map((operation) => {
               const key = buildOperationKey(operation, manager);
+              // A manager that is not detected only runs its detection, but a choice
+              // saved for another operation stays shown so it can be set back to Standard.
+              if (!detected.has(manager) && operation !== "detect" && !shownOverrideKeys.has(key)) return null;
               const options = compatibleScripts(operation, manager);
               if (options.length === 0 && !scriptOverrides[key]) return null;
               return (
@@ -251,7 +293,7 @@ export function SystemScriptsForm({
                     onChange={(e) => setScriptOverride(operation, manager, e.target.value)}
                     className={inputClass}
                   >
-                    <option value="">{t("common.standard")}</option>
+                    <option value="">{standardScriptLabel(operation, manager)}</option>
                     {options.map((script) => (
                       <option key={script.id} value={script.id}>
                         {script.name}{script.readonly ? ` (${t("pages.scripts.builtIn2")})` : ""}

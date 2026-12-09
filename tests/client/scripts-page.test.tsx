@@ -36,6 +36,7 @@ vi.mock("../../client/lib/scripts", async () => {
     useDeleteScript: mockUseDeleteScript,
     useImportPackageManagerBundle: mockUseImportPackageManagerBundle,
     useScripts: mockUseScripts,
+    useSwitchSystemsToDefault: () => ({ mutate: vi.fn(), isPending: false }),
     useUpdatePackageManager: mockUseUpdatePackageManager,
     useUpdateScript: mockUseUpdateScript,
   };

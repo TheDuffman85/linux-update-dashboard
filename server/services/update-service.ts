@@ -1209,8 +1209,10 @@ async function checkUpdatesUnlocked(
     }
     throwIfActiveOperationCancelled(systemId);
 
-    // Detect package managers if not yet detected
-    if (!system.detectedPkgManagers) {
+    // Detect package managers while none are on record, or after a detection script
+    // changed. An empty list counts too: a detection that failed or found nothing must
+    // not leave the system without any for good.
+    if (systemService.needsPkgManagerDetection(system)) {
       await systemService.detectAndStorePkgManager(systemId, sshManager, conn);
       throwIfActiveOperationCancelled(systemId);
       // Re-read system to get updated detected list

@@ -1433,6 +1433,18 @@ export function initDatabase(
   } catch {
     // Column already exists
   }
+  // Set when a detection script changed, so the next check detects package managers again.
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN pkg_managers_detection_stale INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
+
+  try {
+    _db.run(sql`ALTER TABLE systems ADD COLUMN pkg_managers_detection_version TEXT`);
+  } catch {
+    // Column already exists
+  }
 
   // Cleanup: if the dashboard restarted mid-operation, SSH-safe maintenance is
   // expected to continue remotely and should show a warning instead of failure.

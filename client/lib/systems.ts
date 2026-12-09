@@ -45,6 +45,8 @@ export interface System {
   proxyJumpChain: Array<{ id: number; name: string }>;
   pkgManager: string | null;
   detectedPkgManagers: string[] | null;
+  /** 1 when a detection script changed since, so the next check detects them again. */
+  pkgManagersDetectionStale?: number;
   disabledPkgManagers: string[] | null;
   pkgManagerConfigs: PackageManagerConfigs | null;
   pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
@@ -594,6 +596,8 @@ export function useCreateSystem() {
       sudoPassword?: string;
       disabledPkgManagers?: string[];
       detectedPkgManagers?: string[];
+      /** The revision the detection result came with; lets saving it clear a pending re-detection. */
+      detectionRevision?: string;
       pkgManagerConfigs?: PackageManagerConfigs | null;
       pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
       autoHideKeptBackUpdates?: boolean;
@@ -629,6 +633,8 @@ export function useUpdateSystem() {
       sudoPassword?: string;
       disabledPkgManagers?: string[];
       detectedPkgManagers?: string[];
+      /** The revision the detection result came with; lets saving it clear a pending re-detection. */
+      detectionRevision?: string;
       pkgManagerConfigs?: PackageManagerConfigs | null;
       pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
       autoHideKeptBackUpdates?: boolean;
@@ -660,8 +666,13 @@ export function useUpdateSystemPackageManagers() {
     mutationFn: ({ id, ...data }: {
       id: number;
       disabledPkgManagers?: string[];
+      detectedPkgManagers?: string[];
+      /** The revision the detection result came with; lets saving it clear a pending re-detection. */
+      detectionRevision?: string;
       pkgManagerConfigs?: PackageManagerConfigs | null;
       pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
+      /** Managers whose settings, secret assignments, disabled mark and script overrides are dropped. */
+      removedPkgManagers?: string[];
     }) => apiFetch(`/systems/${id}/package-managers`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {
       await qc.invalidateQueries({ queryKey: ["systems"] });
@@ -671,6 +682,17 @@ export function useUpdateSystemPackageManagers() {
       await qc.invalidateQueries({ queryKey: ["repository-sources", vars.id] });
       qc.removeQueries({ queryKey: ["package-info"] });
     },
+  });
+}
+
+/** Detects a system's package managers again. Nothing is saved until the result is sent back. */
+export function useDetectSystemPackageManagers() {
+  return useMutation({
+    mutationFn: ({ id, pkgManagerConfigs }: { id: number; pkgManagerConfigs: PackageManagerConfigs }) =>
+      apiFetch<{ detected: string[]; detectionRevision: string }>(
+        `/systems/${id}/detect-package-managers`,
+        { method: "POST", body: JSON.stringify({ pkgManagerConfigs }) },
+      ),
   });
 }
 
@@ -1171,6 +1193,7 @@ export function useTestConnection() {
         debugRef?: string;
         serverBanner?: string;
         detectedManagers?: string[];
+        detectionRevision?: string;
         validatedConfigToken?: string;
         trustChallengeToken?: string;
         hostKeyChallenges?: Array<{

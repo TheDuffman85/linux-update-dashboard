@@ -146,6 +146,9 @@ export const systems = sqliteTable("systems", {
   hostKeyTrustedAt: text("host_key_trusted_at"),
   pkgManager: text("pkg_manager"),
   detectedPkgManagers: text("detected_pkg_managers"),
+  // Set when a detection script changed since the list above was found; the next check detects again.
+  pkgManagersDetectionStale: integer("pkg_managers_detection_stale").notNull().default(0),
+  pkgManagersDetectionVersion: text("pkg_managers_detection_version"),
   disabledPkgManagers: text("disabled_pkg_managers"),
   pkgManagerConfigs: text("pkg_manager_configs"),
   pkgManagerSecretRefs: text("pkg_manager_secret_refs"),
