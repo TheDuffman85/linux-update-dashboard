@@ -1,0 +1,150 @@
+
+{
+  "format": "ludash.custom-package-manager.v1",
+  "exportedAt": "2026-12-09T00:00:00.000Z",
+  "packageManager": {
+    "name": "pfsense-freebsd-pkg",
+    "label": "pfSense Packages",
+    "parserConfig": null,
+    "configEntries": [
+      {
+        "key": "pkgCommand",
+        "description": "Absolute path to the pfSense package manager.",
+        "defaultValue": "/usr/local/sbin/pkg-static"
+      }
+    ]
+  },
+  "scripts": [
+    {
+      "name": "Detect pfSense Packages",
+      "description": "Detects the pfSense FreeBSD package manager.",
+      "type": "package_manager",
+      "operation": "detect",
+      "pkgManager": "pfsense-freebsd-pkg",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Detect pkg-static",
+          "command": "pkg_cmd=\"{{config.pkgCommand}}\"\n[ -x \"$pkg_cmd\" ] && echo found"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Check pfSense Package Updates",
+      "description": "Checks enabled FreeBSD and pfSense repositories for available package upgrades.",
+      "type": "package_manager",
+      "operation": "check_updates",
+      "pkgManager": "pfsense-freebsd-pkg",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Check package updates",
+          "command": "pkg_cmd=\"{{config.pkgCommand}}\"\nout=$(\"$pkg_cmd\" upgrade -n 2>&1)\nrc=$?\nprintf '%s\\n' \"$out\" | awk '\n{\n  line=$0\n  sub(/^[[:space:]]+/, \"\", line)\n  if (line !~ /^Upgrading[[:space:]]/) next\n  sub(/^Upgrading[[:space:]]+/, \"\", line)\n  colon=index(line, \": \")\n  if (!colon) next\n  name=substr(line, 1, colon-1)\n  rest=substr(line, colon+2)\n  arrow=index(rest, \" -> \")\n  if (!arrow) next\n  old=substr(rest, 1, arrow-1)\n  new=substr(rest, arrow+4)\n  sub(/[[:space:]].*$/, \"\", new)\n  if (name != \"\" && old != \"\" && new != \"\" && name !~ /[[:space:]]/)\n    printf \"LUDASH_UPDATE %s %s %s\\n\", name, old, new\n}'\nexit \"$rc\""
+        }
+      ],
+      "parserConfig": {
+        "parseStep": 0,
+        "successExitCodes": [
+          0
+        ],
+        "updateRegex": "^LUDASH_UPDATE\\s+(?<packageName>\\S+)\\s+(?<currentVersion>\\S+)\\s+(?<newVersion>\\S+)$"
+      },
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "List Installed pfSense Packages",
+      "description": "Lists installed packages, versions and package summaries.",
+      "type": "package_manager",
+      "operation": "list_installed_packages",
+      "pkgManager": "pfsense-freebsd-pkg",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "List installed packages",
+          "command": "pkg_cmd=\"{{config.pkgCommand}}\"\n\"$pkg_cmd\" query -a '%n %v %c' | awk '{ print \"LUDASH_PACKAGE \" $0 }'"
+        }
+      ],
+      "parserConfig": {
+        "parseStep": 0,
+        "successExitCodes": [
+          0
+        ],
+        "installedPackageRegex": "^LUDASH_PACKAGE\\s+(?<packageName>\\S+)\\s+(?<currentVersion>\\S+)\\s+(?<summary>.*)$"
+      },
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Show pfSense Package Details",
+      "description": "Displays full package information including description, homepage, maintainer, licence, architecture, dependencies and shared libraries.",
+      "type": "package_manager",
+      "operation": "package_info",
+      "pkgManager": "pfsense-freebsd-pkg",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Show package details",
+          "command": "pkg_cmd=\"{{config.pkgCommand}}\"\n\"$pkg_cmd\" info -f {{quotedPackage}}"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Upgrade All pfSense Packages",
+      "description": "Upgrades all available packages using the FreeBSD package manager.",
+      "type": "package_manager",
+      "operation": "upgrade_all",
+      "pkgManager": "pfsense-freebsd-pkg",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Upgrade all packages",
+          "command": "pkg_cmd=\"{{config.pkgCommand}}\"\n\"$pkg_cmd\" upgrade -y"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Upgrade Selected pfSense Packages",
+      "description": "Upgrades only the selected packages.",
+      "type": "package_manager",
+      "operation": "upgrade_selected",
+      "pkgManager": "pfsense-freebsd-pkg",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Upgrade selected packages",
+          "command": "pkg_cmd=\"{{config.pkgCommand}}\"\n\"$pkg_cmd\" upgrade -y {{quotedPackages}}"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Autoremove pfSense Packages",
+      "description": "Removes orphaned packages identified by FreeBSD pkg.",
+      "type": "package_manager",
+      "operation": "autoremove",
+      "pkgManager": "pfsense-freebsd-pkg",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Remove unused packages",
+          "command": "pkg_cmd=\"{{config.pkgCommand}}\"\n\"$pkg_cmd\" autoremove -y"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    }
+  ]
+}
