@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "Single sign-on is not configured.",
   "pages.settings.authenticatorCode": "Authenticator code",
   "pages.settings.disableTotp": "Disable two-factor authentication",
-  "pages.settings.disableTotpDescription": "Enter your current password to disable authenticator-code sign-in for this account.",
+  "pages.settings.disableTotpDescription": "Enter your current password and a code from your authenticator app to disable authenticator-code sign-in for this account.",
   "pages.settings.enableTotp": "Enable two-factor authentication",
   "pages.settings.failedToDisableTotp": "Failed to disable two-factor authentication",
   "pages.settings.failedToEnableTotp": "Failed to enable two-factor authentication",

@@ -3,6 +3,7 @@ import * as scheduleService from "../services/schedule-service";
 import * as scheduler from "../services/scheduler";
 import type { ScheduleType } from "../services/schedule-service";
 import type { SessionData } from "../auth/session";
+import { parseId } from "../utils/request-input";
 
 type AuthEnv = {
   Variables: {
@@ -12,12 +13,6 @@ type AuthEnv = {
 
 const MAX_CONFIG_JSON_LENGTH = 20_000;
 const schedulesRouter = new Hono<AuthEnv>();
-
-function parseId(raw: string): number | null {
-  const id = parseInt(raw, 10);
-  if (!Number.isInteger(id) || id <= 0) return null;
-  return id;
-}
 
 function parseScheduleIdList(input: unknown): number[] | null {
   if (!Array.isArray(input)) return null;

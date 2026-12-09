@@ -42,6 +42,16 @@ describe("isHostKeyAutoApproveEnabled", () => {
       }),
     ).toBe(true);
   });
+
+  test("is never on in production", () => {
+    expect(
+      isHostKeyAutoApproveEnabled({
+        NODE_ENV: "production",
+        LUDASH_TEST_MODE: "true",
+        LUDASH_TEST_AUTO_APPROVE_HOST_KEYS: "true",
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("host key auto-approve in test mode", () => {

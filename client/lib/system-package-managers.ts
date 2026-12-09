@@ -1,17 +1,8 @@
 import type { CustomPackageManagerDefinition } from "./scripts";
+import { BUILTIN_PACKAGE_MANAGER_LABELS, BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
-export const PACKAGE_MANAGER_LABELS: Record<string, string> = {
-  apt: "APT",
-  dnf: "DNF",
-  yum: "YUM",
-  pacman: "Pacman",
-  apk: "APK",
-  flatpak: "Flatpak",
-  snap: "Snap",
-  "deb-get": "deb-get",
-};
-
-export const PACKAGE_MANAGER_ORDER = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
+export const PACKAGE_MANAGER_LABELS = BUILTIN_PACKAGE_MANAGER_LABELS;
+export const PACKAGE_MANAGER_ORDER = BUILTIN_PACKAGE_MANAGERS;
 
 function sortPackageManagers(a: string, b: string): number {
   const leftIndex = PACKAGE_MANAGER_ORDER.indexOf(a);

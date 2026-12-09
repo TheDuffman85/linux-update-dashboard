@@ -41,8 +41,11 @@ export function rateLimit(maxRequests: number, windowMs: number) {
 
     let entry = store.get(key);
     if (!entry) {
+      // Refusing new clients when full would lock everyone out; drop the
+      // bucket created longest ago instead (Map keeps insertion order).
       if (store.size >= MAX_RATE_LIMIT_BUCKETS) {
-        return c.json({ error: "Rate limiter is busy" }, 429);
+        const oldestKey = store.keys().next().value;
+        if (oldestKey !== undefined) store.delete(oldestKey);
       }
       entry = { timestamps: [] };
       store.set(key, entry);

@@ -9,6 +9,7 @@ import {
   isApiTokenPermission,
   parseApiTokenPermissions,
 } from "../../shared/api-token-permissions";
+import { asObject, parseId } from "../utils/request-input";
 
 type AuthEnv = {
   Variables: {
@@ -19,18 +20,6 @@ type AuthEnv = {
 const MAX_TOKENS_PER_USER = 25;
 
 const tokens = new Hono<AuthEnv>();
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function parseId(raw: string): number | null {
-  const id = parseInt(raw, 10);
-  if (isNaN(id) || id <= 0) return null;
-  return id;
-}
 
 // An SSO session on a linked account only reaches the tokens limited by the SSO role.
 function ownedBy(user: SessionData) {

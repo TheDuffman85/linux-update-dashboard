@@ -21,6 +21,7 @@ import {
   type SessionData,
   getSessionToken,
   clearSession,
+  revokeSession,
   initSession,
   isSessionVersionCurrent,
   OIDC_SESSION_LIFETIME,
@@ -59,9 +60,9 @@ import {
   getTrustedPublicOrigin,
   isSecureRequest,
   isTrustedReturnOrigin,
-  rememberTrustedPublicOrigin,
 } from "../request-security";
 import { getAppName } from "../services/branding-service";
+import { asObject } from "../utils/request-input";
 
 // Pre-computed dummy hash for timing-safe login (L1)
 const DUMMY_HASH = await hashPassword("timing-safe-dummy-password-pad");
@@ -165,12 +166,6 @@ function linkedSsoPasskeyResponse(c: Context) {
 
 function accountDisabledResponse(c: Context) {
   return c.json({ error: "This account is disabled" }, 403);
-}
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function isBearerTokenRequest(c: Context): boolean {
@@ -474,17 +469,14 @@ async function requireLocalSession(c: Context): Promise<SessionData | Response> 
 }
 
 /**
- * Asks the account holder for the password and authenticator code before a sign-in
- * method changes, with the same throttling as login. Returns the refusal, if any.
+ * Checks the account's current password with the same per-account failure limit
+ * as login, so a signed-in session cannot be used to guess it. Returns the refusal, if any.
  */
-async function verifyAccountHolder(
+async function verifyCurrentPassword(
   c: Context,
-  user: NonNullable<ReturnType<typeof getUserById>>,
+  user: { username: string; passwordHash: string | null },
+  password: string,
 ): Promise<Response | null> {
-  const body = asObject(await c.req.json().catch(() => null));
-  const password = typeof body?.password === "string" ? body.password : "";
-  const totpCode = typeof body?.totpCode === "string" ? normalizeTotpCode(body.totpCode) : "";
-  if (!password) return c.json({ error: "Current password required" }, 400);
   if (password.length > 1024 || !user.passwordHash) {
     return c.json({ error: "Current password is incorrect" }, 401);
   }
@@ -507,6 +499,23 @@ async function verifyAccountHolder(
     return c.json({ error: "Current password is incorrect" }, 401);
   }
   clearAuthFailures(passwordFailureBuckets, accountAttemptKey);
+  return null;
+}
+
+/**
+ * Asks the account holder for the password and authenticator code before a sign-in
+ * method changes, with the same throttling as login. Returns the refusal, if any.
+ */
+async function verifyAccountHolder(
+  c: Context,
+  user: NonNullable<ReturnType<typeof getUserById>>,
+): Promise<Response | null> {
+  const body = asObject(await c.req.json().catch(() => null));
+  const password = typeof body?.password === "string" ? body.password : "";
+  const totpCode = typeof body?.totpCode === "string" ? normalizeTotpCode(body.totpCode) : "";
+  if (!password) return c.json({ error: "Current password required" }, 400);
+  const passwordRefusal = await verifyCurrentPassword(c, user, password);
+  if (passwordRefusal) return passwordRefusal;
 
   if (user.totpEnabled === 1 && user.totpSecret) {
     const totpAttemptKey = String(user.id);
@@ -520,6 +529,14 @@ async function verifyAccountHolder(
     clearAuthFailures(totpFailureBuckets, totpAttemptKey);
   }
   return null;
+}
+
+/** The authenticator transports a registration response lists, if any. */
+function parseTransports(response: unknown): string[] {
+  const transports = asObject(response)?.transports;
+  return Array.isArray(transports)
+    ? transports.filter((transport): transport is string => typeof transport === "string")
+    : [];
 }
 
 /** Derive WebAuthn origin and rpId from the incoming request headers. */
@@ -635,6 +652,7 @@ auth.post("/setup", rateLimit(3, 60_000), async (c) => {
         username,
         passwordHash: pwHash,
         isAdmin: 1,
+        role: "admin",
         // Automatic linking only covers accounts that existed before it was turned on.
         oidcAutoLinkBlocked: isOidcAutoLinkEnabled() ? 1 : 0,
       })
@@ -753,6 +771,8 @@ auth.post("/logout", async (c) => {
   const sessionToken = getSessionToken(c);
   const idToken = getCookie(c, OIDC_ID_TOKEN_COOKIE);
   clearSession(c);
+  // Only a verified token names a sign-in that may be ended.
+  if (session && sessionToken) revokeSession(sessionToken);
   if (sessionToken) closeSessionSockets(sessionToken);
   deleteCookie(c, OIDC_ID_TOKEN_COOKIE, { path: "/" });
 
@@ -923,13 +943,6 @@ auth.delete("/totp", rateLimit(5, 60_000), async (c) => {
   }
   if (session.passwordChangeRequired) return passwordChangeRequiredResponse(c);
 
-  const body = asObject(await c.req.json().catch(() => null));
-  const currentPassword =
-    typeof body?.currentPassword === "string" ? body.currentPassword : "";
-  if (!currentPassword) {
-    return c.json({ error: "Current password required" }, 400);
-  }
-
   const db = getDb();
   const user = db
     .select()
@@ -942,8 +955,11 @@ auth.delete("/totp", rateLimit(5, 60_000), async (c) => {
   if (user.totpEnabled !== 1 || !user.totpSecret) {
     return c.json({ error: "TOTP is not enabled for this account" }, 400);
   }
-  if (!(await verifyPassword(currentPassword, user.passwordHash))) {
-    return c.json({ error: "Current password is incorrect" }, 401);
+  // Turning off the second factor takes both factors, not the password alone.
+  const refusal = await verifyAccountHolder(c, user);
+  if (refusal) return refusal;
+  if (!isSessionVersionCurrent(user.id, session.sessionVersion ?? 0)) {
+    return c.json({ error: "Not authenticated" }, 401);
   }
 
   db.update(users)
@@ -1010,10 +1026,8 @@ auth.post("/change-password", rateLimit(5, 60_000), async (c) => {
     return c.json({ error: "No password set for this account" }, 400);
   }
 
-  const valid = await verifyPassword(currentPassword, user.passwordHash);
-  if (!valid) {
-    return c.json({ error: "Current password is incorrect" }, 401);
-  }
+  const passwordRefusal = await verifyCurrentPassword(c, user, currentPassword);
+  if (passwordRefusal) return passwordRefusal;
 
   const pwError = validatePassword(newPassword);
   if (pwError) {
@@ -1112,12 +1126,13 @@ auth.post("/webauthn/register/verify", async (c) => {
     );
   }
 
-  const body = await c.req.json();
+  const body = asObject(await c.req.json().catch(() => null));
   const challenge = consumeWebAuthnChallenge(getCookie(c, "webauthn_challenge"), "register", session.userId);
   deleteCookie(c, "webauthn_challenge", { path: "/" });
   if (!challenge) {
     return c.json({ error: "No registration challenge found" }, 400);
   }
+  if (!body) return c.json({ error: "Invalid request body" }, 400);
 
   try {
     const { origin, rpId } = getWebAuthnParams(c);
@@ -1144,7 +1159,7 @@ auth.post("/webauthn/register/verify", async (c) => {
         credentialId: credential.id,
         publicKey: Buffer.from(credential.publicKey).toString("base64url"),
         signCount: credential.counter,
-        transports: JSON.stringify(body.response?.transports || []),
+        transports: JSON.stringify(parseTransports(body.response)),
         name: passkeyName,
       })
       .run();
@@ -1194,11 +1209,14 @@ auth.post("/webauthn/login/options", async (c) => {
 });
 
 auth.post("/webauthn/login/verify", rateLimit(5, 60_000), async (c) => {
-  const body = await c.req.json();
+  const body = asObject(await c.req.json().catch(() => null));
   const challenge = consumeWebAuthnChallenge(getCookie(c, "webauthn_challenge"), "login");
   deleteCookie(c, "webauthn_challenge", { path: "/" });
   if (!challenge) {
     return c.json({ error: "No authentication challenge found" }, 400);
+  }
+  if (!body || typeof body.id !== "string" || !body.id) {
+    return c.json({ error: "Invalid request body" }, 400);
   }
 
   const credIdFromClient = body.id;
@@ -1296,8 +1314,9 @@ auth.post("/webauthn/login/verify", rateLimit(5, 60_000), async (c) => {
 // --- OIDC ---
 /** Sets the cookies of a sign-in at the provider and returns where to send the browser. */
 function beginOidcRedirect(c: Context, prompt?: string): { url: string; state: string } {
+  // Not remembered as the public origin here: the request is not signed in yet,
+  // so its Host header could be anything. The callback uses the cookie below.
   const publicOrigin = getTrustedPublicOrigin(c);
-  rememberTrustedPublicOrigin(publicOrigin);
   const redirectUri = `${publicOrigin}/api/auth/oidc/callback`;
 
   const state = crypto.randomUUID();
@@ -1318,7 +1337,7 @@ function beginOidcRedirect(c: Context, prompt?: string): { url: string; state: s
   if (referer) {
     try {
       const parsed = new URL(referer).origin;
-      if (isTrustedReturnOrigin(parsed)) {
+      if (isTrustedReturnOrigin(parsed, publicOrigin)) {
         returnOrigin = parsed;
       }
     } catch {
@@ -1370,7 +1389,7 @@ auth.get("/oidc/login", async (c) => {
 /** The SPA origin to return to after the provider (differs from the API's in development). */
 function getOidcReturnOrigin(c: Context): string {
   const returnOrigin = getCookie(c, "oidc_return_origin");
-  return returnOrigin && isTrustedReturnOrigin(returnOrigin)
+  return returnOrigin && isTrustedReturnOrigin(returnOrigin, getTrustedPublicOrigin(c))
     ? returnOrigin
     : getKnownPublicOrigin();
 }

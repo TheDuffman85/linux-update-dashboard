@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "El inicio de sesión único no está configurado.",
   "pages.settings.authenticatorCode": "Código de autenticación",
   "pages.settings.disableTotp": "Desactivar autenticación de dos factores",
-  "pages.settings.disableTotpDescription": "Introduce tu contraseña actual para desactivar el inicio de sesión con código de autenticación en esta cuenta.",
+  "pages.settings.disableTotpDescription": "Introduce tu contraseña actual y un código de tu aplicación de autenticación para desactivar el inicio de sesión con código de autenticación en esta cuenta.",
   "pages.settings.enableTotp": "Activar autenticación de dos factores",
   "pages.settings.failedToDisableTotp": "No se pudo desactivar la autenticación de dos factores",
   "pages.settings.failedToEnableTotp": "No se pudo activar la autenticación de dos factores",

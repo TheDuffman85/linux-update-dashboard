@@ -1,4 +1,5 @@
 import { validatePackageName } from "./parsers/types";
+import { shellQuote } from "../utils/shell";
 
 /**
  * Read-only "show me this package" lookups for the built-in package managers.
@@ -55,10 +56,6 @@ const PACKAGE_INFO_COMMANDS: Record<string, CommandBuilder> = {
 };
 
 export const PACKAGE_INFO_MANAGERS = Object.keys(PACKAGE_INFO_COMMANDS);
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\"'\"'")}'`;
-}
 
 export function supportsPackageInfo(pkgManager: string): boolean {
   return Object.hasOwn(PACKAGE_INFO_COMMANDS, pkgManager);

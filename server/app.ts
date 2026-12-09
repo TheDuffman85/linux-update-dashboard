@@ -3,13 +3,14 @@ import crypto from "crypto";
 import { readFile } from "fs/promises";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
+import { createMiddleware } from "hono/factory";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { upgradeWebSocket } from "@hono/node-server";
 import { authMiddleware } from "./middleware/auth";
 import { csrfMiddleware } from "./middleware/csrf";
-import { getSessionToken } from "./auth/session";
+import { getSessionToken, type SessionData } from "./auth/session";
 import {
-  getPublicRequestOrigin,
+  isCrossOriginBrowserRequest,
   getTrustedPublicOrigin,
   rememberTrustedPublicOrigin,
 } from "./request-security";
@@ -35,6 +36,11 @@ import scriptsRoutes from "./routes/scripts";
 import customLinksRoutes from "./routes/custom-links";
 import appUpdateRoutes from "./routes/app-update";
 import { applyBrandingToIndexHtml } from "./services/branding-service";
+
+/** What the auth middleware leaves on a request it let through. */
+type SignedInEnv = {
+  Variables: { user?: SessionData; apiToken?: boolean };
+};
 
 export function createApp() {
   const app = new Hono();
@@ -77,15 +83,6 @@ export function createApp() {
     );
   }
 
-  app.use("*", async (c, next) => {
-    const changed = rememberTrustedPublicOrigin(getTrustedPublicOrigin(c));
-    if (changed) {
-      void notificationRuntime.syncSystemState();
-      void notificationRuntime.syncAppUpdateState();
-    }
-    await next();
-  });
-
   app.use(
     "/api/*",
     bodyLimit({
@@ -97,21 +94,13 @@ export function createApp() {
   // Cookies use SameSite and CSRF tokens, but also reject cross-site browser
   // mutations before they reach an authenticated handler. Non-browser clients
   // without Origin/Sec-Fetch-Site remain supported.
+  // WebSocket upgrades are GET requests, but browsers send the session cookie
+  // with them from any same-site page, so they get the same check.
   app.use("/api/*", async (c, next) => {
-    if (["GET", "HEAD", "OPTIONS"].includes(c.req.method)) return next();
-    if (c.req.header("sec-fetch-site") === "cross-site") {
+    const isWebSocketUpgrade = c.req.header("upgrade")?.toLowerCase() === "websocket";
+    if (["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !isWebSocketUpgrade) return next();
+    if (isCrossOriginBrowserRequest(c)) {
       return c.json({ error: "Cross-origin request rejected" }, 403);
-    }
-
-    const origin = c.req.header("origin");
-    if (origin) {
-      try {
-        if (new URL(origin).origin !== getPublicRequestOrigin(c)) {
-          return c.json({ error: "Cross-origin request rejected" }, 403);
-        }
-      } catch {
-        return c.json({ error: "Cross-origin request rejected" }, 403);
-      }
     }
     return next();
   });
@@ -121,6 +110,20 @@ export function createApp() {
 
   // Auth middleware for API routes
   app.use("/api/*", authMiddleware);
+
+  // Without LUDASH_BASE_URL, links in notifications and the MQTT discovery use
+  // the origin browsers reach the dashboard on. Only signed-in browser sessions
+  // may set it: anyone else could send a made-up Host header.
+  app.use("/api/*", createMiddleware<SignedInEnv>(async (c, next) => {
+    if (c.get("user") && !c.get("apiToken")) {
+      const changed = rememberTrustedPublicOrigin(getTrustedPublicOrigin(c));
+      if (changed) {
+        void notificationRuntime.syncSystemState();
+        void notificationRuntime.syncAppUpdateState();
+      }
+    }
+    await next();
+  }));
 
   // Health check endpoint for Docker/orchestrator liveness probes.
   // Auth is bypassed only for loopback requests (see auth middleware).

@@ -12,6 +12,7 @@ import {
   sanitizeNotificationConfig,
 } from "../services/notification-service";
 import type { SessionData } from "../auth/session";
+import { parseId } from "../utils/request-input";
 
 const VALID_TYPES = getProviderNames();
 const VALID_EVENTS = ["updates", "unreachable", "appUpdates", "rebootRequired"];
@@ -55,12 +56,6 @@ function validateScheduleIds(ids: number[] | null | undefined): string | null {
     }
   }
   return null;
-}
-
-function parseId(raw: string): number | null {
-  const id = parseInt(raw, 10);
-  if (isNaN(id) || id <= 0) return null;
-  return id;
 }
 
 function parseNotificationIdList(input: unknown): number[] | null {

@@ -429,6 +429,35 @@ ABSENT
     }
   });
 
+  test("fails instead of sending a secret that no longer decrypts", async () => {
+    const requestMock = mockHttpRequest(200, "ok");
+    const stored = webhookProvider.prepareConfigForStorage({
+      preset: "custom",
+      method: "POST",
+      url: "http://example.com/hook",
+      query: [],
+      headers: [],
+      auth: { mode: "bearer", token: "secret-token" },
+      body: { mode: "json", template: "{}" },
+      timeoutMs: 10000,
+      retryAttempts: 0,
+      retryDelayMs: 0,
+      allowInsecureTls: false,
+    });
+
+    try {
+      // The encryption key changed since the secret was stored.
+      initEncryptor(randomBytes(32).toString("base64"));
+      const result = await webhookProvider.send(buildPayload(), stored);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain("bearer token could not be decrypted");
+      expect(requestMock.getRequestCount()).toBe(0);
+    } finally {
+      requestMock.restore();
+    }
+  });
+
   test("sanitizes non-ascii header values before sending", async () => {
     const requestMock = mockHttpRequest(200, "ok");
 

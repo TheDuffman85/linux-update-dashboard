@@ -53,6 +53,12 @@ export const userPreferences = sqliteTable(
   (table) => [primaryKey({ columns: [table.userId, table.key] })],
 );
 
+// Dashboard sessions ended by logout, kept until every token of them has expired.
+export const revokedSessions = sqliteTable("revoked_sessions", {
+  sessionId: text("session_id").primaryKey(),
+  expiresAt: integer("expires_at").notNull(),
+});
+
 // OpenID Connect back-channel logout: provider session IDs that were logged out,
 // kept until the dashboard sessions bound to them have expired.
 export const oidcRevokedSessions = sqliteTable(

@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "सिंगल साइन-ऑन कॉन्फ़िगर नहीं है।",
   "pages.settings.authenticatorCode": "ऑथेंटिकेटर कोड",
   "pages.settings.disableTotp": "दो-कारक प्रमाणीकरण अक्षम करें",
-  "pages.settings.disableTotpDescription": "इस खाते के लिए ऑथेंटिकेटर-कोड साइन-इन अक्षम करने हेतु अपना वर्तमान पासवर्ड दर्ज करें।",
+  "pages.settings.disableTotpDescription": "इस खाते के लिए ऑथेंटिकेटर-कोड साइन-इन अक्षम करने हेतु अपना वर्तमान पासवर्ड और अपने ऑथेंटिकेटर ऐप का कोड दर्ज करें।",
   "pages.settings.enableTotp": "दो-कारक प्रमाणीकरण सक्षम करें",
   "pages.settings.failedToDisableTotp": "दो-कारक प्रमाणीकरण अक्षम करने में विफल",
   "pages.settings.failedToEnableTotp": "दो-कारक प्रमाणीकरण सक्षम करने में विफल",

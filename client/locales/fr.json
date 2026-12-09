@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "L'authentification unique n'est pas configurée.",
   "pages.settings.authenticatorCode": "Code d’authentification",
   "pages.settings.disableTotp": "Désactiver l’authentification à deux facteurs",
-  "pages.settings.disableTotpDescription": "Saisissez votre mot de passe actuel pour désactiver la connexion par code d’authentification pour ce compte.",
+  "pages.settings.disableTotpDescription": "Saisissez votre mot de passe actuel et un code de votre application d’authentification pour désactiver la connexion par code d’authentification pour ce compte.",
   "pages.settings.enableTotp": "Activer l’authentification à deux facteurs",
   "pages.settings.failedToDisableTotp": "Échec de la désactivation de l’authentification à deux facteurs",
   "pages.settings.failedToEnableTotp": "Échec de l’activation de l’authentification à deux facteurs",

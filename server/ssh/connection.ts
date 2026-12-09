@@ -20,6 +20,7 @@ import {
 } from "../services/system-service";
 import type { ApprovedHostKeyInput } from "../services/system-connection-validation";
 import type { SecretInput } from "./secret-input";
+import { shellQuote } from "../utils/shell";
 
 const { Client: SshClient, utils } = ssh2;
 
@@ -28,9 +29,15 @@ const { Client: SshClient, utils } = ssh2;
  * LUDASH_TEST_AUTO_APPROVE_HOST_KEYS=true every host key that would need
  * approval (unknown or changed) is trusted automatically. The test containers
  * get fresh host keys on every rebuild, so approving them by hand gets old.
+ * Never in production builds (the Docker image sets NODE_ENV=production): there
+ * a changed key may mean a man in the middle.
  */
 export function isHostKeyAutoApproveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.LUDASH_TEST_MODE === "true" && env.LUDASH_TEST_AUTO_APPROVE_HOST_KEYS === "true";
+  return (
+    env.NODE_ENV !== "production" &&
+    env.LUDASH_TEST_MODE === "true" &&
+    env.LUDASH_TEST_AUTO_APPROVE_HOST_KEYS === "true"
+  );
 }
 
 // Non-interactive SSH sessions often have a minimal PATH; force C locale so
@@ -49,14 +56,10 @@ function activeSecretInput(secretInput: SecretInput | null | undefined): SecretI
   return secretInput && !secretInput.isEmpty ? secretInput : null;
 }
 
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
-}
-
 export function wrapRemoteCommand(command: string): string {
   // Avoid `sh -l`: login shells source profile files, and user dotfiles often
   // contain bash/zsh-specific init that breaks under /bin/sh during SSH exec.
-  return `sh -c ${shellSingleQuote(PATH_PREFIX + command)}`;
+  return `sh -c ${shellQuote(PATH_PREFIX + command)}`;
 }
 
 /**
@@ -124,7 +127,7 @@ export function buildPersistentSetupCommand(
     'echo "LUDASH_BG PID=$! LOG=$3 EXIT=$2 SCRIPT=$1"',
   ].join("\n");
   const launchCmd =
-    `sh -c ${shellSingleQuote(launchInnerCmd)} _ "$SCRIPT" "$EXITFILE" "$LOGFILE"${useStdinPipe ? ' "$STDINFILE"' : ""}`;
+    `sh -c ${shellQuote(launchInnerCmd)} _ "$SCRIPT" "$EXITFILE" "$LOGFILE"${useStdinPipe ? ' "$STDINFILE"' : ""}`;
 
   return {
     setupCmd: setupCmdParts.join(" && ") + ` && ${launchCmd}`,
@@ -147,7 +150,7 @@ export function buildTailMonitorCommand(logFile: string, pid: number, outputOffs
     'kill "$TAILPID" 2>/dev/null || true',
     'wait "$TAILPID" 2>/dev/null || true',
   ].join("\n");
-  return `sh -c ${shellSingleQuote(monitorInner)} -- ${shellSingleQuote(logFile)} ${shellSingleQuote(String(pid))}`;
+  return `sh -c ${shellQuote(monitorInner)} -- ${shellQuote(logFile)} ${shellQuote(String(pid))}`;
 }
 
 /** Sentinel exit code: SSH monitoring was lost but the nohup process likely continues on the remote. */
@@ -1141,12 +1144,12 @@ export class SSHConnectionManager {
     info: PersistentCommandInfo
   ): Promise<boolean> {
     const scriptCleanup = info.scriptFile
-      ? ` ${shellSingleQuote(info.scriptFile)}`
+      ? ` ${shellQuote(info.scriptFile)}`
       : "";
     const cancelCommand = [
-      `PID=${shellSingleQuote(String(info.pid))}`,
-      `EXITFILE=${shellSingleQuote(info.exitFile)}`,
-      `LOGFILE=${shellSingleQuote(info.logFile)}`,
+      `PID=${shellQuote(String(info.pid))}`,
+      `EXITFILE=${shellQuote(info.exitFile)}`,
+      `LOGFILE=${shellQuote(info.logFile)}`,
       'kill -TERM "-$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true',
       'i=0',
       'while [ "$i" -lt 5 ] && [ -d "/proc/$PID" ]; do i=$((i + 1)); sleep 1; done',

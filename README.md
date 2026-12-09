@@ -227,7 +227,7 @@ The image includes a health check for `GET /api/health`; loopback requests do no
 | `LUDASH_PORT` | No | `3001` | HTTP server port. |
 | `LUDASH_HOST` | No | `0.0.0.0` | HTTP bind address. |
 | `LUDASH_BASE_URL` | Recommended | `http://localhost:3001` | Public URL used for WebAuthn/OIDC and integration URLs such as Home Assistant `entity_picture`/`origin.url`. |
-| `LUDASH_TRUST_PROXY` | No | `false` | Trust `X-Forwarded-*` headers behind a reverse proxy. |
+| `LUDASH_TRUST_PROXY` | No | `false` | Trust `X-Forwarded-*` headers behind a reverse proxy. Use `true` for one proxy, or the number of proxies in a chain (for example `2` for a CDN in front of nginx), so the client IP is read from the right `X-Forwarded-For` entry. |
 | `TZ` | No | `UTC` | IANA timezone for the container/process, UI time display, and cron schedules. |
 | `LUDASH_LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error`. Debug adds SSH diagnostics and scheduler refresh logs. |
 | `LUDASH_DEFAULT_CACHE_HOURS` | No | `12` | Startup default for cache reuse hours. User settings can override runtime behavior. |

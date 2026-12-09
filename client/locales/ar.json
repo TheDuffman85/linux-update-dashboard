@@ -1789,7 +1789,7 @@
   "pages.login.oidcError.unavailable": "تسجيل الدخول الموحّد غير مُعد.",
   "pages.settings.authenticatorCode": "رمز المصادقة",
   "pages.settings.disableTotp": "تعطيل المصادقة الثنائية",
-  "pages.settings.disableTotpDescription": "أدخل كلمة مرورك الحالية لتعطيل تسجيل الدخول برمز المصادقة لهذا الحساب.",
+  "pages.settings.disableTotpDescription": "أدخل كلمة مرورك الحالية ورمزًا من تطبيق المصادقة لتعطيل تسجيل الدخول برمز المصادقة لهذا الحساب.",
   "pages.settings.enableTotp": "تفعيل المصادقة الثنائية",
   "pages.settings.failedToDisableTotp": "فشل تعطيل المصادقة الثنائية",
   "pages.settings.failedToEnableTotp": "فشل تفعيل المصادقة الثنائية",

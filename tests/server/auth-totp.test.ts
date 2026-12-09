@@ -204,6 +204,26 @@ describe("auth TOTP routes", () => {
     );
     expect(replayLoginRes.status).toBe(401);
 
+    // The password alone does not turn off the second factor.
+    const passwordOnlyDisableRes = await app.request(
+      "/api/auth/totp",
+      {
+        method: "DELETE",
+        headers: {
+          "content-type": "application/json",
+          cookie: enabledSessionCookie,
+        },
+        body: JSON.stringify({ password: "Password1" }),
+      },
+      { incoming },
+    );
+    expect(passwordOnlyDisableRes.status).toBe(401);
+    expect(
+      getDb().select().from(users).where(eq(users.username, "admin")).get()?.totpEnabled,
+    ).toBe(1);
+
+    // The login above used this time step's code; allow it once more for the test.
+    getDb().update(users).set({ lastTotpStep: null }).where(eq(users.username, "admin")).run();
     const disableRes = await app.request(
       "/api/auth/totp",
       {
@@ -212,7 +232,7 @@ describe("auth TOTP routes", () => {
           "content-type": "application/json",
           cookie: enabledSessionCookie,
         },
-        body: JSON.stringify({ currentPassword: "Password1" }),
+        body: JSON.stringify({ password: "Password1", totpCode: code }),
       },
       { incoming },
     );

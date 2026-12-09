@@ -52,6 +52,7 @@ import {
 } from "../lib/output-rules";
 import { getOutputRuleScope } from "../../shared/output-rules";
 import { findPrivilegeEscalation } from "../../shared/privilege-escalation";
+import { BUILTIN_PACKAGE_MANAGER_LABELS, BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
 const OPERATION_LABELS: Record<ScriptOperation, string> = {
   detect: "Detection",
@@ -281,17 +282,6 @@ const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
   "upgrade_selected",
 ];
 const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
-const BUILTIN_PACKAGE_MANAGERS = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
-const BUILTIN_PACKAGE_MANAGER_LABELS: Record<string, string> = {
-  apt: "APT",
-  dnf: "DNF",
-  yum: "YUM",
-  pacman: "Pacman",
-  apk: "APK",
-  flatpak: "Flatpak",
-  snap: "Snap",
-  "deb-get": "deb-get",
-};
 const PACKAGE_MANAGER_CONFIG_KEYS: Record<
   string,
   Array<{ key: string; descriptionKey: string; description: string }>

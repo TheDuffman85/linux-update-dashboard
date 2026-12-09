@@ -17,8 +17,14 @@ export function validateRequiredText(
   return null;
 }
 
+// bcrypt ignores everything after the first 72 bytes of a password.
+const MAX_PASSWORD_BYTES = 72;
+
 export function validatePassword(value: string): string | null {
   if (value.length < 8) return "Password must be at least 8 characters";
+  if (new TextEncoder().encode(value).length > MAX_PASSWORD_BYTES) {
+    return `Password must be at most ${MAX_PASSWORD_BYTES} bytes`;
+  }
   if (!/[a-z]/.test(value)) return "Password must contain a lowercase letter";
   if (!/[A-Z]/.test(value)) return "Password must contain an uppercase letter";
   if (!/\d/.test(value)) return "Password must contain a digit";
