@@ -32,7 +32,8 @@ export function Layout({ children, title, titleActions, actions, contentWidth = 
       <main className="flex-1 ml-0 md:ml-60 min-w-0">
         {/* Desktop: single-row header */}
         <header className="sticky top-0 z-10 bg-white/80 dark:bg-slate-800/80 backdrop-blur border-b border-border px-4 md:px-6 py-3">
-          <div className="flex items-center flex-wrap gap-x-3 gap-y-2">
+          {/* min-h matches the 34px header buttons, so a page without actions is just as tall. */}
+          <div className="flex items-center flex-wrap gap-x-3 gap-y-2 min-h-[34px]">
             <button
               onClick={() => setSidebarOpen(!sidebarOpen)}
               className="md:hidden p-1.5 -ml-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
