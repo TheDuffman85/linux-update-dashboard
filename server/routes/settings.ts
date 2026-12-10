@@ -26,7 +26,9 @@ import {
   type AuthSettingKey,
 } from "../auth/auth-config";
 import { logger } from "../logger";
+import { config } from "../config";
 import { getEncryptor } from "../security";
+import * as backupService from "../services/backup-service";
 import * as updateService from "../services/update-service";
 import * as notificationRuntime from "../services/notification-runtime";
 import {
@@ -413,6 +415,121 @@ settingsRouter.put("/", async (c) => {
   }
 
   return c.json({ status: "ok" });
+});
+
+// --- Backup and restore. Administrators only: a backup holds every system,
+// credential, and account, with the secrets encrypted. ---
+
+function requireAdmin(c: Context<AuthEnv>): Response | null {
+  return c.get("user")?.role === "admin"
+    ? null
+    : c.json({ error: "Only administrators can back up or restore the dashboard" }, 403);
+}
+
+function backupErrorResponse(c: Context<AuthEnv>, error: unknown, fallback: string) {
+  if (error instanceof backupService.BackupError) {
+    return c.json({ error: error.message, code: error.code }, 400);
+  }
+  logger.error(fallback, { error: error instanceof Error ? error.message : String(error) });
+  return c.json({ error: fallback }, 500);
+}
+
+// POST rather than GET, so the download needs the CSRF token like any other change.
+settingsRouter.post("/backup", async (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  const body = await c.req.json<{ password?: unknown }>().catch(() => ({}) as { password?: unknown });
+  try {
+    const password = backupService.checkBackupPassword(body.password);
+    const backup = await backupService.createBackupArchive(password);
+    logger.info("Backup downloaded", { actor: c.get("user").username, file: backup.filename });
+    return new Response(new Uint8Array(backup.data), {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="${backup.filename}"`,
+        "Content-Length": String(backup.data.length),
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (error) {
+    return backupErrorResponse(c, error, "Failed to create the backup");
+  }
+});
+
+settingsRouter.get("/backup/restore", (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  return c.json({
+    pending: backupService.getPendingRestore(config.dbPath),
+    lastRestore: backupService.getLastRestore(),
+  });
+});
+
+// Restarts the dashboard now to restore the waiting backup, instead of at the next start.
+settingsRouter.post("/backup/restore/apply", (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  try {
+    backupService.restartToRestore(config.dbPath);
+    logger.warn("Restarting to restore a backup", { actor: c.get("user").username });
+    return c.json({ restarting: true }, 202);
+  } catch (error) {
+    return backupErrorResponse(c, error, "Failed to restart to restore the backup");
+  }
+});
+
+// A multipart form with the backup `file` and its `password`. The backup is
+// decrypted and checked now; the parts to restore are chosen next, with PUT.
+settingsRouter.post("/backup/restore", async (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  const form = await c.req.parseBody().catch(() => null);
+  const file = form?.file;
+  if (!(file instanceof File) || file.size === 0) {
+    return c.json({ error: "Choose a backup file to restore" }, 400);
+  }
+  const password = typeof form?.password === "string" ? form.password : "";
+  try {
+    const pending = backupService.stagePendingRestore(
+      Buffer.from(await file.arrayBuffer()),
+      password,
+      config.dbPath,
+    );
+    logger.info("Backup uploaded for restore", {
+      actor: c.get("user").username,
+      backupCreatedAt: pending.summary.createdAt,
+    });
+    return c.json({ pending });
+  } catch (error) {
+    return backupErrorResponse(c, error, "Failed to check the backup");
+  }
+});
+
+// `{ "parts": [...] }`: the parts of the uploaded backup to restore at the next start.
+settingsRouter.put("/backup/restore", async (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  const body = await c.req.json<{ parts?: unknown }>().catch(() => ({}) as { parts?: unknown });
+  try {
+    const pending = backupService.choosePendingRestoreParts(config.dbPath, body.parts);
+    logger.warn("Backup staged for restore at the next start", {
+      actor: c.get("user").username,
+      backupCreatedAt: pending.summary.createdAt,
+      parts: pending.parts?.join(", "),
+    });
+    return c.json({ pending });
+  } catch (error) {
+    return backupErrorResponse(c, error, "Failed to choose what to restore");
+  }
+});
+
+settingsRouter.delete("/backup/restore", (c) => {
+  const denied = requireAdmin(c);
+  if (denied) return denied;
+  if (backupService.cancelPendingRestore(config.dbPath)) {
+    logger.info("Pending restore canceled", { actor: c.get("user").username });
+  }
+  return c.json({ pending: null });
 });
 
 export default settingsRouter;
