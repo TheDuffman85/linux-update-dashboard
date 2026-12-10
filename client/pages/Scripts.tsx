@@ -2663,10 +2663,10 @@ export default function Scripts() {
             className="hidden"
             onChange={handleImportPackageManager}
           />
-          <button onClick={openPackageManagerModal} className="px-3 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700">
+          <button onClick={openPackageManagerModal} className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
             {t("pages.scripts.newPackageManager")}
           </button>
-          <button onClick={() => setEditing(emptyScript(t))} className="px-3 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white">
+          <button onClick={() => setEditing(emptyScript(t))} className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors">
             {t("pages.scripts.newScript")}
           </button>
         </>

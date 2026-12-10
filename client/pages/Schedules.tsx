@@ -949,7 +949,7 @@ export default function Schedules() {
       actions={
         <button
           onClick={() => setShowForm(true)}
-          className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+          className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors"
         >
           {t("pages.schedules.addSchedule")}
         </button>

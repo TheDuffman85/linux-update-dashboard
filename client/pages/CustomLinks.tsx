@@ -336,7 +336,7 @@ export default function CustomLinks() {
         <button
           type="button"
           onClick={() => setEditing({ link: null })}
-          className="px-3 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+          className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors"
         >
           {t("pages.customLinks.newLink")}
         </button>
