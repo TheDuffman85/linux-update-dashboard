@@ -16,7 +16,7 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
-  NODE_VERSION: 24.23.0
+  NODE_VERSION: 24.24.0
 
 jobs:
   build:

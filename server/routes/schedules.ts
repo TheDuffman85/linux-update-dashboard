@@ -3,7 +3,7 @@ import * as scheduleService from "../services/schedule-service";
 import * as scheduler from "../services/scheduler";
 import type { ScheduleType } from "../services/schedule-service";
 import type { SessionData } from "../auth/session";
-import { parseId } from "../utils/request-input";
+import { asObject, parseId } from "../utils/request-input";
 
 type AuthEnv = {
   Variables: {
@@ -46,7 +46,7 @@ schedulesRouter.get("/", (c) => {
 });
 
 schedulesRouter.put("/reorder", async (c) => {
-  const body = await c.req.json().catch(() => null);
+  const body = asObject(await c.req.json().catch(() => null));
   const scheduleIds = parseScheduleIdList(body?.scheduleIds);
 
   if (!scheduleIds) {
@@ -73,7 +73,7 @@ schedulesRouter.get("/:id", (c) => {
 });
 
 schedulesRouter.post("/", async (c) => {
-  const body = await c.req.json().catch(() => null);
+  const body = asObject(await c.req.json().catch(() => null));
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return c.json({ error: "Invalid request body" }, 400);
   }
@@ -124,7 +124,7 @@ schedulesRouter.put("/:id", async (c) => {
   const existing = scheduleService.getSchedule(id);
   if (!existing) return c.json({ error: "Not found" }, 404);
 
-  const body = await c.req.json().catch(() => null);
+  const body = asObject(await c.req.json().catch(() => null));
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return c.json({ error: "Invalid request body" }, 400);
   }

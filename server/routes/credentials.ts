@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import * as credentialService from "../services/credential-service";
 import { clearPackageInfoCache } from "../services/package-info-service";
-import { parseId } from "../utils/request-input";
+import { asObject, parseId } from "../utils/request-input";
 
 const credentialsRouter = new Hono();
 
@@ -23,7 +23,7 @@ credentialsRouter.get("/", (c) => {
 });
 
 credentialsRouter.put("/reorder", async (c) => {
-  const body = await c.req.json().catch(() => null);
+  const body = asObject(await c.req.json().catch(() => null));
   const credentialIds = parseCredentialIdList(body?.credentialIds);
 
   if (!credentialIds) {
@@ -49,8 +49,8 @@ credentialsRouter.get("/:id", (c) => {
 });
 
 credentialsRouter.post("/", async (c) => {
-  const body = await c.req.json().catch(() => null);
-  if (!body || typeof body !== "object") {
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
@@ -80,8 +80,8 @@ credentialsRouter.put("/:id", async (c) => {
   const existing = credentialService.getCredentialRow(id);
   if (!existing) return c.json({ error: "Credential not found" }, 404);
 
-  const body = await c.req.json().catch(() => null);
-  if (!body || typeof body !== "object") {
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
