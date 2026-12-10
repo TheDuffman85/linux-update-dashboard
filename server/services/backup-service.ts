@@ -117,6 +117,7 @@ export const PART_TABLES: Record<RestorePart, readonly string[]> = {
     "user_preferences",
     "webauthn_credentials",
     "api_tokens",
+    "revoked_sessions",
     "oidc_revoked_sessions",
     "oidc_processed_logouts",
     "oidc_logout_versions",

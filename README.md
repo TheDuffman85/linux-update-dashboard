@@ -227,7 +227,7 @@ The image includes a health check for `GET /api/health`; loopback requests do no
 | `LUDASH_PORT` | No | `3001` | HTTP server port. |
 | `LUDASH_HOST` | No | `0.0.0.0` | HTTP bind address. |
 | `LUDASH_BASE_URL` | Recommended | `http://localhost:3001` | Public URL used for WebAuthn/OIDC and integration URLs such as Home Assistant `entity_picture`/`origin.url`. |
-| `LUDASH_TRUST_PROXY` | No | `false` | Trust `X-Forwarded-*` headers behind a reverse proxy. |
+| `LUDASH_TRUST_PROXY` | No | `false` | Trust `X-Forwarded-*` headers behind a reverse proxy. Use `true` for one proxy, or the number of proxies in a chain (for example `2` for a CDN in front of nginx), so the client IP is read from the right `X-Forwarded-For` entry. |
 | `TZ` | No | `UTC` | IANA timezone for the container/process, UI time display, and cron schedules. |
 | `LUDASH_LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error`. Debug adds SSH diagnostics and scheduler refresh logs. |
 | `LUDASH_DEFAULT_CACHE_HOURS` | No | `12` | Startup default for cache reuse hours. User settings can override runtime behavior. |
@@ -449,7 +449,7 @@ Either way, the database is first copied to a `before-restore-<time>` folder nex
 | [deb-get](https://github.com/wimpysworld/deb-get) | Debian and Ubuntu hosts with deb-get installed |
 | Custom | User-defined scripts and parser rules |
 
-Managers are detected over SSH when testing a connection or running the first check. Detected managers are enabled by default and can be toggled per system. Security updates are identified where the package manager exposes enough information.
+Managers are detected over SSH when testing a connection or running the first check. Detected managers are enabled by default and can be toggled per system. Changing a detection script or a package manager's configuration defaults schedules detection at the next update check. To check immediately, open the system's **Package managers** dialog, select **Detect again**, review the managers found or removed, and select **Save**. Detection uses the settings in the dialog, including edits you are previewing. A configured manager that disappears stays visible as **Not detected**, so you can correct its settings or change its detector under **Scripts**. If it is gone for good, select **Remove** on it in **Package managers** and save: its settings, secret assignments and script choices are dropped. **Remove** under **Scripts** sets only its script choices back to Standard. Security updates are identified where the package manager exposes enough information.
 
 Per-system manager settings, under **Package managers** in the system's actions menu, include APT `upgrade` vs `full-upgrade` and kept-back auto-hide, DNF `upgrade` vs `distro-sync`, optional metadata refresh skips for DNF/Pacman/APK/Flatpak, and opt-in DNF/YUM automation for GPG-key and EULA prompts. Packages pinned or held on the host are marked as kept back instead of being reported as normal updates: APK `/etc/apk/world` constraints (including packages those constraints hold back), Pacman `IgnorePkg`/`IgnoreGroup`, Flatpak masks in the system installation, Snap `refresh --hold`, and `apt-mark hold` on deb-get apps. By default these updates move to the system's hidden-updates list, so they do not count as pending; each manager has a setting to keep them in the normal list instead. They return to the normal list once the pin is removed. Pinned packages cannot be selected for individual upgrades, because that would override the pin or do nothing.
 
@@ -596,8 +596,8 @@ Importable custom package-manager bundles live in [`examples/`](examples/), incl
 
 - Built-in scripts for APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, system-info, reboot, and restart services are read-only and can be copied. Update checks and installed-package lists for built-in package managers keep the built-in parser, even after you edit the commands of a copy, so the edited commands must print the same format.
 - Custom scripts can define shell steps, operation type, parser settings, installed-package inventory parsing, and system-info section mapping.
-- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/package_info`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, `system/reboot`, or `system/restart_services`.
-- Custom package managers can define display labels, parser regexes, optional config entries, and import/export bundles.
+- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/package_info`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, `system/reboot`, or `system/restart_services`. A system without an override uses **Standard**: the script set as default, else the built-in script, else the oldest custom script for that operation. The system's **Scripts** dialog names the script Standard uses. Setting a new default does not change systems with an override; the Scripts page lists them and can switch them to Standard.
+- Custom package managers can define display labels, parser regexes, optional config entries, and import/export bundles. A system stores a config entry only when it is set to something other than the entry's default, so changing a default reaches every system that has not set its own value. **Reset to default** in the system's **Package managers** dialog removes a value of its own.
 - Config entries can be marked **secret** for tokens and passwords. See [Secret config entries](#secret-config-entries).
 - Pre- and post-upgrade scripts can run commands around an upgrade. See [Pre- and post-upgrade scripts](#pre--and-post-upgrade-scripts).
 - Custom actions add your own commands to the system menu. See [Custom actions](#custom-actions).

@@ -18,6 +18,13 @@ describe("validatePassword", () => {
     expect(validatePassword("Abcdefgh")).toBe("Password must contain a digit");
   });
 
+  test("refuses passwords longer than bcrypt reads", () => {
+    expect(validatePassword(`Abcdefg1${"x".repeat(64)}`)).toBeNull();
+    expect(validatePassword(`Abcdefg1${"x".repeat(65)}`)).toBe("Password must be at most 72 bytes");
+    // Counted in UTF-8 bytes, not characters.
+    expect(validatePassword(`Abcdefg1${"ä".repeat(33)}`)).toBe("Password must be at most 72 bytes");
+  });
+
   test("accepts a valid password", () => {
     expect(validatePassword("Abcdefg1")).toBeNull();
   });

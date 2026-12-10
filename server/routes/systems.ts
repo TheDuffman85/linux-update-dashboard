@@ -10,6 +10,7 @@ import * as updateService from "../services/update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
 import * as notificationRuntime from "../services/notification-runtime";
 import * as scriptService from "../services/script-service";
+import { rateLimit } from "../middleware/rate-limit";
 import * as customLinkService from "../services/custom-link-service";
 import { getSSHManager } from "../ssh/connection";
 import { validatePackageName } from "../ssh/parsers/types";
@@ -60,10 +61,13 @@ import {
   normalizePackageManagerSecretRefs,
   parsePackageManagerConfigs,
   parsePackageManagerSecretRefs,
+  type PackageManagerConfigs,
+  serializePackageManagerConfigs,
   validatePackageManagerConfigsInput,
   validatePackageManagerSecretRefsInput,
 } from "../package-manager-configs";
 import { validateSecretRefCredentials } from "../services/package-manager-secret-service";
+import { asObject, parseId } from "../utils/request-input";
 
 type SystemsEnv = {
   Variables: {
@@ -75,18 +79,6 @@ type SystemsEnv = {
 };
 
 const systems = new Hono<SystemsEnv>();
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function parseId(raw: string): number | null {
-  const id = parseInt(raw, 10);
-  if (isNaN(id) || id <= 0) return null;
-  return id;
-}
 
 function isApiTokenRequest(c: Context<SystemsEnv>): boolean {
   return c.get("apiToken") === true;
@@ -126,14 +118,14 @@ const VALID_HOSTNAME = /^[a-zA-Z0-9]([a-zA-Z0-9._:-]*[a-zA-Z0-9])?$/;
 
 /** Checks the package manager fields a system takes; each may be left out. */
 function validatePackageManagerInput(body: Record<string, unknown>): string | null {
-  if (
-    body.disabledPkgManagers !== undefined &&
-    (
-      !Array.isArray(body.disabledPkgManagers) ||
-      !body.disabledPkgManagers.every((value) => typeof value === "string")
-    )
-  ) {
-    return "disabledPkgManagers must be an array of strings";
+  for (const field of ["disabledPkgManagers", "detectedPkgManagers", "removedPkgManagers"] as const) {
+    const value = body[field];
+    if (value !== undefined && (!Array.isArray(value) || !value.every((entry) => typeof entry === "string"))) {
+      return `${field} must be an array of strings`;
+    }
+  }
+  if (body.detectionRevision !== undefined && typeof body.detectionRevision !== "string") {
+    return "detectionRevision must be a string";
   }
   const definitions = scriptService.listPackageManagerDefinitions();
   const pkgManagerConfigError = validatePackageManagerConfigsInput(body.pkgManagerConfigs, definitions);
@@ -235,6 +227,14 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
     )
   ) {
     return "scriptOverrides must be an object";
+  }
+  // Checked before the system is saved: refusing them afterwards would leave a
+  // saved system behind a failed request.
+  if (body.scriptOverrides !== undefined) {
+    const overridesError = scriptService.getSystemOverridesError(
+      body.scriptOverrides as Record<string, unknown>,
+    );
+    if (overridesError) return overridesError;
   }
   return null;
 }
@@ -388,6 +388,7 @@ function serializeSystem(s: Record<string, unknown>) {
     encryptedKeyPassphrase,
     encryptedSudoPassword,
     trustedHostKey,
+    pkgManagersDetectionVersion,
     ...safe
   } = s;
   return {
@@ -707,6 +708,14 @@ systems.delete("/dashboard-groups/:id", async (c) => {
   return c.json({ status: "ok" });
 });
 
+/**
+ * GET routes that open an SSH session to the host are open to read-only users
+ * and tokens too, so each client gets a per-minute budget per system.
+ */
+function sshReadRateLimit(maxRequests: number) {
+  return rateLimit(maxRequests, 60_000);
+}
+
 // List all systems
 systems.get("/", (c) => {
   const scope = c.req.query("scope");
@@ -741,7 +750,12 @@ systems.get("/:id", (c) => {
   if (!system) return c.json({ error: "System not found" }, 404);
 
   const updates = hiddenUpdateService.getVisibleCachedUpdates(id);
-  const installedPackages = installedPackageService.getInstalledPackages(id);
+  // The UI polls this every few seconds during an operation; it loads the
+  // (often thousands of) installed packages separately, only when their version changes.
+  const includeInstalledPackages = c.req.query("installedPackages") !== "0";
+  const installedPackages = includeInstalledPackages
+    ? installedPackageService.getInstalledPackages(id)
+    : undefined;
   const hiddenUpdates = hiddenUpdateService.listActiveHiddenUpdates(id);
   const packageIssues = packageIssueService.listVisiblePackageManagerIssues(id);
   const history = updateService.getHistory(id, getActivityHistoryLimit()).map((h) => ({
@@ -776,6 +790,7 @@ systems.get("/:id", (c) => {
       customLinks: isCustomLinksEnabled() ? customLinkService.listSystemCustomLinks(system) : [],
       packageInfoManagers: listPackageInfoManagers(id, system as Parameters<typeof listPackageInfoManagers>[1]),
       packageInfoVersion: getPackageInfoVersion(id),
+      installedPackagesVersion: installedPackageService.getInstalledPackagesVersion(id),
     },
     commandReference: buildCommandReference({
       id,
@@ -787,14 +802,24 @@ systems.get("/:id", (c) => {
       serviceRestartNeedrestart: (system.serviceRestartNeedrestart as number | null) ?? 0,
     }),
     updates,
-    installedPackages,
+    ...(installedPackages ? { installedPackages } : {}),
     hiddenUpdates,
     packageIssues,
     history,
   });
 });
 
-systems.get("/:id/sudoers-preview", async (c) => {
+systems.get("/:id/installed-packages", (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
+  return c.json({
+    installedPackages: installedPackageService.getInstalledPackages(id),
+    version: installedPackageService.getInstalledPackagesVersion(id),
+  });
+});
+
+systems.get("/:id/sudoers-preview", sshReadRateLimit(20), async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const system = systemService.getSystem(id);
@@ -819,7 +844,7 @@ systems.get("/:id/sudoers-preview", async (c) => {
   return c.json(preview);
 });
 
-systems.get("/:id/repository-sources", async (c) => {
+systems.get("/:id/repository-sources", sshReadRateLimit(20), async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const system = systemService.getSystem(id);
@@ -840,7 +865,7 @@ systems.get("/:id/repository-sources", async (c) => {
 });
 
 // Live, read-only details for one package (never runs sudo).
-systems.get("/:id/package-info", async (c) => {
+systems.get("/:id/package-info", sshReadRateLimit(60), async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const pkgManager = c.req.query("pkgManager");
@@ -1079,6 +1104,7 @@ systems.post("/", async (c) => {
       sudoPassword,
       disabledPkgManagers,
       detectedPkgManagers,
+      detectionRevision: typeof body.detectionRevision === "string" ? body.detectionRevision : undefined,
       pkgManagerConfigs,
       pkgManagerSecretRefs,
       autoHideKeptBackUpdates: effectiveAutoHideKeptBackUpdates,
@@ -1291,6 +1317,7 @@ systems.put("/:id", async (c) => {
       sudoPassword,
       disabledPkgManagers,
       detectedPkgManagers,
+      detectionRevision: typeof body.detectionRevision === "string" ? body.detectionRevision : undefined,
       pkgManagerConfigs,
       pkgManagerSecretRefs,
       autoHideKeptBackUpdates: effectiveAutoHideKeptBackUpdates,
@@ -1458,12 +1485,15 @@ systems.put("/:id/package-managers", async (c) => {
   const definitions = scriptService.listPackageManagerDefinitions();
   systemService.updateSystemPackageManagers(id, {
     disabledPkgManagers: body.disabledPkgManagers as string[] | undefined,
+    detectedPkgManagers: body.detectedPkgManagers as string[] | undefined,
+    detectionRevision: body.detectionRevision as string | undefined,
     pkgManagerConfigs: body.pkgManagerConfigs !== undefined
       ? normalizePackageManagerConfigs(body.pkgManagerConfigs, definitions)
       : undefined,
     pkgManagerSecretRefs: body.pkgManagerSecretRefs !== undefined
       ? normalizePackageManagerSecretRefs(body.pkgManagerSecretRefs, definitions)
       : undefined,
+    removedPkgManagers: body.removedPkgManagers as string[] | undefined,
   });
   hiddenUpdateService.reconcileCachedKeptBackAutoHide(id);
   // Secrets reach the lookup on stdin, outside the cache key, so a changed
@@ -1471,6 +1501,67 @@ systems.put("/:id/package-managers", async (c) => {
   invalidatePackageInfoCache(id);
   await notificationRuntime.syncSystemState(id);
   return c.json({ status: "ok" });
+});
+
+// Detects the system's package managers again, so ones added or changed since show up.
+// Nothing is saved: the package managers dialog shows the result, and saving it stores it.
+systems.post("/:id/detect-package-managers", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  if (isApiTokenRequest(c)) {
+    return c.json({ error: "API tokens cannot modify package manager settings" }, 403);
+  }
+  const system = systemService.getSystem(id);
+  if (!system) return c.json({ error: "System not found" }, 404);
+
+  const rawBody = await c.req.text();
+  let configs = system.pkgManagerConfigs;
+  if (rawBody) {
+    let draft;
+    try {
+      draft = asObject(JSON.parse(rawBody));
+    } catch {
+      return c.json({ error: "Invalid request body" }, 400);
+    }
+    if (!draft) return c.json({ error: "Invalid request body" }, 400);
+    if (draft.pkgManagerConfigs !== undefined) {
+      const definitions = scriptService.listPackageManagerDefinitions();
+      const error = validatePackageManagerConfigsInput(draft.pkgManagerConfigs, definitions);
+      if (error) return c.json({ error }, 400);
+      configs = serializePackageManagerConfigs(draft.pkgManagerConfigs as PackageManagerConfigs, definitions);
+    }
+  }
+  const detectionRevision = scriptService.currentDetectionRevision(system, configs);
+
+  const sshManager = getSSHManager();
+  let conn: Awaited<ReturnType<typeof sshManager.connect>> | null = null;
+  try {
+    // A failed connection is an error, never an empty list that would drop every manager.
+    conn = await sshManager.connect(system as Record<string, unknown>, { systemId: id });
+    const { detected, unanswered } = await scriptService.detectPackageManagersWithScripts(
+      id,
+      sshManager,
+      conn,
+      parseJsonArrayField(system.detectedPkgManagers) ?? [],
+      configs,
+    );
+    // Saving an incomplete result would settle the system on it, and a manager whose
+    // detection timed out would not be looked for again.
+    if (unanswered.length > 0) {
+      logger.warn("Package manager detection did not finish", { systemId: id, unanswered });
+      return c.json({
+        error: `Detection did not finish for ${unanswered.join(", ")}. Nothing was changed; try again.`,
+        unanswered,
+      }, 502);
+    }
+    return c.json({ detected, detectionRevision });
+  } catch (error) {
+    const message = sanitizeOutput(error instanceof Error ? error.message : String(error));
+    logger.warn("Failed to detect package managers", { systemId: id, error: message });
+    return c.json({ error: message }, 502);
+  } finally {
+    if (conn) sshManager.disconnect(conn);
+  }
 });
 
 // Every custom link in the order the system lists them, for choosing its links.
@@ -1722,18 +1813,28 @@ systems.post("/test-connection", async (c) => {
         approvedHostKeys,
       });
       try {
-        const detectedManagers = await scriptService.detectPackageManagersWithScripts(
-          systemId ?? 0,
-          sshManager,
-          conn,
+        const detectionSystem = systemId ? systemService.getSystem(systemId) : undefined;
+        const detectionRevision = scriptService.currentDetectionRevision(detectionSystem);
+        const { detected, unanswered } = await scriptService.detectPackageManagersWithScripts(
+          systemId ?? 0, sshManager, conn, [], detectionSystem?.pkgManagerConfigs ?? null,
         );
-        return c.json({ ...result, detectedManagers, validatedConfigToken });
+        // An incomplete detection is left out like a failed one, so saving the form
+        // cannot replace the managers a system has with a partial list.
+        if (unanswered.length > 0) {
+          logger.warn("Package manager detection did not finish during connection test", {
+            systemId,
+            unanswered,
+          });
+          return c.json({ ...result, validatedConfigToken });
+        }
+        return c.json({ ...result, detectedManagers: detected, detectionRevision, validatedConfigToken });
       } finally {
         sshManager.disconnect(conn);
       }
     } catch {
-      // Detection failed but connection test succeeded — return without managers
-      return c.json({ ...result, detectedManagers: [], validatedConfigToken });
+      // Detection failed but connection test succeeded. Leaving the managers out tells
+      // this apart from a detection that found none, so the form keeps the ones it has.
+      return c.json({ ...result, validatedConfigToken });
     }
   }
 

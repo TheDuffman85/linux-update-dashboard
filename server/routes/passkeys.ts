@@ -4,6 +4,7 @@ import { getDb } from "../db";
 import { users, webauthnCredentials } from "../db/schema";
 import type { SessionData } from "../auth/session";
 import { wouldLockOutAdministrators } from "../auth/auth-config";
+import { asObject, parseId } from "../utils/request-input";
 
 type AuthEnv = {
   Variables: {
@@ -37,18 +38,6 @@ passkeys.use("*", async (c, next) => {
   }
   return next();
 });
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function parseId(raw: string): number | null {
-  const id = parseInt(raw, 10);
-  if (isNaN(id) || id <= 0) return null;
-  return id;
-}
 
 // List passkeys for the authenticated user
 passkeys.get("/", (c) => {

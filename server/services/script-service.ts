@@ -1,4 +1,5 @@
-import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
+import { createHash, randomUUID } from "crypto";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import {
   customPackageManagers,
@@ -60,6 +61,8 @@ import {
   hasUnsafeRegexConstruct,
   type OutputRule,
 } from "../../shared/output-rules";
+import { shellQuote } from "../utils/shell";
+import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
 export type { OutputRule } from "../../shared/output-rules";
 
@@ -166,6 +169,11 @@ export interface ScriptListResponse {
   packageManagers: CustomPackageManagerDefinition[];
   placeholders: PlaceholderHelpEntry[];
   operationProfiles: ScriptOperationProfile[];
+  /**
+   * The script "Standard" runs for each operation key, as in "apt/check_updates" or
+   * "system/reboot"; null where Standard runs nothing. Custom actions are left out.
+   */
+  standardScripts: Record<string, string | null>;
 }
 
 export interface CustomPackageManagerBundle {
@@ -206,7 +214,7 @@ export interface PlaceholderHelpEntry {
   example: string;
 }
 
-const BUILTIN_MANAGER_ORDER = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
+const BUILTIN_MANAGER_ORDER = BUILTIN_PACKAGE_MANAGERS;
 const MANAGER_LABELS: Record<string, string> = {
   apt: "APT",
   dnf: "DNF",
@@ -831,10 +839,6 @@ export function parseScriptId(id: string): { kind: "builtin"; key: string } | { 
     return Number.isInteger(customId) && customId > 0 ? { kind: "custom", id: customId } : null;
   }
   return null;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
 function normalizeConfigPlaceholder(command: string): string {
@@ -1662,11 +1666,22 @@ export function listScripts(): ScriptListResponse {
       usages,
     };
   });
+  const standardScripts: Record<string, string | null> = {};
+  for (const operation of OPERATION_PROFILE_ORDER) {
+    if (operation === "custom_action") continue;
+    const managers = SYSTEM_SCRIPT_OPERATIONS.has(operation)
+      ? [null]
+      : packageManagers.map((manager) => manager.name);
+    for (const manager of managers) {
+      standardScripts[buildOperationKey(operation, manager)] = resolveStandardScript(operation, manager)?.id ?? null;
+    }
+  }
   return {
     scripts,
     packageManagers,
     placeholders: buildPlaceholderHelp(),
     operationProfiles: getScriptOperationProfiles(),
+    standardScripts,
   };
 }
 
@@ -1811,6 +1826,9 @@ export function createScript(input: Partial<ScriptDefinition>): ScriptDefinition
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   if (normalizedInput.isDefault) clearOtherDefaults(normalizedInput as ScriptDefinition);
   const parserConfig = normalizeParserConfigForOperation(normalizedInput.parserConfig, normalizedInput.operation!);
+  const detectionBefore = isDetectionScript(normalizedInput)
+    ? detectionResolutions([normalizedInput.pkgManager])
+    : null;
   const row = getDb()
     .insert(customScripts)
     .values({
@@ -1830,6 +1848,7 @@ export function createScript(input: Partial<ScriptDefinition>): ScriptDefinition
     })
     .returning()
     .get();
+  if (detectionBefore) markChangedDetection(detectionBefore, detectionResolutions([normalizedInput.pkgManager]));
   return serializeCustomScript(row);
 }
 
@@ -1862,6 +1881,10 @@ export function updateScript(scriptId: string, input: Partial<ScriptDefinition>)
     throw new Error("Script operation cannot be changed while a group runs it");
   }
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
+  const detectionManagers = isDetectionScript(existing) || isDetectionScript(next)
+    ? [existing.pkgManager, next.pkgManager]
+    : null;
+  const detectionBefore = detectionManagers && detectionResolutions(detectionManagers);
   if (next.isDefault) clearOtherDefaults(next, parsed.id);
   if (existing.operation === "custom_action" && next.operation !== "custom_action") {
     removeCustomActionOptOuts(scriptId);
@@ -1886,6 +1909,9 @@ export function updateScript(scriptId: string, input: Partial<ScriptDefinition>)
     .where(eq(customScripts.id, parsed.id))
     .returning()
     .get();
+  if (detectionManagers && detectionBefore) {
+    markChangedDetection(detectionBefore, detectionResolutions(detectionManagers));
+  }
   return serializeCustomScript(row);
 }
 
@@ -2127,6 +2153,54 @@ export function listScriptUsages(scriptId: string): ScriptUsage[] {
   );
 }
 
+/**
+ * Systems that run something else than the default for the script's operation,
+ * because they chose another script or, for an upgrade hook, none. Setting a new
+ * default does not reach them. Custom actions are left out: any number of them can be
+ * on every system, so a system's choice there is about that one action.
+ */
+export function listSystemsKeepingOwnChoice(scriptId: string): Array<{ systemId: number; systemName: string }> {
+  const script = getScriptById(scriptId);
+  if (!script || script.operation === "custom_action") return [];
+  const operationKey = buildOperationKey(script.operation, script.pkgManager);
+  return getDb()
+    .select({
+      systemId: systems.id,
+      systemName: systems.name,
+      scriptId: systemScriptOverrides.scriptId,
+      pkgManager: systems.pkgManager,
+      detectedPkgManagers: systems.detectedPkgManagers,
+      disabledPkgManagers: systems.disabledPkgManagers,
+    })
+    .from(systemScriptOverrides)
+    .innerJoin(systems, eq(systemScriptOverrides.systemId, systems.id))
+    .where(eq(systemScriptOverrides.operationKey, operationKey))
+    .orderBy(asc(systems.name), asc(systems.id))
+    .all()
+    .filter((row) => row.scriptId !== scriptId)
+    .filter((row) => script.operation === "detect" || !script.pkgManager || isManagerActiveForSystem(row, script.pkgManager))
+    .map((row) => ({ systemId: row.systemId, systemName: row.systemName }));
+}
+
+/**
+ * Drops the choices of the systems `listSystemsKeepingOwnChoice` lists, so they run
+ * the default script. Returns how many systems changed.
+ */
+export function switchSystemsToDefault(scriptId: string, systemIds?: number[]): number {
+  const script = getScriptById(scriptId);
+  if (!script) throw new Error("Script not found");
+  if (!script.isDefault) throw new Error("Script is not the default");
+  const selected = systemIds && new Set(systemIds);
+  const operationKey = buildOperationKey(script.operation, script.pkgManager);
+  return getDb().transaction(() => {
+    const affected = listSystemsKeepingOwnChoice(scriptId).filter(({ systemId }) => !selected || selected.has(systemId));
+    for (const { systemId } of affected) {
+      setSystemOverrides(systemId, { [operationKey]: null });
+    }
+    return affected.length;
+  });
+}
+
 export function deleteScript(scriptId: string): void {
   const parsed = parseScriptId(scriptId);
   if (!parsed || parsed.kind !== "custom") throw new Error("Built-in scripts are read-only");
@@ -2143,12 +2217,87 @@ export function deleteScript(scriptId: string): void {
   if (isScriptInActiveBatch(scriptId)) {
     throw new Error("Script is still run by a queued or running upgrade");
   }
+  const script = getScriptById(scriptId);
+  const detectionBefore = isDetectionScript(script) ? detectionResolutions([script?.pkgManager]) : null;
   getDb()
     .delete(systemScriptOverrides)
     .where(eq(systemScriptOverrides.scriptId, scriptId))
     .run();
   removeCustomActionOptOuts(scriptId);
   getDb().delete(customScripts).where(eq(customScripts.id, parsed.id)).run();
+  if (detectionBefore) markChangedDetection(detectionBefore, detectionResolutions([script?.pkgManager]));
+}
+
+/** Whether a script decides which package managers a system has. */
+export function isDetectionScript(script: Pick<ScriptDefinition, "operation"> | Partial<ScriptDefinition> | null): boolean {
+  return script?.operation === "detect";
+}
+
+type DetectionSystem = Pick<typeof systems.$inferSelect, "id" | "pkgManagersDetectionVersion" | "pkgManagerConfigs">;
+
+// Also invalidates previews for systems that have not been created yet.
+let sharedDetectionVersion = randomUUID();
+
+export function currentDetectionRevision(
+  system?: DetectionSystem | null,
+  configs = system?.pkgManagerConfigs ?? null,
+): string {
+  const configHash = createHash("sha256").update(configs ?? "").digest("hex");
+  return [sharedDetectionVersion, system?.id ?? 0, system?.pkgManagersDetectionVersion, configHash].join(":");
+}
+
+/** Save a new version alongside the list or settings, invalidating older previews for this host. */
+export function detectionState(stale: boolean) {
+  return { pkgManagersDetectionStale: Number(stale), pkgManagersDetectionVersion: randomUUID() };
+}
+
+export function markPackageManagerDetectionStale(systemId?: number): void {
+  if (systemId === undefined) sharedDetectionVersion = randomUUID();
+  const update = getDb().update(systems).set(detectionState(true));
+  (systemId === undefined ? update : update.where(eq(systems.id, systemId))).run();
+}
+
+/**
+ * The detection script each system runs for the given managers, and the one a new
+ * system would run (keyed "standard"), told apart by id and steps. Comparing two of
+ * these shows whose detection a script change actually touched.
+ */
+function detectionResolutions(managers: ReadonlyArray<string | null | undefined>): Map<string, string> {
+  const resolutions = new Map<string, string>();
+  const describe = (script: ScriptDefinition | null) =>
+    script ? JSON.stringify([script.id, script.steps.map((step) => step.command)]) : "";
+  const systemIds = getDb().select({ id: systems.id }).from(systems).all().map((row) => row.id);
+  for (const manager of new Set(managers)) {
+    if (!manager) continue;
+    resolutions.set(`standard:${manager}`, describe(resolveStandardScript("detect", manager)));
+    for (const systemId of systemIds) {
+      resolutions.set(`${systemId}:${manager}`, describe(resolveScript(systemId, "detect", manager)));
+    }
+  }
+  return resolutions;
+}
+
+/** Marks the systems whose detection script differs between the two snapshots. */
+function markChangedDetection(before: Map<string, string>, after: Map<string, string>): void {
+  const changed = new Set<number>();
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    if (before.get(key) === after.get(key)) continue;
+    const owner = key.slice(0, key.indexOf(":"));
+    // Previews for systems not created yet were found with the old standard script.
+    if (owner === "standard") sharedDetectionVersion = randomUUID();
+    else changed.add(Number(owner));
+  }
+  if (changed.size === 0) return;
+  getDb().update(systems).set(detectionState(true)).where(inArray(systems.id, [...changed])).run();
+}
+
+/** The detection scripts a system's overrides pick, to tell whether they changed. */
+function detectionOverridesKey(overrides: Record<string, string>): string {
+  return JSON.stringify(
+    Object.entries(overrides)
+      .filter(([operationKey]) => operationKey.endsWith("/detect"))
+      .sort(([left], [right]) => left.localeCompare(right)),
+  );
 }
 
 export function createCustomPackageManager(input: {
@@ -2249,6 +2398,7 @@ export function updateCustomPackageManager(name: string, input: {
         .returning()
         .get();
   pruneSystemSecretRefs();
+  if ((existing?.configEntries ?? null) !== values.configEntries) markPackageManagerDetectionStale();
   return serializeCustomPackageManager(row);
 }
 
@@ -2536,6 +2686,7 @@ export function setSystemOverrides(systemId: number, overrides: Record<string, s
     for (const [operationKey, scriptId] of entries) {
       validateSystemOverride(operationKey, scriptId);
     }
+    const before = detectionOverridesKey(getSystemOverrides(systemId));
     for (const [operationKey, scriptId] of entries) {
       db.delete(systemScriptOverrides)
         .where(and(eq(systemScriptOverrides.systemId, systemId), eq(systemScriptOverrides.operationKey, operationKey)))
@@ -2545,8 +2696,25 @@ export function setSystemOverrides(systemId: number, overrides: Record<string, s
         .values({ systemId, operationKey, scriptId, createdAt: now, updatedAt: now })
         .run();
     }
-    return getSystemOverrides(systemId);
+    const after = getSystemOverrides(systemId);
+    if (detectionOverridesKey(after) !== before) markPackageManagerDetectionStale(systemId);
+    return after;
   });
+}
+
+/**
+ * Checks overrides without storing them, so a request can be refused before
+ * anything else of it is written. Returns the reason they are invalid, or null.
+ */
+export function getSystemOverridesError(overrides: Record<string, unknown>): string | null {
+  try {
+    for (const [operationKey, scriptId] of Object.entries(overrides)) {
+      validateSystemOverride(operationKey, scriptId);
+    }
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 export function replaceSystemOverrides(systemId: number, overrides: Record<string, string | null | undefined>): Record<string, string> {
@@ -2557,6 +2725,7 @@ export function replaceSystemOverrides(systemId: number, overrides: Record<strin
     for (const [operationKey, scriptId] of entries) {
       validateSystemOverride(operationKey, scriptId);
     }
+    const before = detectionOverridesKey(getSystemOverrides(systemId));
     db.delete(systemScriptOverrides)
       .where(eq(systemScriptOverrides.systemId, systemId))
       .run();
@@ -2566,7 +2735,9 @@ export function replaceSystemOverrides(systemId: number, overrides: Record<strin
         .values({ systemId, operationKey, scriptId, createdAt: now, updatedAt: now })
         .run();
     }
-    return getSystemOverrides(systemId);
+    const after = getSystemOverrides(systemId);
+    if (detectionOverridesKey(after) !== before) markPackageManagerDetectionStale(systemId);
+    return after;
   });
 }
 
@@ -2574,13 +2745,10 @@ export function replaceSystemOverrides(systemId: number, overrides: Record<strin
 export function removeSystemOverridesForPackageManagers(systemId: number, managers: readonly string[]): void {
   const prefixes = managers.filter((manager) => manager && manager !== "system").map((manager) => `${manager}/`);
   if (prefixes.length === 0) return;
-  for (const operationKey of Object.keys(getSystemOverrides(systemId))) {
-    if (!prefixes.some((prefix) => operationKey.startsWith(prefix))) continue;
-    getDb()
-      .delete(systemScriptOverrides)
-      .where(and(eq(systemScriptOverrides.systemId, systemId), eq(systemScriptOverrides.operationKey, operationKey)))
-      .run();
-  }
+  const changes = Object.keys(getSystemOverrides(systemId))
+    .filter((key) => prefixes.some((prefix) => key.startsWith(prefix)))
+    .map((key) => [key, null] as const);
+  if (changes.length) setSystemOverrides(systemId, Object.fromEntries(changes));
 }
 
 /** Systems that opted out of an action on every system keep a row under its key. */
@@ -2735,6 +2903,19 @@ export function resolveScript(
     const script = getScriptById(override.scriptId);
     if (script && buildOperationKey(script.operation, script.pkgManager) === operationKey) return script;
   }
+  return resolveStandardScript(operation, pkgManager);
+}
+
+/**
+ * The script a system without its own choice runs, shown as "Standard": the default
+ * script, else the built-in one, else the oldest custom script for the operation.
+ * Upgrade hooks have no fallback, as one would run on every system.
+ */
+export function resolveStandardScript(
+  operation: ScriptOperation,
+  pkgManager?: string | null,
+): ScriptDefinition | null {
+  if (operation === "custom_action") return null;
   const explicitDefaultId = getExplicitDefaultScriptId({
     type: pkgManager == null ? "system" : "package_manager",
     operation,
@@ -2876,28 +3057,52 @@ export function resolveRuntimeSteps(args: {
   }));
 }
 
+export interface PackageManagerDetection {
+  detected: string[];
+  /** Managers whose detection could not run or finish; their answer is unknown. */
+  unanswered: string[];
+}
+
+/**
+ * Runs each package manager's detection on the host. A manager whose detection could
+ * not run or finish (the connection dropped, or it timed out) keeps its answer from
+ * `previous`, so a bad moment does not take a manager away from a system, and is
+ * listed in `unanswered`, so the caller can tell the result is incomplete.
+ */
 export async function detectPackageManagersWithScripts(
   systemId: number,
   sshManager: SSHConnectionManager,
   conn: Client,
-): Promise<string[]> {
+  previous: readonly string[] = [],
+  serializedConfigs?: string | null,
+): Promise<PackageManagerDetection> {
   const detected: string[] = [];
-  const candidates = [
-    ...BUILTIN_MANAGER_ORDER,
-    ...listCustomPackageManagers().map((manager) => manager.name),
-  ];
+  const unanswered: string[] = [];
+  const definitions = listPackageManagerDefinitions();
+  const savedConfigs = serializedConfigs === undefined
+    ? getDb().select({ configs: systems.pkgManagerConfigs }).from(systems).where(eq(systems.id, systemId)).get()?.configs
+    : serializedConfigs;
+  const configs = parsePackageManagerConfigs(savedConfigs, definitions);
+  const candidates = [...BUILTIN_MANAGER_ORDER, ...listCustomPackageManagers().map((manager) => manager.name)];
   for (const name of candidates) {
-    const steps = resolveRuntimeSteps({ systemId, operation: "detect", pkgManager: name });
+    const steps = resolveRuntimeSteps({
+      systemId,
+      operation: "detect",
+      pkgManager: name,
+      pkgManagerConfig: getManagerConfig(configs, name),
+    });
     if (!steps.length) continue;
     const { stdout, exitCode } = await sshManager.runCommand(conn, steps[0].command, 10);
-    if (exitCode === 0 && stdout.includes("found")) {
+    const found = exitCode === 0 && stdout.includes("found");
+    if (exitCode === -1) unanswered.push(name);
+    if (found || (exitCode === -1 && previous.includes(name))) {
       detected.push(name);
     }
   }
   if (detected.includes("dnf") && detected.includes("yum")) {
     detected.splice(detected.indexOf("yum"), 1);
   }
-  return detected;
+  return { detected, unanswered };
 }
 
 export function isCustomPackageManager(name: string): boolean {

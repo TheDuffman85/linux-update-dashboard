@@ -50,11 +50,26 @@ export class CredentialEncryptor {
     return Buffer.concat([iv, tag, encrypted]).toString("base64");
   }
 
+  /**
+   * Decrypts a value written by `encrypt`, which always uses full 16-byte auth
+   * tags. Shorter tags would weaken the integrity check, so they are refused.
+   */
   decrypt(ciphertext: string): string {
-    return this.decryptWithMetadata(ciphertext).plaintext;
+    return this.decryptWithTagLengths(ciphertext, CURRENT_AUTH_TAG_LENGTH).plaintext;
   }
 
+  /**
+   * Also accepts the shorter auth tags of values stored by old versions. Only for
+   * the startup migrations that rewrite those values with full-length tags.
+   */
   decryptWithMetadata(ciphertext: string): { plaintext: string; authTagLength: number } {
+    return this.decryptWithTagLengths(ciphertext, MIN_TAG_LENGTH);
+  }
+
+  private decryptWithTagLengths(
+    ciphertext: string,
+    minTagLength: number,
+  ): { plaintext: string; authTagLength: number } {
     if (!looksLikeEncryptedValue(ciphertext)) {
       throw new Error("Invalid encrypted value");
     }
@@ -64,7 +79,7 @@ export class CredentialEncryptor {
     const maxTagLength = Math.min(MAX_TAG_LENGTH, data.length - IV_LENGTH);
     let lastError: unknown = null;
 
-    for (let tagLength = maxTagLength; tagLength >= MIN_TAG_LENGTH; tagLength--) {
+    for (let tagLength = maxTagLength; tagLength >= minTagLength; tagLength--) {
       const tag = data.subarray(IV_LENGTH, IV_LENGTH + tagLength);
       const encrypted = data.subarray(IV_LENGTH + tagLength);
 

@@ -38,6 +38,7 @@ interface SystemFormData {
   sudoPassword?: string;
   disabledPkgManagers?: string[];
   detectedPkgManagers?: string[];
+  detectionRevision?: string;
   pkgManagerConfigs?: PackageManagerConfigs | null;
   pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
   autoHideKeptBackUpdates?: boolean;
@@ -135,6 +136,7 @@ export function SystemForm({
     new Set(initial?.disabledPkgManagers ?? [])
   );
   const [detectedManagersChanged, setDetectedManagersChanged] = useState(false);
+  const [detectionRevision, setDetectionRevision] = useState<string | undefined>(undefined);
   const initialPkgManagerConfigs: PackageManagerConfigs =
     initial?.pkgManagerConfigs
       ?? (initial?.autoHideKeptBackUpdates === 1
@@ -272,6 +274,7 @@ export function SystemForm({
         ? {
           disabledPkgManagers: [...disabledManagers],
           detectedPkgManagers: detectedManagers,
+          detectionRevision,
         }
         : {}),
       // A new system takes over the settings of the one it duplicates.
@@ -398,8 +401,11 @@ export function SystemForm({
           } else if (data.success && hostKeyVerificationEnabled) {
             setHostKeyStatus(approvedHostKey || extra?.approvedHostKeys?.length ? "verified" : hostKeyStatus);
           }
-          if (data.detectedManagers?.length) {
+          // Left out when detection failed or did not finish; an empty list means it
+          // ran in full and found none.
+          if (data.detectedManagers) {
             setDetectedManagers(data.detectedManagers);
+            setDetectionRevision(data.detectionRevision);
             setDetectedManagersChanged(true);
             setDisabledManagers((prev) => {
               const next = new Set<string>();

@@ -47,7 +47,7 @@ Tokens from before permissions existed were migrated: read-only tokens have no p
 To add a system with host-key verification:
 
 1. Call `POST /api/systems/test-connection` with `hostname`, `port`, and `credentialId`. For an unknown host, the response contains `hostKeyChallenges` and `trustChallengeToken`.
-2. Compare the challenge's `fingerprintSha256` with the expected fingerprint, then repeat the call with `trustChallengeToken` and the challenges as `approvedHostKeys`. The response contains `validatedConfigToken` and `detectedManagers`.
+2. Compare the challenge's `fingerprintSha256` with the expected fingerprint, then repeat the call with `trustChallengeToken` and the challenges as `approvedHostKeys`. The response contains `validatedConfigToken` and `detectedManagers` with its `detectionRevision`, which are left out when the connection works but detection fails or does not finish for every package manager. Send both with `detectedPkgManagers` when creating or updating the system; a system saved without a current `detectionRevision` detects its package managers again at its next check.
 3. Call `POST /api/systems` with `name`, the same connection fields, and `validatedConfigToken`.
 
 ## Health
@@ -68,7 +68,7 @@ To add a system with host-key verification:
 | POST   | `/api/auth/change-password`           | Change the current user's password. The new password must differ from the current one. |
 | POST   | `/api/auth/totp/setup`                | Start TOTP setup for the password-authenticated user.                             |
 | POST   | `/api/auth/totp/enable`               | Verify a TOTP code and enable authenticator-code sign-in.                         |
-| DELETE | `/api/auth/totp`                      | Disable TOTP after confirming the current password.                                |
+| DELETE | `/api/auth/totp`                      | Disable TOTP after verifying `password` and `totpCode`.                            |
 | POST   | `/api/auth/webauthn/register/options` | Start passkey registration.                                                        |
 | POST   | `/api/auth/webauthn/register/verify`  | Complete passkey registration.                                                     |
 | POST   | `/api/auth/webauthn/login/options`    | Start passkey login.                                                               |
@@ -177,7 +177,8 @@ update is available, and release/repository URLs when available.
 | Method | Endpoint                                           | Description                                                                                                                   |
 | ------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | GET    | `/api/systems`                                     | List systems with update counts, in dashboard order. Supports `?scope=visible`.                                               |
-| GET    | `/api/systems/:id`                                 | System detail with updates, installed packages, issues, history, and command reference. `system.customLinks` lists the custom links the system offers as `{ id, name, description, url }`, with the system's values filled into `url`. It is empty while the `custom_links_enabled` setting is `"false"`. |
+| GET    | `/api/systems/:id`                                 | System detail with updates, installed packages, issues, history, and command reference. With `?installedPackages=0` the installed packages are left out; `system.installedPackagesVersion` changes whenever they do, so a client can fetch them from `GET /api/systems/:id/installed-packages` only then. `system.customLinks` lists the custom links the system offers as `{ id, name, description, url }`, with the system's values filled into `url`. It is empty while the `custom_links_enabled` setting is `"false"`. |
+| GET    | `/api/systems/:id/installed-packages`              | `{ installedPackages, version }`: the system's installed packages and their `installedPackagesVersion`. |
 | POST   | `/api/systems`                                     | Add a system and start its first update check. Send `checkForUpdates: false` to leave the check for later, e.g. to set up package managers and scripts first. API tokens need `systems:add`. |
 | PUT    | `/api/systems/reorder`                             | Deprecated: still accepted, but the order it stores is no longer used. Use the dashboard group endpoints to change the order. |
 | PUT    | `/api/systems/:id`                                 | Update system configuration. API tokens need `systems:edit`.                                                                  |
@@ -199,11 +200,12 @@ update is available, and release/repository URLs when available.
 | GET    | `/api/systems/:id/custom-links`                    | Every custom link's ID as `linkIds`, in the order the system lists them, and `ownOrder`: whether that is the system's own order or the order of `GET /api/custom-links`. |
 | PUT    | `/api/systems/:id/custom-links`                    | Choose the custom links the system offers with `{ linkIds: number[], order?: number[] \| null }`, replacing its earlier choices. `order` gives the system its own order of the links, which may name links it does not offer; links it leaves out, such as ones added later, go last. `null` makes the system follow the Custom links order again, and leaving `order` out keeps the order the system has. Starred links are offered on every system whether or not they are in the list. Returns `{ customLinks }` as in the system detail (empty while custom links are turned off; the choices are still saved), or `400` for an unknown link. API tokens need `systems:edit`. |
 | PUT    | `/api/systems/:id/script-overrides`                | Update per-system script overrides; those left out stay. A value is a script ID, or `null` or `""` to remove the override. If any override in the request is invalid, none is changed and the route returns `400`. Set `system/pre_upgrade` or `system/post_upgrade` to `"none"` to opt out of a default script. API tokens cannot use this route. |
-| PUT    | `/api/systems/:id/package-managers`                | Update the system's package manager settings with `{ disabledPkgManagers?, pkgManagerConfigs?, pkgManagerSecretRefs? }`, which take the same values as in `PUT /api/systems/:id`; a field left out keeps its value. Turning a package manager off also removes the system's script overrides for it. API tokens cannot use this route. |
+| PUT    | `/api/systems/:id/package-managers`                | Update the system's package manager settings with `{ disabledPkgManagers?, detectedPkgManagers?, detectionRevision?, pkgManagerConfigs?, pkgManagerSecretRefs?, removedPkgManagers? }`, which take the same values as in `PUT /api/systems/:id`; a field left out keeps its value. `detectedPkgManagers` replaces the detected list, usually with the result of `POST /api/systems/:id/detect-package-managers`; unknown managers are dropped and an empty list is kept. Send that result's `detectionRevision` with it. A list saved with the current revision clears a pending re-detection; one saved with an older revision, or none, marks the system so its next check detects again, because a detection script may have changed or a newer list may have been stored since. Turning a package manager off also removes the system's script overrides for it. `removedPkgManagers` lists managers to forget, typically ones no longer detected: their settings, secret assignments, disabled mark and script overrides are all dropped, whether they come from the request or are stored. API tokens cannot use this route. |
+| POST   | `/api/systems/:id/detect-package-managers`         | Run package manager detection on the system again, using the system's saved settings and detection script overrides. An optional `{ pkgManagerConfigs }` body previews replacement settings. Returns `{ detected: string[], detectionRevision: string }`. Nothing is saved; send the list as `detectedPkgManagers` to `PUT /api/systems/:id/package-managers` to keep it. Returns `502` when the system cannot be reached, or with `unanswered` listing the package managers whose detection did not finish, as an incomplete result must not be saved. API tokens cannot use this route. |
 | DELETE | `/api/systems/:id`                                 | Remove a system. API tokens need `systems:remove`. Returns `409` while an upgrade or group script on it is queued or running, while its upgrade finished but its group's post-upgrade script in the same batch has not run yet, or while it runs a group post-upgrade script that has not finished, including one that runs on each system of its group and is still owed to it. |
-| GET    | `/api/systems/:id/sudoers-preview`                 | Generate least-privilege sudoers setup instructions.                                                                          |
-| GET    | `/api/systems/:id/repository-sources`              | Read the repository source files of the active package managers over SSH (credentials masked). Each file includes `sha256`, `editable`, and `editBlockedReason`; returns `502` when the host cannot be read. |
-| GET    | `/api/systems/:id/package-info?pkgManager=&package=` | Read one package's details live over SSH: `{ pkgManager, packageName, details: { summary, description, homepage, license, maintainer, version, architecture, installedSize, downloadSize, repository }, raw, fetchedAt }`. Runs the manager's `package_info` script: the built-in lookup, a per-system override, or a custom manager's script. The script never runs `sudo`, so it needs no sudoers rule; for custom managers `details` is empty and `raw` holds the output. Results are cached for 15 minutes (`refresh=1` reads again). Returns `400` for an invalid package name, `404` when the manager is not active or knows no such package, `422` for managers without a `package_info` script, `429` when too many lookups run for the system, and `502` when the host cannot be read. |
+| GET    | `/api/systems/:id/sudoers-preview`                 | Generate least-privilege sudoers setup instructions. Limited to 20 requests per minute per client and system (`429`).         |
+| GET    | `/api/systems/:id/repository-sources`              | Read the repository source files of the active package managers over SSH (credentials masked). Each file includes `sha256`, `editable`, and `editBlockedReason`; returns `502` when the host cannot be read. Limited to 20 requests per minute per client and system (`429`). |
+| GET    | `/api/systems/:id/package-info?pkgManager=&package=` | Read one package's details live over SSH: `{ pkgManager, packageName, details: { summary, description, homepage, license, maintainer, version, architecture, installedSize, downloadSize, repository }, raw, fetchedAt }`. Runs the manager's `package_info` script: the built-in lookup, a per-system override, or a custom manager's script. The script never runs `sudo`, so it needs no sudoers rule; for custom managers `details` is empty and `raw` holds the output. Results are cached for 15 minutes (`refresh=1` reads again). Returns `400` for an invalid package name, `404` when the manager is not active or knows no such package, `422` for managers without a `package_info` script, `429` when too many lookups run for the system or a client sends more than 60 a minute, and `502` when the host cannot be read. |
 | PUT    | `/api/systems/:id/repository-sources`              | Replace one repository source file with `{ path, content, baseSha256, dryRun? }`. Requires **Allow repository source editing** on the system (`repositorySourceEditingEnabled` when creating or updating the system, default off); not available to API tokens. `dryRun` returns the diff without writing. Returns `409` when the file changed on the host or an operation is running, `400` with `line` for invalid syntax. |
 | GET    | `/api/systems/:id/updates`                         | Cached updates for a system.                                                                                                  |
 | GET    | `/api/systems/:id/history`                         | Activity/history records for a system.                                                                                        |
@@ -224,6 +226,10 @@ post-upgrade scripts, and custom actions. Upgrade All batches that include it ar
 rejected with `400`. Checks, package details, and reading repository sources keep
 working. API tokens may set `readOnly: true`, but get `403` for `readOnly: false`
 on a system that is read-only.
+
+A config entry left out of `pkgManagerConfigs` uses the entry's default value when
+a script runs, so it follows later changes to that default. The dashboard stores
+only values that differ from the default.
 
 `POST /api/systems` and `PUT /api/systems/:id` accept `pkgManagerSecretRefs`, which
 assigns secret credentials to secret config entries:
@@ -320,9 +326,10 @@ the scoped systems that offer it and skip the others.
 
 | Method | Endpoint                                     | Description                                                                                     |
 | ------ | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| GET    | `/api/scripts`                               | List built-in and custom scripts, package-manager definitions, and placeholder help.            |
-| POST   | `/api/scripts`                               | Create a custom script.                                                                         |
-| PUT    | `/api/scripts/:id`                           | Update a custom script.                                                                         |
+| GET    | `/api/scripts`                               | List built-in and custom scripts, package-manager definitions, and placeholder help. `standardScripts` maps each operation key, such as `apt/check_updates`, to the script a system without an override runs, or `null` where that is nothing. |
+| POST   | `/api/scripts`                               | Create a custom script. When it is created as the default, `systemsKeepingOwnChoice` lists the systems whose override keeps them on another script, or on none. |
+| PUT    | `/api/scripts/:id`                           | Update a custom script. When the update makes it the default, the response includes `systemsKeepingOwnChoice`, as for `POST /api/scripts`. |
+| POST   | `/api/scripts/:id/switch-systems-to-default` | Switch eligible overrides to the default. Pass `{ systemIds: number[] }` to limit the change to the systems shown for confirmation. Omitting the body switches all eligible systems. Returns `{ updated }`, or `400` if the script is no longer the default. |
 | DELETE | `/api/scripts/:id`                           | Delete an unused custom script.                                                                 |
 | POST   | `/api/scripts/package-managers`              | Create a custom package-manager definition.                                                     |
 | GET    | `/api/scripts/package-managers/:name/export` | Export a custom package-manager bundle.                                                         |
@@ -340,6 +347,19 @@ system offers one when its `scriptOverrides` map `system/custom_action/<id>` to
 system. Mapping the key to `"none"` turns an `isDefault` action off for that
 system. Unlike other operations, any number of custom actions can have
 `isDefault: true`. See [Custom actions](README.md#custom-actions).
+
+Which package managers a system has is detected once and stored, while the scripts
+they run are looked up each time. Creating, updating, or deleting a `detect` script,
+including through an import, therefore marks every system so its next check detects
+its package managers again. Changing a manager's configuration entries also marks all
+systems. Changing a system's manager settings or its own `detect` override marks that
+system. Detection overrides remain eligible for switching to the default even when
+their manager is missing. Marked systems carry `pkgManagersDetectionStale: 1`. A detection that
+cannot finish for one package manager, because the connection dropped or it timed
+out, keeps that manager's earlier result, and the system stays marked so its next
+check tries again. Each host has its own detection revision. Saving a preview clears
+the mark only when the scan completed with the current scripts and the settings
+being saved, and the same host has received no newer result.
 
 ## Custom Links
 

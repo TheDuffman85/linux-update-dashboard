@@ -14,23 +14,43 @@ import {
   type PackageManagerSecretRefs,
 } from "../../lib/package-manager-configs";
 import { useScripts, type CustomPackageManagerDefinition } from "../../lib/scripts";
-import { getSystemPackageManagers, managersInScriptOverrides } from "../../lib/system-package-managers";
-import type { System } from "../../lib/systems";
+import {
+  compareDetectedPackageManagers,
+  getSystemPackageManagers,
+  managersInScriptOverrides,
+} from "../../lib/system-package-managers";
+import { useDetectSystemPackageManagers, type System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
 import { usesPinnedUpdates } from "../../../shared/pinned-updates";
 
 export interface SystemPackageManagersData {
   disabledPkgManagers: string[];
+  /** Only after the managers were detected again in the dialog. */
+  detectedPkgManagers?: string[];
+  /** The revision that detection came with, so saving it can clear a pending re-detection. */
+  detectionRevision?: string;
   pkgManagerConfigs: PackageManagerConfigs;
   pkgManagerSecretRefs: PackageManagerSecretRefs;
+  /** Managers the dialog removed: the server drops their script overrides too. */
+  removedPkgManagers?: string[];
+}
+
+/** The value a system set for a manager's config entry, if it set one. */
+export function getOwnConfigValue(
+  config: CustomPackageManagerConfig,
+  manager: string,
+  key: string,
+): string | undefined {
+  return config[key] ?? config[getLegacyCustomConfigKey(manager, key)];
 }
 
 /**
- * Fills in each given custom manager's non-secret entries, with their defaults where
- * unset. They are merged into the manager's settings, so a built-in one such as
- * deb-get's pinned-update setting is kept.
+ * Keeps only the non-secret entries a system set to something other than their
+ * default. An entry left at its default is not stored, so the system follows the
+ * default when the package manager's definition changes it. Other settings of the
+ * manager, such as deb-get's pinned-update setting, are kept as they are.
  */
-export function withCustomManagerDefaults(
+export function withoutCustomManagerDefaults(
   configs: PackageManagerConfigs,
   managers: Pick<CustomPackageManagerDefinition, "name" | "configEntries">[],
 ): PackageManagerConfigs {
@@ -38,18 +58,20 @@ export function withCustomManagerDefaults(
   for (const manager of managers) {
     if (manager.configEntries.length === 0) continue;
     const value = next[manager.name];
-    const current = value && typeof value === "object" && !Array.isArray(value)
-      ? value as CustomPackageManagerConfig
-      : {};
-    const merged: CustomPackageManagerConfig = { ...current };
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const current = value as CustomPackageManagerConfig;
+    const kept: CustomPackageManagerConfig = { ...current };
     for (const entry of manager.configEntries) {
       if (entry.secret) continue;
       // Stored under the key without the manager's prefix, as the settings are read.
       const storedKey = getLegacyCustomConfigKey(manager.name, entry.key);
-      merged[storedKey] = current[entry.key] ?? current[storedKey] ?? entry.defaultValue;
-      if (storedKey !== entry.key) delete merged[entry.key];
+      const own = getOwnConfigValue(current, manager.name, entry.key);
+      delete kept[entry.key];
+      delete kept[storedKey];
+      if (own !== undefined && own !== entry.defaultValue) kept[storedKey] = own;
     }
-    next[manager.name] = merged;
+    if (Object.keys(kept).length > 0) next[manager.name] = kept;
+    else delete next[manager.name];
   }
   return next;
 }
@@ -63,7 +85,9 @@ export function SystemPackageManagersForm({
 }: {
   system: Pick<
     System,
+    | "id"
     | "detectedPkgManagers"
+    | "pkgManagersDetectionStale"
     | "disabledPkgManagers"
     | "pkgManagerConfigs"
     | "pkgManagerSecretRefs"
@@ -84,7 +108,10 @@ export function SystemPackageManagersForm({
   const createCredential = useCreateCredential();
   const secretCredentials =
     allCredentials?.filter((credential) => credential.kind === "secret") || [];
-  const detectedManagers = system.detectedPkgManagers ?? [];
+  const savedDetectedManagers = system.detectedPkgManagers ?? [];
+  const detect = useDetectSystemPackageManagers();
+  // What detecting again found, kept here until the dialog is saved.
+  const [redetected, setRedetected] = useState<{ managers: string[]; revision: string; configs: PackageManagerConfigs } | null>(null);
   const [disabledManagers, setDisabledManagers] = useState<Set<string>>(
     () => new Set(system.disabledPkgManagers ?? [])
   );
@@ -96,17 +123,56 @@ export function SystemPackageManagersForm({
     () => system.pkgManagerSecretRefs ?? {}
   );
   const [createSecretTarget, setCreateSecretTarget] = useState<{ manager: string; key: string } | null>(null);
+  // Managers that were not detected and whose leftovers are dropped on save.
+  const [managersToRemove, setManagersToRemove] = useState<Set<string>>(() => new Set());
 
   const customPackageManagers = scriptsData?.packageManagers ?? [];
+  const draftConfigs = normalizePackageManagerConfigs(
+    withoutCustomManagerDefaults(pkgManagerConfigs, customPackageManagers),
+    customPackageManagers,
+    false,
+  ) ?? {};
+
+  // Removing a manager drops its settings, but that does not make the detection
+  // stale: only managers it did not find can be removed.
+  const configKey = (configs: PackageManagerConfigs) =>
+    JSON.stringify(Object.fromEntries(Object.entries(configs).filter(([manager]) => !managersToRemove.has(manager))));
+  const preview = redetected && configKey(redetected.configs) === configKey(draftConfigs) ? redetected : null;
+  const redetectedManagers = preview?.managers ?? null;
+  const detectedManagers = redetectedManagers ?? savedDetectedManagers;
+  const { added: addedManagers, removed: removedManagers } = compareDetectedPackageManagers(
+    savedDetectedManagers,
+    detectedManagers,
+  );
   const { visible: visiblePackageManagers, isEnabled: isManagerEnabled, label } = getSystemPackageManagers({
     detected: detectedManagers,
     disabled: disabledManagers,
     configured: [
       ...Object.keys(pkgManagerConfigs),
-      ...managersInScriptOverrides(system.scriptOverrides ?? {}),
+      ...Object.keys(pkgManagerSecretRefs),
+      ...managersInScriptOverrides(system.scriptOverrides ?? {}).filter((manager) => !managersToRemove.has(manager)),
     ],
     definitions: customPackageManagers,
   });
+
+  const removeManager = (manager: string) => {
+    setManagersToRemove((prev) => new Set(prev).add(manager));
+    setDisabledManagers((prev) => {
+      const next = new Set(prev);
+      next.delete(manager);
+      return next;
+    });
+    setPkgManagerConfigs((prev) => {
+      const next = { ...prev };
+      delete next[manager];
+      return next;
+    });
+    setPkgManagerSecretRefs((prev) => {
+      const next = { ...prev };
+      delete next[manager];
+      return next;
+    });
+  };
 
   const toggleManager = (manager: string) => {
     const enabled = isManagerEnabled(manager);
@@ -166,27 +232,40 @@ export function SystemPackageManagersForm({
     });
   };
 
-  const packageManagerConfigsWithCustomDefaults = (): PackageManagerConfigs =>
-    withCustomManagerDefaults(
-      pkgManagerConfigs,
-      customPackageManagers.filter((manager) =>
-        visiblePackageManagers.includes(manager.name) && isManagerEnabled(manager.name)),
-    );
+  const resetCustomManagerConfigValue = (manager: string, key: string) => {
+    setPkgManagerConfigs((prev) => {
+      const current = prev[manager] && typeof prev[manager] === "object" && !Array.isArray(prev[manager])
+        ? prev[manager] as CustomPackageManagerConfig
+        : {};
+      const next = { ...current };
+      delete next[key];
+      delete next[getLegacyCustomConfigKey(manager, key)];
+      return { ...prev, [manager]: next };
+    });
+  };
+
+  const handleDetect = () => {
+    detect.mutate({ id: system.id, pkgManagerConfigs: draftConfigs }, {
+      onSuccess: ({ detected, detectionRevision }) =>
+        setRedetected({ managers: detected, revision: detectionRevision, configs: draftConfigs }),
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!definitionsLoaded) return;
+    if (!definitionsLoaded || detect.isPending) return;
     onSubmit({
       disabledPkgManagers: [...disabledManagers],
-      pkgManagerConfigs: normalizePackageManagerConfigs(
-        packageManagerConfigsWithCustomDefaults(),
-        customPackageManagers,
-        false,
-      ) ?? {},
+      ...(preview
+        ? { detectedPkgManagers: preview.managers, detectionRevision: preview.revision }
+        : {}),
+      pkgManagerConfigs: draftConfigs,
       pkgManagerSecretRefs: normalizePackageManagerSecretRefs(
         pkgManagerSecretRefs,
         customPackageManagers,
       ) ?? {},
+      ...(managersToRemove.size > 0 ? { removedPkgManagers: [...managersToRemove] } : {}),
     });
   };
 
@@ -215,11 +294,76 @@ export function SystemPackageManagersForm({
   return (
     <>
       <form onSubmit={handleSubmit} className="space-y-4">
-        <p className="text-xs text-slate-400">
-          Enable package managers for this system and adjust manager-specific behavior where it is useful.
-        </p>
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-xs text-slate-400">
+            Enable package managers for this system and adjust manager-specific behavior where it is useful.
+          </p>
+          <button
+            type="button"
+            onClick={handleDetect}
+            disabled={!definitionsLoaded || detect.isPending || loading}
+            title={t("components.systemPackageManagers.detectAgainDescription")}
+            className="inline-flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+          >
+            {detect.isPending && <span className="spinner spinner-sm" />}
+            {detect.isPending
+              ? t("components.systemPackageManagers.detecting")
+              : t("components.systemPackageManagers.detectAgain")}
+          </button>
+        </div>
+
+        {redetected && !preview && (
+          <p role="status" className="text-xs text-slate-500 dark:text-slate-400">
+            {t("components.systemPackageManagers.previewSettingsChanged")}
+          </p>
+        )}
+
+        {!redetected && system.pkgManagersDetectionStale === 1 && (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t("components.systemPackageManagers.detectionPending")}
+          </p>
+        )}
+
+        {redetectedManagers && (
+          <div
+            role="status"
+            className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200"
+          >
+            {addedManagers.length === 0 && removedManagers.length === 0 ? (
+              t("components.systemPackageManagers.detectUnchanged")
+            ) : (
+              <>
+                {addedManagers.length > 0 && (
+                  <div>
+                    {t("components.systemPackageManagers.detectAdded", {
+                      managers: addedManagers.map(label).join(", "),
+                    })}
+                  </div>
+                )}
+                {removedManagers.length > 0 && (
+                  <div>
+                    {t("components.systemPackageManagers.detectRemoved", {
+                      managers: removedManagers.map(label).join(", "),
+                    })}
+                  </div>
+                )}
+                <div className="text-xs mt-1 opacity-80">
+                  {t("components.systemPackageManagers.detectSaveHint")}
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         <ScriptDefinitionsLoadError scripts={scripts} />
+
+        {managersToRemove.size > 0 && (
+          <p role="status" className="text-xs text-slate-500 dark:text-slate-400">
+            {t("components.systemPackageManagers.removedHint", {
+              managers: [...managersToRemove].map(label).join(", "),
+            })}
+          </p>
+        )}
 
         {visiblePackageManagers.length === 0 && (
           <div className="rounded-lg border border-dashed border-border bg-slate-50 px-3 py-2 text-sm text-slate-500 dark:bg-slate-900/60 dark:text-slate-400">
@@ -239,8 +383,13 @@ export function SystemPackageManagersForm({
           return (
             <div key={manager} className="rounded-lg border border-border p-3 space-y-3">
               <div className="min-w-0">
-                <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                <div className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
                   {title}
+                  {addedManagers.includes(manager) && (
+                    <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/50 dark:text-blue-200">
+                      {t("components.systemPackageManagers.newBadge")}
+                    </span>
+                  )}
                 </div>
                 <label className="mt-2 inline-flex items-center gap-2 text-sm cursor-pointer">
                   <input
@@ -250,13 +399,24 @@ export function SystemPackageManagersForm({
                     className="rounded"
                   />
                   <span className={enabled ? "text-slate-700 dark:text-slate-200" : "text-slate-400"}>
-                    Enabled
+                    {detectedManagers.includes(manager) ? t("common.enabled") : t("components.systemPackageManagers.enableWhenDetected")}
                   </span>
                 </label>
                 {!detectedManagers.includes(manager) && (
-                  <p className="mt-2 text-xs text-slate-400">
-                    Saved config is shown here even though this package manager is not currently detected.
-                  </p>
+                  <div className="mt-2 flex items-center justify-between gap-3">
+                    <p className="text-xs text-slate-400">
+                      {t("components.systemPackageManagers.notDetected")}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => removeManager(manager)}
+                      title={t("components.systemPackageManagers.removeDescription")}
+                      aria-label={t("components.systemPackageManagers.removeManager", { name: title })}
+                      className="shrink-0 px-2 py-1 text-xs rounded-lg border border-border text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40 transition-colors"
+                    >
+                      {t("components.systemPackageManagers.remove")}
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -555,19 +715,38 @@ export function SystemPackageManagersForm({
                         </div>
                       );
                     }
+                    const own = getOwnConfigValue(config, manager, entry.key);
+                    const overridesDefault = own !== undefined && own !== entry.defaultValue;
                     return (
                       <div key={entry.key}>
-                        <label className={labelClass}>{entry.key}</label>
+                        <div className="flex items-baseline justify-between gap-3">
+                          <label className={labelClass}>{entry.key}</label>
+                          {overridesDefault && (
+                            <button
+                              type="button"
+                              onClick={() => resetCustomManagerConfigValue(manager, entry.key)}
+                              className="mb-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
+                            >
+                              {t("components.systemPackageManagers.resetToDefault")}
+                            </button>
+                          )}
+                        </div>
                         <input
-                          value={config[entry.key] ?? config[getLegacyCustomConfigKey(manager, entry.key)] ?? entry.defaultValue}
+                          value={own ?? entry.defaultValue}
                           onChange={(e) => setCustomManagerConfigValue(manager, entry.key, e.target.value)}
                           className={inputClass}
+                          aria-label={entry.key}
                         />
                         {entry.description && (
                           <p className="mt-1 text-xs text-slate-400">
                             {entry.description}
                           </p>
                         )}
+                        <p className="mt-1 text-xs text-slate-400">
+                          {overridesDefault
+                            ? t("components.systemPackageManagers.ownValue", { value: entry.defaultValue || "—" })
+                            : t("components.systemPackageManagers.followsDefault")}
+                        </p>
                       </div>
                     );
                   })}
@@ -593,7 +772,7 @@ export function SystemPackageManagersForm({
           </button>
           <button
             type="submit"
-            disabled={loading || !definitionsLoaded}
+            disabled={loading || !definitionsLoaded || detect.isPending}
             className="px-4 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50"
           >
             {loading ? <span className="spinner spinner-sm" /> : t("common.save")}

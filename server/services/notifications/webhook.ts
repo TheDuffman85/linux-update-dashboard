@@ -123,12 +123,18 @@ function maybeDecryptable(value: string): boolean {
   }
 }
 
-function maybeDecrypt(value: string): string {
+/**
+ * Secrets are always stored encrypted, so one that no longer decrypts (changed
+ * encryption key, damaged value) fails the delivery instead of being sent as is.
+ */
+function decryptSecret(value: string, label: string): string {
   if (!looksLikeEncryptedValue(value)) return value;
   try {
     return getEncryptor().decrypt(value);
   } catch {
-    return value;
+    throw new Error(
+      `The ${label} could not be decrypted. Enter it again; the encryption key may have changed.`,
+    );
   }
 }
 
@@ -441,20 +447,20 @@ function decryptWebhookConfig(config: NotificationConfig): WebhookConfig {
 
   for (const header of decrypted.headers) {
     if (header.sensitive) {
-      header.value = maybeDecrypt(header.value);
+      header.value = decryptSecret(header.value, `header ${header.name}`);
     }
   }
 
   if (decrypted.auth.mode === "bearer") {
-    decrypted.auth.token = maybeDecrypt(decrypted.auth.token);
+    decrypted.auth.token = decryptSecret(decrypted.auth.token, "bearer token");
   }
   if (decrypted.auth.mode === "basic") {
-    decrypted.auth.password = maybeDecrypt(decrypted.auth.password);
+    decrypted.auth.password = decryptSecret(decrypted.auth.password, "basic auth password");
   }
   if (decrypted.body.mode === "form") {
     for (const field of decrypted.body.fields) {
       if (field.sensitive) {
-        field.value = maybeDecrypt(field.value);
+        field.value = decryptSecret(field.value, `form field ${field.name}`);
       }
     }
   }

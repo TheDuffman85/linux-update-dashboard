@@ -826,12 +826,14 @@ export default function Settings() {
     try {
       await apiFetch("/auth/totp", {
         method: "DELETE",
-        body: JSON.stringify({ currentPassword: totpDisablePassword }),
+        body: JSON.stringify({ password: totpDisablePassword, totpCode }),
       });
       addToast(t("pages.settings.totpDisabled"), "success");
       setTotpModalOpen(false);
       await refreshAuth();
     } catch (err: unknown) {
+      // A code is good for one attempt; ask for a fresh one.
+      setTotpCode("");
       addToast(
         (err as Error).message || t("pages.settings.failedToDisableTotp"),
         "danger",
@@ -1385,6 +1387,19 @@ export default function Settings() {
                           className={inputClass}
                         />
                       </div>
+                      <div>
+                        <label className={labelClass}>
+                          {t("pages.settings.authenticatorCode")}
+                        </label>
+                        <input
+                          value={totpCode}
+                          onChange={(e) => setTotpCode(e.target.value)}
+                          required
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          className={inputClass}
+                        />
+                      </div>
                       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                         <button
                           type="button"
@@ -1396,7 +1411,7 @@ export default function Settings() {
                         </button>
                         <button
                           type="submit"
-                          disabled={totpSaving || !totpDisablePassword}
+                          disabled={totpSaving || !totpDisablePassword || !totpCode.trim()}
                           className="px-4 py-2 text-sm rounded-lg bg-red-600 hover:bg-red-700 text-white transition-colors disabled:opacity-50"
                         >
                           {totpSaving ? (

@@ -53,6 +53,12 @@ export const userPreferences = sqliteTable(
   (table) => [primaryKey({ columns: [table.userId, table.key] })],
 );
 
+// Dashboard sessions ended by logout, kept until every token of them has expired.
+export const revokedSessions = sqliteTable("revoked_sessions", {
+  sessionId: text("session_id").primaryKey(),
+  expiresAt: integer("expires_at").notNull(),
+});
+
 // OpenID Connect back-channel logout: provider session IDs that were logged out,
 // kept until the dashboard sessions bound to them have expired.
 export const oidcRevokedSessions = sqliteTable(
@@ -146,6 +152,9 @@ export const systems = sqliteTable("systems", {
   hostKeyTrustedAt: text("host_key_trusted_at"),
   pkgManager: text("pkg_manager"),
   detectedPkgManagers: text("detected_pkg_managers"),
+  // Set when a detection script changed since the list above was found; the next check detects again.
+  pkgManagersDetectionStale: integer("pkg_managers_detection_stale").notNull().default(0),
+  pkgManagersDetectionVersion: text("pkg_managers_detection_version"),
   disabledPkgManagers: text("disabled_pkg_managers"),
   pkgManagerConfigs: text("pkg_manager_configs"),
   pkgManagerSecretRefs: text("pkg_manager_secret_refs"),

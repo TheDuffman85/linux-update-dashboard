@@ -7,20 +7,9 @@ import * as scriptService from "../services/script-service";
 import * as systemService from "../services/system-service";
 import { validatePackageName } from "../ssh/parsers/types";
 import { logger } from "../logger";
+import { asObject, parseId } from "../utils/request-input";
 
 const updates = new Hono();
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function parseId(raw: string): number | null {
-  const id = parseInt(raw, 10);
-  if (!Number.isInteger(id) || id <= 0) return null;
-  return id;
-}
 
 // --------------- background job tracking ---------------
 interface Job {

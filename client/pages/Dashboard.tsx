@@ -1081,7 +1081,7 @@ export default function Dashboard() {
           <button
             onClick={() => openUpgradeConfirm()}
             disabled={disableUpgradeLauncher}
-            className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+            className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
           >
             {t("pages.dashboard.upgradeAll")}
           </button>

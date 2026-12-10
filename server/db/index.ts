@@ -246,6 +246,11 @@ export function initDatabase(
     PRIMARY KEY (user_id, key)
   )`);
 
+  _db.run(sql`CREATE TABLE IF NOT EXISTS revoked_sessions (
+    session_id TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  )`);
+
   _db.run(sql`CREATE TABLE IF NOT EXISTS oidc_revoked_sessions (
     issuer TEXT NOT NULL,
     session_id TEXT NOT NULL,
@@ -395,11 +400,7 @@ export function initDatabase(
     cached_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, pkg_manager, package_name, architecture)
   )`);
-  try {
-    _db.run(sql`ALTER TABLE installed_package_cache ADD COLUMN summary TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("installed_package_cache", "summary", "TEXT");
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS hidden_updates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -615,8 +616,7 @@ export function initDatabase(
   )`);
 
   // Migration: custom links were sorted by name before they could be reordered.
-  try {
-    _db.run(sql`ALTER TABLE custom_links ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
+  if (addColumnIfMissing("custom_links", "sort_order", "INTEGER NOT NULL DEFAULT 0")) {
     _db.run(sql`
       UPDATE custom_links
       SET sort_order = (
@@ -625,8 +625,6 @@ export function initDatabase(
           OR (earlier.name COLLATE NOCASE = custom_links.name COLLATE NOCASE AND earlier.id < custom_links.id)
       )
     `);
-  } catch {
-    // Column already exists
   }
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS system_custom_links (
@@ -644,80 +642,24 @@ export function initDatabase(
     PRIMARY KEY(system_id, link_id)
   )`);
 
-  try {
-    _db.run(sql`ALTER TABLE users ADD COLUMN totp_secret TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE users ADD COLUMN last_totp_step INTEGER`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'password'`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE users ADD COLUMN oidc_issuer TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE users ADD COLUMN oidc_subject TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE users ADD COLUMN password_change_required INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  for (const column of [
-    sql`ALTER TABLE users ADD COLUMN oidc_linked_at TEXT`,
-    sql`ALTER TABLE users ADD COLUMN oidc_link_method TEXT`,
-    sql`ALTER TABLE users ADD COLUMN oidc_username TEXT`,
-    sql`ALTER TABLE users ADD COLUMN oidc_role TEXT`,
-    sql`ALTER TABLE users ADD COLUMN oidc_session_version INTEGER NOT NULL DEFAULT 0`,
-    sql`ALTER TABLE users ADD COLUMN oidc_auto_link_blocked INTEGER NOT NULL DEFAULT 0`,
-    sql`ALTER TABLE api_tokens ADD COLUMN role_source TEXT NOT NULL DEFAULT 'local'`,
-    sql`ALTER TABLE api_tokens ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'`,
-  ]) {
-    try {
-      _db.run(column);
-    } catch {
-      // Column already exists
-    }
-  }
+  addColumnIfMissing("users", "totp_secret", "TEXT");
+  addColumnIfMissing("users", "totp_enabled", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("users", "last_totp_step", "INTEGER");
+  addColumnIfMissing("users", "session_version", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("users", "auth_provider", "TEXT NOT NULL DEFAULT 'password'");
+  addColumnIfMissing("users", "oidc_issuer", "TEXT");
+  addColumnIfMissing("users", "oidc_subject", "TEXT");
+  addColumnIfMissing("users", "role", "TEXT NOT NULL DEFAULT 'admin'");
+  addColumnIfMissing("users", "disabled", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("users", "password_change_required", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("users", "oidc_linked_at", "TEXT");
+  addColumnIfMissing("users", "oidc_link_method", "TEXT");
+  addColumnIfMissing("users", "oidc_username", "TEXT");
+  addColumnIfMissing("users", "oidc_role", "TEXT");
+  addColumnIfMissing("users", "oidc_session_version", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("users", "oidc_auto_link_blocked", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("api_tokens", "role_source", "TEXT NOT NULL DEFAULT 'local'");
+  addColumnIfMissing("api_tokens", "permissions", "TEXT NOT NULL DEFAULT '[]'");
   migrateApiTokenAccessToPermissions(_sqlite);
   _db.run(sql`
     CREATE UNIQUE INDEX IF NOT EXISTS users_oidc_identity_idx
@@ -725,25 +667,9 @@ export function initDatabase(
     WHERE oidc_issuer IS NOT NULL AND oidc_subject IS NOT NULL
   `);
 
-  try {
-    _db.run(
-      sql`ALTER TABLE custom_package_managers ADD COLUMN config_entries TEXT`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE custom_scripts ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE custom_scripts ADD COLUMN output_rules TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("custom_package_managers", "config_entries", "TEXT");
+  addColumnIfMissing("custom_scripts", "is_default", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("custom_scripts", "output_rules", "TEXT");
   // One default per operation scope. Custom actions are left out: for them the default
   // means "offered on every system", and any number of actions can be.
   _db.run(sql`DROP INDEX IF EXISTS custom_scripts_default_scope_idx`);
@@ -752,52 +678,22 @@ export function initDatabase(
     WHERE is_default = 1 AND operation <> 'custom_action'`);
 
   // Migration: add command column to existing databases
-  try {
-    _db.run(sql`ALTER TABLE update_history ADD COLUMN command TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE update_history ADD COLUMN steps TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("update_history", "command", "TEXT");
+  addColumnIfMissing("update_history", "steps", "TEXT");
 
   // Migration: add per-system package manager detection columns
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN detected_pkg_managers TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN disabled_pkg_managers TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN pkg_manager_configs TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN pkg_manager_secret_refs TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "detected_pkg_managers", "TEXT");
+  addColumnIfMissing("systems", "disabled_pkg_managers", "TEXT");
+  addColumnIfMissing("systems", "pkg_manager_configs", "TEXT");
+  addColumnIfMissing("systems", "pkg_manager_secret_refs", "TEXT");
 
   // Migration: add sudo password column
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN encrypted_sudo_password TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN credential_id INTEGER REFERENCES credentials(id) ON DELETE RESTRICT`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "encrypted_sudo_password", "TEXT");
+  addColumnIfMissing(
+    "systems",
+    "credential_id",
+    "INTEGER REFERENCES credentials(id) ON DELETE RESTRICT",
+  );
   const systemColumns = _sqlite
     .prepare("PRAGMA table_info(systems)")
     .all() as Array<{ name?: string }>;
@@ -853,258 +749,58 @@ export function initDatabase(
   if (!hasHostKeyTrustedAt) {
     _db.run(sql`ALTER TABLE systems ADD COLUMN host_key_trusted_at TEXT`);
   }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN pkg_manager TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN os_id TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN os_id_like TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN os_name TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN os_version TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN os_version_codename TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN kernel TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN hostname_remote TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN uptime TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN uptime_seconds REAL`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN arch TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN cpu_cores TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN memory TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN disk TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN auto_hide_kept_back_updates INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN system_info_updated_at TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN is_reachable INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN last_seen_at TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "pkg_manager", "TEXT");
+  addColumnIfMissing("systems", "os_id", "TEXT");
+  addColumnIfMissing("systems", "os_id_like", "TEXT");
+  addColumnIfMissing("systems", "os_name", "TEXT");
+  addColumnIfMissing("systems", "os_version", "TEXT");
+  addColumnIfMissing("systems", "os_version_codename", "TEXT");
+  addColumnIfMissing("systems", "kernel", "TEXT");
+  addColumnIfMissing("systems", "hostname_remote", "TEXT");
+  addColumnIfMissing("systems", "uptime", "TEXT");
+  addColumnIfMissing("systems", "uptime_seconds", "REAL");
+  addColumnIfMissing("systems", "arch", "TEXT");
+  addColumnIfMissing("systems", "cpu_cores", "TEXT");
+  addColumnIfMissing("systems", "memory", "TEXT");
+  addColumnIfMissing("systems", "disk", "TEXT");
+  addColumnIfMissing("systems", "auto_hide_kept_back_updates", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "system_info_updated_at", "TEXT");
+  addColumnIfMissing("systems", "is_reachable", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "last_seen_at", "TEXT");
 
   // Migration: add notification tracking column
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN last_notified_hash TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "last_notified_hash", "TEXT");
 
   // Migration: add reboot required tracking column
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN needs_reboot INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN boot_id TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN reboot_dismissed_boot_id TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN reboot_dismissed_uptime_seconds REAL`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN reboot_dismissed_at TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN os_lifecycle_dismissed_key TEXT`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN os_lifecycle_dismissed_at TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN root_user_banner_dismissed INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN root_user_banner_dismissed_host_key_fingerprint_sha256 TEXT`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN repository_source_editing_enabled INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "needs_reboot", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "boot_id", "TEXT");
+  addColumnIfMissing("systems", "reboot_dismissed_boot_id", "TEXT");
+  addColumnIfMissing("systems", "reboot_dismissed_uptime_seconds", "REAL");
+  addColumnIfMissing("systems", "reboot_dismissed_at", "TEXT");
+  addColumnIfMissing("systems", "os_lifecycle_dismissed_key", "TEXT");
+  addColumnIfMissing("systems", "os_lifecycle_dismissed_at", "TEXT");
+  addColumnIfMissing("systems", "root_user_banner_dismissed", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "root_user_banner_dismissed_host_key_fingerprint_sha256", "TEXT");
+  addColumnIfMissing("systems", "repository_source_editing_enabled", "INTEGER NOT NULL DEFAULT 0");
   // Migration: add notification schedule columns
-  try {
-    _db.run(sql`ALTER TABLE notifications ADD COLUMN schedule TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE notifications ADD COLUMN pending_events TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE notifications ADD COLUMN last_sent_at TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE notifications ADD COLUMN last_app_version_notified TEXT`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE notifications ADD COLUMN last_delivery_status TEXT`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE notifications ADD COLUMN last_delivery_at TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE notifications ADD COLUMN last_delivery_code INTEGER`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE notifications ADD COLUMN last_delivery_message TEXT`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("notifications", "schedule", "TEXT");
+  addColumnIfMissing("notifications", "pending_events", "TEXT");
+  addColumnIfMissing("notifications", "last_sent_at", "TEXT");
+  addColumnIfMissing("notifications", "last_app_version_notified", "TEXT");
+  addColumnIfMissing("notifications", "last_delivery_status", "TEXT");
+  addColumnIfMissing("notifications", "last_delivery_at", "TEXT");
+  addColumnIfMissing("notifications", "last_delivery_code", "INTEGER");
+  addColumnIfMissing("notifications", "last_delivery_message", "TEXT");
 
-  try {
-    _db.run(
-      sql`ALTER TABLE update_cache ADD COLUMN is_kept_back INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE hidden_updates ADD COLUMN is_kept_back INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE hidden_updates ADD COLUMN hide_reason TEXT NOT NULL DEFAULT 'manual'`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("update_cache", "is_kept_back", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("hidden_updates", "is_kept_back", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("hidden_updates", "hide_reason", "TEXT NOT NULL DEFAULT 'manual'");
 
   // Migration: add passkey name column
-  try {
-    _db.run(sql`ALTER TABLE webauthn_credentials ADD COLUMN name TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("webauthn_credentials", "name", "TEXT");
 
   // Migration: add persisted credential ordering
-  try {
-    _db.run(
-      sql`ALTER TABLE credentials ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("credentials", "sort_order", "INTEGER NOT NULL DEFAULT 0");
   _db.run(sql`
     WITH ordered AS (
       SELECT id, ROW_NUMBER() OVER (ORDER BY name, id) - 1 AS row_num
@@ -1128,45 +824,17 @@ export function initDatabase(
   `);
 
   // Migration: add exclude from upgrade-all flag
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN exclude_from_upgrade_all INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "exclude_from_upgrade_all", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "hidden", "INTEGER NOT NULL DEFAULT 0");
 
   // Migration: add persisted system ordering
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN dashboard_group_id INTEGER REFERENCES dashboard_groups(id) ON DELETE SET NULL`,
-    );
-  } catch {
-    // Column already exists
-  }
-  let addedDashboardOrderColumn = false;
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN dashboard_order INTEGER NOT NULL DEFAULT 0`,
-    );
-    addedDashboardOrderColumn = true;
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "sort_order", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing(
+    "systems",
+    "dashboard_group_id",
+    "INTEGER REFERENCES dashboard_groups(id) ON DELETE SET NULL",
+  );
+  const addedDashboardOrderColumn = addColumnIfMissing("systems", "dashboard_order", "INTEGER NOT NULL DEFAULT 0");
   if (addedDashboardOrderColumn) {
     _db.run(sql`
       WITH ordered AS (
@@ -1183,13 +851,7 @@ export function initDatabase(
   }
   // Systems at the same priority run in parallel within their dashboard group.
   // Defaulting existing systems to 1 preserves the previous parallel behavior.
-  try {
-    _db.run(
-      sql`ALTER TABLE systems ADD COLUMN update_priority INTEGER NOT NULL DEFAULT 1`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "update_priority", "INTEGER NOT NULL DEFAULT 1");
   _db.run(sql`
     UPDATE systems
     SET update_priority = min(99, max(0, update_priority))
@@ -1202,15 +864,7 @@ export function initDatabase(
   );
   // Keep the execution order users had before dashboard order and update
   // priority became independent settings.
-  let addedDashboardGroupUpdatePriority = false;
-  try {
-    _db.run(
-      sql`ALTER TABLE dashboard_groups ADD COLUMN update_priority INTEGER NOT NULL DEFAULT 1`,
-    );
-    addedDashboardGroupUpdatePriority = true;
-  } catch {
-    // Column already exists
-  }
+  const addedDashboardGroupUpdatePriority = addColumnIfMissing("dashboard_groups", "update_priority", "INTEGER NOT NULL DEFAULT 1");
   if (addedDashboardGroupUpdatePriority) {
     _db.run(sql`
       UPDATE dashboard_groups
@@ -1270,13 +924,7 @@ export function initDatabase(
   `);
 
   // Migration: add persisted notification ordering
-  try {
-    _db.run(
-      sql`ALTER TABLE notifications ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("notifications", "sort_order", "INTEGER NOT NULL DEFAULT 0");
   _db.run(sql`
     WITH ordered AS (
       SELECT id, ROW_NUMBER() OVER (ORDER BY name, id) - 1 AS row_num
@@ -1304,135 +952,69 @@ export function initDatabase(
     WHERE type = 'ntfy' AND json_extract(config, '$.ntfyPriority') IS NOT NULL`);
 
   // Migration: add schedule runtime columns
-  try {
-    _db.run(
-      sql`ALTER TABLE schedules ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`,
-    );
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE schedules ADD COLUMN system_ids TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE schedules ADD COLUMN last_started_at TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE schedules ADD COLUMN last_run_at TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE schedules ADD COLUMN last_run_status TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE schedules ADD COLUMN last_run_message TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("schedules", "sort_order", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("schedules", "system_ids", "TEXT");
+  addColumnIfMissing("schedules", "last_started_at", "TEXT");
+  addColumnIfMissing("schedules", "last_run_at", "TEXT");
+  addColumnIfMissing("schedules", "last_run_status", "TEXT");
+  addColumnIfMissing("schedules", "last_run_message", "TEXT");
 
   // Set while a post-upgrade script still has to run, so one that never ran
   // stays visible across restarts.
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN post_upgrade_pending_at TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "post_upgrade_pending_at", "TEXT");
 
   // Lets a batch reattach to a pre- or post-upgrade script after a restart.
-  try {
-    _db.run(sql`ALTER TABLE upgrade_batch_items ADD COLUMN hook_progress TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("upgrade_batch_items", "hook_progress", "TEXT");
 
   // Keeps a failed script holding later priorities across a restart.
-  try {
-    _db.run(sql`ALTER TABLE upgrade_batch_items ADD COLUMN hook_failed INTEGER NOT NULL DEFAULT 0`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("upgrade_batch_items", "hook_failed", "INTEGER NOT NULL DEFAULT 0");
 
   // Group scripts: each group can run a pre- and a post-upgrade script on a chosen
   // system around its upgrades in a batch, which runs them as extra batch items.
-  for (const statement of [
-    sql`ALTER TABLE dashboard_groups ADD COLUMN pre_upgrade_script_id TEXT`,
-    sql`ALTER TABLE dashboard_groups ADD COLUMN pre_upgrade_system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL`,
-    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_script_id TEXT`,
-    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL`,
-    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_pending_at TEXT`,
-    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_pending_systems TEXT`,
-    sql`ALTER TABLE dashboard_groups ADD COLUMN upgrade_unknown_systems TEXT`,
-    sql`ALTER TABLE upgrade_batch_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'upgrade'`,
-    sql`ALTER TABLE upgrade_batch_items ADD COLUMN script_id TEXT`,
-    sql`ALTER TABLE upgrade_batch_items ADD COLUMN script_scope TEXT`,
-    sql`ALTER TABLE upgrade_batch_items ADD COLUMN upgrade_state_unknown INTEGER NOT NULL DEFAULT 0`,
-    sql`ALTER TABLE upgrade_batch_items ADD COLUMN system_name TEXT`,
-    // Group scripts can also run on each of the group's systems in the batch.
-    sql`ALTER TABLE dashboard_groups ADD COLUMN pre_upgrade_all_systems INTEGER NOT NULL DEFAULT 0`,
-    sql`ALTER TABLE dashboard_groups ADD COLUMN post_upgrade_all_systems INTEGER NOT NULL DEFAULT 0`,
-    sql`ALTER TABLE upgrade_batch_items ADD COLUMN all_systems INTEGER NOT NULL DEFAULT 0`,
-    // Groups can be marked with a color on the dashboard.
-    sql`ALTER TABLE dashboard_groups ADD COLUMN color TEXT`,
-  ]) {
-    try {
-      _db.run(statement);
-    } catch {
-      // Column already exists
-    }
-  }
+  addColumnIfMissing("dashboard_groups", "pre_upgrade_script_id", "TEXT");
+  addColumnIfMissing(
+    "dashboard_groups",
+    "pre_upgrade_system_id",
+    "INTEGER REFERENCES systems(id) ON DELETE SET NULL",
+  );
+  addColumnIfMissing("dashboard_groups", "post_upgrade_script_id", "TEXT");
+  addColumnIfMissing(
+    "dashboard_groups",
+    "post_upgrade_system_id",
+    "INTEGER REFERENCES systems(id) ON DELETE SET NULL",
+  );
+  addColumnIfMissing("dashboard_groups", "post_upgrade_pending_at", "TEXT");
+  addColumnIfMissing("dashboard_groups", "post_upgrade_pending_systems", "TEXT");
+  addColumnIfMissing("dashboard_groups", "upgrade_unknown_systems", "TEXT");
+  addColumnIfMissing("upgrade_batch_items", "kind", "TEXT NOT NULL DEFAULT 'upgrade'");
+  addColumnIfMissing("upgrade_batch_items", "script_id", "TEXT");
+  addColumnIfMissing("upgrade_batch_items", "script_scope", "TEXT");
+  addColumnIfMissing("upgrade_batch_items", "upgrade_state_unknown", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("upgrade_batch_items", "system_name", "TEXT");
+  // Group scripts can also run on each of the group's systems in the batch.
+  addColumnIfMissing("dashboard_groups", "pre_upgrade_all_systems", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("dashboard_groups", "post_upgrade_all_systems", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("upgrade_batch_items", "all_systems", "INTEGER NOT NULL DEFAULT 0");
+  // Groups can be marked with a color on the dashboard.
+  addColumnIfMissing("dashboard_groups", "color", "TEXT");
 
   // Services that still run replaced binaries or libraries, and the per-system skip list.
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_info TEXT`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_count INTEGER NOT NULL DEFAULT 0`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_skip_patterns TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "service_restart_info", "TEXT");
+  addColumnIfMissing("systems", "service_restart_count", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "service_restart_skip_patterns", "TEXT");
   // The scan runs a sudo command on every refresh, so systems opt in one by one.
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_enabled INTEGER NOT NULL DEFAULT 0`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "service_restart_enabled", "INTEGER NOT NULL DEFAULT 0");
   // needrestart runs as root on every refresh, and releases without current
   // vendor security updates allow local privilege escalation, so it is opt-in.
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_needrestart INTEGER NOT NULL DEFAULT 0`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_banner_dismissed INTEGER NOT NULL DEFAULT 0`);
-  } catch {
-    // Column already exists
-  }
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN service_restart_warning_dismissed TEXT`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "service_restart_needrestart", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "service_restart_banner_dismissed", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing("systems", "service_restart_warning_dismissed", "TEXT");
   // Read-only systems are only checked: nothing that changes the host runs on them.
-  try {
-    _db.run(sql`ALTER TABLE systems ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0`);
-  } catch {
-    // Column already exists
-  }
+  addColumnIfMissing("systems", "read_only", "INTEGER NOT NULL DEFAULT 0");
+  // Set when a detection script changed, so the next check detects package managers again.
+  addColumnIfMissing("systems", "pkg_managers_detection_stale", "INTEGER NOT NULL DEFAULT 0");
+
+  addColumnIfMissing("systems", "pkg_managers_detection_version", "TEXT");
 
   // Cleanup: if the dashboard restarted mid-operation, SSH-safe maintenance is
   // expected to continue remotely and should show a warning instead of failure.
@@ -2113,6 +1695,18 @@ function migrateSystemsTableShape(
   );
 }
 
+/**
+ * Adds a column that databases from older versions lack. Unlike an ALTER TABLE in
+ * a try/catch, any other failure (a typo, a missing table) still stops startup.
+ * Returns whether the column was added, for migrations that fill it in.
+ */
+function addColumnIfMissing(table: string, column: string, definition: string): boolean {
+  if (!_sqlite) throw new Error("Database not initialized");
+  if (sqliteHasColumn(_sqlite, table, column)) return false;
+  _sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
+}
+
 function sqliteHasTable(sqlite: SqliteClient, tableName: string): boolean {
   const row = sqlite
     .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -2663,7 +2257,9 @@ function normalizeSecretValue(value: string): string {
     return value;
   }
   try {
-    encryptor.decrypt(value);
+    // Runs before the auth tag migration, so a value with a legacy short tag is
+    // already encrypted and must not be encrypted a second time.
+    encryptor.decryptWithMetadata(value);
     return value;
   } catch {
     return encryptor.encrypt(value);

@@ -11,8 +11,14 @@ export async function verifyPassword(
   return bcrypt.compare(password, hash);
 }
 
+// bcrypt ignores everything after the first 72 bytes of a password.
+export const MAX_PASSWORD_BYTES = 72;
+
 export function validatePassword(password: string): string | null {
   if (password.length < 8) return "Password must be at least 8 characters";
+  if (Buffer.byteLength(password, "utf8") > MAX_PASSWORD_BYTES) {
+    return `Password must be at most ${MAX_PASSWORD_BYTES} bytes`;
+  }
   if (!/[a-z]/.test(password))
     return "Password must contain a lowercase letter";
   if (!/[A-Z]/.test(password))

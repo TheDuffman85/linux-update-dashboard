@@ -1,13 +1,9 @@
 import { Hono, type Context } from "hono";
 import * as customLinkService from "../services/custom-link-service";
 import { CUSTOM_LINK_PLACEHOLDERS, CustomLinkValidationError } from "../../shared/custom-links";
+import { parseId } from "../utils/request-input";
 
 const customLinks = new Hono();
-
-function parseId(value: string): number | null {
-  const id = Number(value);
-  return Number.isSafeInteger(id) && id > 0 ? id : null;
-}
 
 async function readBody(c: Context): Promise<Record<string, unknown> | null> {
   const body: unknown = await c.req.json().catch(() => null);

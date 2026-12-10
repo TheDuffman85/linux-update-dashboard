@@ -1,17 +1,8 @@
 import type { CustomPackageManagerDefinition } from "./scripts";
+import { BUILTIN_PACKAGE_MANAGER_LABELS, BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
-export const PACKAGE_MANAGER_LABELS: Record<string, string> = {
-  apt: "APT",
-  dnf: "DNF",
-  yum: "YUM",
-  pacman: "Pacman",
-  apk: "APK",
-  flatpak: "Flatpak",
-  snap: "Snap",
-  "deb-get": "deb-get",
-};
-
-export const PACKAGE_MANAGER_ORDER = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
+export const PACKAGE_MANAGER_LABELS = BUILTIN_PACKAGE_MANAGER_LABELS;
+export const PACKAGE_MANAGER_ORDER = BUILTIN_PACKAGE_MANAGERS;
 
 function sortPackageManagers(a: string, b: string): number {
   const leftIndex = PACKAGE_MANAGER_ORDER.indexOf(a);
@@ -25,7 +16,7 @@ function sortPackageManagers(a: string, b: string): number {
 /**
  * The package managers a system's settings show, and which of them are on. A manager
  * shows when it was detected or the system holds settings or script overrides for it,
- * as long as it still exists; a custom manager only once it was detected.
+ * as long as the manager definition still exists.
  */
 export function getSystemPackageManagers({
   detected,
@@ -41,14 +32,12 @@ export function getSystemPackageManagers({
   definitions: readonly CustomPackageManagerDefinition[];
 }) {
   const supported = new Set([...PACKAGE_MANAGER_ORDER, ...definitions.map((manager) => manager.name)]);
-  const custom = new Set(definitions.filter((manager) => !manager.builtin).map((manager) => manager.name));
   const labels = new Map(definitions.map((manager) => [manager.name, manager.label]));
 
-  const isEnabled = (manager: string) =>
-    !(custom.has(manager) && !detected.includes(manager)) && !disabled.has(manager);
-  const visible = Array.from(new Set([...detected, ...configured]))
+  const isEnabled = (manager: string) => !disabled.has(manager);
+  const visible = Array.from(new Set([...detected, ...configured, ...disabled]))
     .filter((manager) => manager && manager !== "system")
-    .filter((manager) => supported.has(manager) && (!custom.has(manager) || detected.includes(manager)))
+    .filter((manager) => supported.has(manager))
     .sort(sortPackageManagers);
 
   return {
@@ -61,4 +50,15 @@ export function getSystemPackageManagers({
 /** The package managers a system's script overrides name. */
 export function managersInScriptOverrides(overrides: Record<string, string>): string[] {
   return Object.keys(overrides).map((key) => key.split("/")[0]).filter((manager) => manager && manager !== "system");
+}
+
+/** What detecting a system's package managers again changed against the saved list. */
+export function compareDetectedPackageManagers(
+  saved: readonly string[],
+  found: readonly string[],
+): { added: string[]; removed: string[] } {
+  return {
+    added: found.filter((manager) => !saved.includes(manager)),
+    removed: saved.filter((manager) => !found.includes(manager)),
+  };
 }

@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "crypto";
 import { SignJWT, decodeJwt, jwtVerify } from "jose";
 import type { Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
-import { eq } from "drizzle-orm";
+import { and, eq, gt, lte } from "drizzle-orm";
 import { getDb } from "../db";
-import { users } from "../db/schema";
+import { revokedSessions, users } from "../db/schema";
 import { isSecureRequest } from "../request-security";
 import type { UserRole } from "./oidc";
 import { isLinkedAccount } from "./password";
@@ -38,8 +38,9 @@ export interface SessionData {
   linkedSso?: boolean;
 }
 
+/** An unknown or missing role (bad import, manual edit) never grants admin. */
 export function normalizeUserRole(value: string | null | undefined): UserRole {
-  return value === "read-only" ? "read-only" : "admin";
+  return value === "admin" ? "admin" : "read-only";
 }
 
 /** The access a linked account's SSO sign-ins get; a missing value never grants admin. */
@@ -152,6 +153,39 @@ export function getSessionKey(token: string): string {
   return createHash("sha256").update(token).digest("base64url");
 }
 
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/**
+ * Ends the sign-in a token belongs to on the server, so copies of the token and
+ * the tokens refreshed from it stop working too, not only the deleted cookie.
+ */
+export function revokeSession(token: string): void {
+  const now = nowSeconds();
+  getDb().transaction((tx) => {
+    tx.delete(revokedSessions).where(lte(revokedSessions.expiresAt, now)).run();
+    tx.insert(revokedSessions)
+      // No token of the sign-in outlives the longest session lifetime from now.
+      .values({ sessionId: getSessionKey(token), expiresAt: now + SESSION_LIFETIME })
+      .onConflictDoNothing()
+      .run();
+  });
+}
+
+function isSessionRevoked(token: string): boolean {
+  return !!getDb()
+    .select({ sessionId: revokedSessions.sessionId })
+    .from(revokedSessions)
+    .where(
+      and(
+        eq(revokedSessions.sessionId, getSessionKey(token)),
+        gt(revokedSessions.expiresAt, nowSeconds()),
+      ),
+    )
+    .get();
+}
+
 /**
  * Verifies a session token against the current user state, so it also detects
  * sessions ended after the token was issued (logout, revocation, role loss).
@@ -163,6 +197,7 @@ export async function verifySessionToken(
 
   try {
     const { payload } = await jwtVerify(token, _secret);
+    if (isSessionRevoked(token)) return null;
     const userId = payload.userId as number;
     const user = getDb()
       .select({

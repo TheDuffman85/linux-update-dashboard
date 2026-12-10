@@ -31,6 +31,7 @@ import {
   useDismissPackageIssue,
   buildPackageSummaryMap,
   packageSummaryKey,
+  useInstalledPackages,
   type CustomActionSummary,
 } from "../lib/systems";
 import { getCheckResultToast, useAutoremove, useCancelOperation, useCheckUpdates, useHideUpdate, useUnhideUpdate } from "../lib/updates";
@@ -2641,6 +2642,9 @@ function HistoryList({
 
 // Each system gets a fresh page: an open dialog, selection or search belongs to the
 // system it was made on, and must not follow the user to another one (say via Back).
+// Stable while the list loads, so memoized values that depend on it stay put.
+const EMPTY_INSTALLED_PACKAGES: InstalledPackage[] = [];
+
 export default function SystemDetail() {
   const { id } = useParams();
   return <SystemDetailPage key={id} />;
@@ -2688,9 +2692,13 @@ function SystemDetailPage() {
   const [pendingDismissIssue, setPendingDismissIssue] = useState<PackageManagerIssue | null>(null);
   const [pendingHideUpdate, setPendingHideUpdate] = useState<CachedUpdate | null>(null);
   const [packageInfoTarget, setPackageInfoTarget] = useState<PackageInfoTarget | null>(null);
+  const { data: installedPackages = EMPTY_INSTALLED_PACKAGES } = useInstalledPackages(
+    systemId,
+    data?.system.installedPackagesVersion,
+  );
   const packageSummaries = useMemo(
-    () => buildPackageSummaryMap(data?.installedPackages ?? []),
-    [data?.installedPackages],
+    () => buildPackageSummaryMap(installedPackages),
+    [installedPackages],
   );
   const [selectedPackageNames, setSelectedPackageNames] = useState<string[]>([]);
   const [updateSearch, setUpdateSearch] = useState("");
@@ -2827,7 +2835,7 @@ function SystemDetailPage() {
     );
   }
 
-  const { system, updates, installedPackages, hiddenUpdates, packageIssues, history } = data;
+  const { system, updates, hiddenUpdates, packageIssues, history } = data;
   const visiblePackageIssues = getVisiblePackageIssuesForCurrentCheck(packageIssues, system.lastCheck);
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionBusy);
@@ -3194,7 +3202,7 @@ function SystemDetailPage() {
   const checkingCancelClass =
     "px-3 py-1.5 text-sm rounded-lg border border-border hover:border-red-300 dark:hover:border-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50 min-w-32";
   const upgradeCancelClass =
-    "px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-40";
+    "px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-40";
 
   return (
     <Layout
@@ -3269,7 +3277,7 @@ function SystemDetailPage() {
                       ? setShowUpgradeSelectedConfirm(true)
                       : setShowUpgradeConfirm(true)}
                     disabled={upgradeActionsBusy || (!hasSelectedPackages && system.updateCount === 0)}
-                    className="px-3 py-1.5 text-sm rounded-l-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-32"
+                    className="px-3 py-1.5 text-sm rounded-l-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-32"
                   >
                     {hasSelectedPackages
                       ? t("pages.systemDetail.upgradeSelectedCount", { count: packageSelectionState.selectedCount })
@@ -3355,7 +3363,7 @@ function SystemDetailPage() {
               <button
                 onClick={() => setShowUpgradeSelectedConfirm(true)}
                 disabled={upgradeActionsBusy}
-                className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
+                className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
               >
                 {t("pages.systemDetail.upgradeSelectedCount", { count: packageSelectionState.selectedCount })}
               </button>
@@ -3364,7 +3372,7 @@ function SystemDetailPage() {
                 <button
                   onClick={() => setShowUpgradeConfirm(true)}
                   disabled={upgradeActionsBusy}
-                  className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
+                  className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
                 >
                   {t("pages.systemDetail.upgradeAllCount", { count: system.updateCount })}
                 </button>
