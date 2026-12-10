@@ -12,14 +12,18 @@ import {
   sanitizeNotificationConfig,
 } from "../services/notification-service";
 import type { SessionData } from "../auth/session";
-import { parseId } from "../utils/request-input";
+import { asObject, parseId } from "../utils/request-input";
 
 const VALID_TYPES = getProviderNames();
 const VALID_EVENTS = ["updates", "unreachable", "appUpdates", "rebootRequired"];
 const MAX_NAME_LENGTH = 100;
 const MAX_CONFIG_JSON_LENGTH = 50_000;
 
-function isValidSchedule(value: unknown): boolean {
+function isValidType(value: unknown): value is string {
+  return typeof value === "string" && VALID_TYPES.includes(value);
+}
+
+function isValidSchedule(value: unknown): value is string | null {
   if (value === null || value === "immediate") return true;
   if (typeof value !== "string" || !value.trim()) return false;
   try {
@@ -131,7 +135,7 @@ notificationsRouter.get("/", (c) => {
 });
 
 notificationsRouter.put("/reorder", async (c) => {
-  const body = await c.req.json().catch(() => null);
+  const body = asObject(await c.req.json().catch(() => null));
   const notificationIds = parseNotificationIdList(body?.notificationIds);
 
   if (!notificationIds) {
@@ -223,16 +227,19 @@ notificationsRouter.post("/:id/telegram/reissue-command-token", async (c) => {
 
 // Create notification
 notificationsRouter.post("/", async (c) => {
-  const body = await c.req.json().catch(() => null);
-  if (!body || typeof body !== "object") {
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
-  const { name, type, enabled, notifyOn, systemIds, config } = body;
+  const { name, type, enabled, notifyOn, systemIds } = body;
+  const config = body.config as NotificationConfig;
   const sourceNotificationId =
     body.sourceNotificationId === undefined
       ? undefined
-      : Number.isInteger(body.sourceNotificationId) && body.sourceNotificationId > 0
+      : typeof body.sourceNotificationId === "number" &&
+          Number.isInteger(body.sourceNotificationId) &&
+          body.sourceNotificationId > 0
         ? body.sourceNotificationId
         : null;
 
@@ -246,7 +253,7 @@ notificationsRouter.post("/", async (c) => {
   }
 
   // Validate type
-  if (!VALID_TYPES.includes(type)) {
+  if (!isValidType(type)) {
     return c.json({ error: `type must be one of: ${VALID_TYPES.join(", ")}` }, 400);
   }
 
@@ -356,8 +363,8 @@ notificationsRouter.put("/:id", async (c) => {
   const existing = db.select().from(notifications).where(eq(notifications.id, id)).get();
   if (!existing) return c.json({ error: "Not found" }, 404);
 
-  const body = await c.req.json().catch(() => null);
-  if (!body || typeof body !== "object") {
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
@@ -372,7 +379,7 @@ notificationsRouter.put("/:id", async (c) => {
   }
 
   if (body.type !== undefined) {
-    if (!VALID_TYPES.includes(body.type)) {
+    if (!isValidType(body.type)) {
       return c.json({ error: `type must be one of: ${VALID_TYPES.join(", ")}` }, 400);
     }
     allowed.type = body.type;
@@ -491,14 +498,14 @@ notificationsRouter.post("/:id/reset-update-dedupe", (c) => {
 
 // Test notification config inline (no saved notification required)
 notificationsRouter.post("/test", async (c) => {
-  const body = await c.req.json().catch(() => null);
-  if (!body || typeof body !== "object") {
+  const body = asObject(await c.req.json().catch(() => null));
+  if (!body) {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
   const { type, config, name, existingId } = body;
 
-  if (!VALID_TYPES.includes(type)) {
+  if (!isValidType(type)) {
     return c.json({ error: `type must be one of: ${VALID_TYPES.join(", ")}` }, 400);
   }
 
