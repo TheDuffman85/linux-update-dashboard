@@ -137,7 +137,7 @@ docker run -d \
 
 Set `LUDASH_BASE_URL` to the URL users and integrations actually use. Behind a reverse proxy, set the public HTTPS URL and add `LUDASH_TRUST_PROXY=true`.
 
-The API applies a Content Security Policy, limits request bodies to 1 MiB, rejects cross-origin browser mutations, and returns sensitive API responses with `private, no-store`. Command-line clients that do not send browser `Origin` or `Sec-Fetch-Site` headers remain supported. Configure HSTS at the TLS-terminating proxy when appropriate; the application does not set it itself.
+The API applies a Content Security Policy, limits request bodies to 1 MiB (256 MiB for backup uploads), rejects cross-origin browser mutations, and returns sensitive API responses with `private, no-store`. Command-line clients that do not send browser `Origin` or `Sec-Fetch-Site` headers remain supported. Configure HSTS at the TLS-terminating proxy when appropriate; the application does not set it itself.
 
 ### Docker Compose
 
@@ -408,6 +408,32 @@ docker exec -it linux-update-dashboard node dist/server/cli.js reset-password ad
 - `--enable-password-login` turns password login back on if it was turned off in Settings, for example when the passkey or the identity provider that replaced it is no longer available. If `LUDASH_PASSWORD_LOGIN_ENABLED` sets it, change that variable instead.
 
 SSO-only accounts and disabled accounts cannot be reset this way. Without Docker, run `node dist/server/cli.js` from the installation directory with the dashboard's environment variables (at least `LUDASH_DB_PATH` and `LUDASH_ENCRYPTION_KEY`), or `pnpm run cli <command>` during development, for example `pnpm run cli reset-password admin --reset-mfa`.
+
+### Backup and restore
+
+**Settings > Backup** downloads a backup of the whole dashboard: systems, groups, credentials, schedules, notifications, scripts, accounts, and settings. It is taken safely while the dashboard runs and encrypted with a password you choose, which is asked for to restore it. **Keep the password safe**: without it, a backup cannot be restored. A backup does not depend on `LUDASH_ENCRYPTION_KEY`, so it can also move the data to another instance. Only administrators can back up or restore.
+
+To take backups on a schedule, run the `backup` command, for example from cron on the host. It writes to a `backups` folder next to the database (`/data/backups` in Docker), or to the file given with `--output`. The password is read from the file given with `--password-file`, from `LUDASH_BACKUP_PASSWORD`, or asked for:
+
+```bash
+docker exec -it linux-update-dashboard node dist/server/cli.js backup
+```
+
+To restore, choose the backup under **Settings > Backup** and enter its password. You then choose what to restore: systems (with their groups, credentials, custom links, and update history), schedules, notifications, scripts, user accounts, and settings. Each part you choose replaces the same part of the dashboard, and the others are kept. Schedules and notifications restored without the systems are linked to the current systems with the same name, address, and port. Restoring the accounts signs everyone out.
+
+The restore happens the next time the dashboard starts, for example after `docker restart linux-update-dashboard`, and can be canceled until then. **Restart and restore now** does it right away instead: the dashboard stops its background work, restores the backup, and starts again without the container restarting, while the page waits and reloads. Anything changed since the backup in the restored parts is lost, and checks or upgrades in progress are interrupted. If it fails, the current data is kept and the backup is set aside in a `restore-failed-<time>` folder.
+
+Backups too large to upload can be restored from the command line with the dashboard stopped, using the same volume. Without `--only`, everything is restored:
+
+```bash
+docker stop linux-update-dashboard
+docker run --rm -it -v ludash_data:/data -e LUDASH_ENCRYPTION_KEY=$LUDASH_ENCRYPTION_KEY \
+  ghcr.io/theduffman85/linux-update-dashboard:latest \
+  node dist/server/cli.js restore /data/backups/ludash-backup-20260101T030000Z.ludashbackup --only systems,schedules
+docker start linux-update-dashboard
+```
+
+Either way, the database is first copied to a `before-restore-<time>` folder next to it.
 
 ## Supported Package Managers
 
