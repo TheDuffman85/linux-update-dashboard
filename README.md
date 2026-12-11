@@ -137,6 +137,8 @@ docker run -d \
 
 Set `LUDASH_BASE_URL` to the URL users and integrations actually use. Behind a reverse proxy, set the public HTTPS URL and add `LUDASH_TRUST_PROXY=true`.
 
+The dashboard itself does not run as root: the image only starts as root to prepare the data directory, see [Running without root](#running-without-root). For Kubernetes or hardened hosts that do not allow containers to start as root, use the [rootless image](#rootless-image) (`latest-rootless`).
+
 The API applies a Content Security Policy, limits request bodies to 1 MiB (256 MiB for backup uploads), rejects cross-origin browser mutations, and returns sensitive API responses with `private, no-store`. Command-line clients that do not send browser `Origin` or `Sec-Fetch-Site` headers remain supported. Configure HSTS at the TLS-terminating proxy when appropriate; the application does not set it itself.
 
 ### Docker Compose
@@ -214,6 +216,75 @@ docker compose up -d
 ```
 
 The image includes a health check for `GET /api/health`; loopback requests do not require auth, external requests do. The app returns `{"status":"ok"}` when healthy.
+
+### Running without root
+
+The dashboard never runs as root. The regular image starts as root only to prepare the data directory: it gives the database directory (`/data`) to the unprivileged `node` user (`1000:1000`) and then runs the dashboard as that user with `gosu`. Only entries that do not already belong to `node` are changed, so a new bind mount or the data of an earlier version, which ran the dashboard as root, works without preparation, and later starts are fast. On a bind mount, the files therefore belong to uid `1000` on the host.
+
+If `node` could not run the dashboard, the container stops at startup with a message that says how to fix it:
+
+- **`cap_drop: ALL`:** switching users needs the `SETUID` and `SETGID` capabilities, and giving the data to `node` needs `CHOWN`. Add them back, or use the [rootless image](#rootless-image), which needs none:
+
+  ```yaml
+  cap_drop: [ALL]
+  cap_add: [CHOWN, SETUID, SETGID]
+  ```
+
+- **Data `node` cannot use:** for example on a read-only mount or NFS with `root_squash`, where the container cannot change the ownership. Give it to `1000:1000` on the host.
+- **Secret files:** a `*_FILE` secret or `NODE_EXTRA_CA_CERTS` that only root can read. Make it readable for `node`, for example with mode `0444`.
+- **Privileged port:** `LUDASH_PORT` below 1024 with host networking. Use a higher port, or keep the default and publish it with `-p 80:3001`.
+- **System directory:** `LUDASH_DB_PATH` directly in a shared directory such as `/`, `/tmp`, or `/var/lib`, or anywhere below `/usr` or `/etc`. Use a directory of its own, such as `/data` or `/var/lib/ludash`.
+
+Going back to an earlier version works without changes, because root can still use the files. Commands run with `docker exec` still run as root; files they create in the data directory, such as backups, are given to `node` at the next start. With `cap_drop: ALL`, root cannot read the data inside the container, so run commands as `node` instead, for example `docker exec -it -u node linux-update-dashboard node dist/server/cli.js backup`.
+
+### Rootless image
+
+Each release is also published as a rootless image that starts as `node` (`1000:1000`), does not contain `gosu`, never changes file ownership, and needs no added capabilities. It meets the Kubernetes Pod Security Standards **restricted** profile. Both images contain the same application.
+
+| Image | Tags |
+| --- | --- |
+| Regular | `latest`, `<version>`, `dev` |
+| Rootless | `latest-rootless`, `<version>-rootless`, `dev-rootless` |
+
+A new named volume needs no preparation. A bind-mounted directory must belong to `1000:1000` before the first start; otherwise Docker creates it as root, and the container exits with `/data is not writable by user 1000:1000`:
+
+```bash
+mkdir -p ./data && sudo chown 1000:1000 ./data
+```
+
+**Switching from the regular image:** the regular image has already given the data to `1000:1000`, so nothing needs to change. Data of a version before, which ran the dashboard as root, must be given to `1000:1000` once, with the container stopped:
+
+```bash
+# Named volume
+docker run --rm -v ludash_data:/data alpine chown -R 1000:1000 /data
+# Bind mount
+sudo chown -R 1000:1000 ./data
+```
+
+With rootless Docker or Podman, change the ownership inside the user namespace instead, for example `podman unshare chown -R 1000:1000 ./data`. Use the rootless tag for one-off commands on the same volume as well, such as the command-line restore under [Backup and restore](#backup-and-restore), so new files do not belong to root again. `docker exec` already runs as `1000:1000`.
+
+On Kubernetes, let `fsGroup` set the ownership of the volume:
+
+```yaml
+spec:
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: linux-update-dashboard
+      image: ghcr.io/theduffman85/linux-update-dashboard:latest-rootless
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+`/data` in the rootless image also belongs to group `0`, so platforms that assign a random UID with GID `0`, such as OpenShift, can use it. To build the rootless image locally, add `target: rootless` under `build:` in [`docker/docker-compose.yml`](docker/docker-compose.yml).
 
 ## Environment Variables
 

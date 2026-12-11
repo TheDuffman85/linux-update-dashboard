@@ -63,6 +63,18 @@ jobs:
             type=raw,value=dev
             type=raw,value=dev-${{ steps.version.outputs.build_number }}
 
+      - name: Extract metadata for rootless Docker image
+        id: rootless_meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # The update check of rootless instances looks for
+          # dev-<timestamp>-rootless, so it only announces a build once its
+          # rootless image has been pushed.
+          tags: |
+            type=raw,value=dev-rootless
+            type=raw,value=dev-${{ steps.version.outputs.build_number }}-rootless
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
@@ -85,12 +97,34 @@ jobs:
             APP_REPOSITORY=${{ github.repository }}
             APP_REPO_URL=${{ github.server_url }}/${{ github.repository }}
 
+      # Shares every layer but the last with the regular image, which the
+      # builder has just built, so this only adds the final stage.
+      - name: Build and push rootless Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: rootless
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.rootless_meta.outputs.tags }}
+          labels: ${{ steps.rootless_meta.outputs.labels }}
+          build-args: |
+            NODE_VERSION=${{ env.NODE_VERSION }}
+            APP_VERSION=dev-${{ steps.version.outputs.build_number }}
+            APP_BUILD_DATE=${{ steps.version.outputs.date }}
+            APP_COMMIT_HASH=${{ steps.version.outputs.sha8 }}
+            APP_BRANCH=dev
+            APP_REPOSITORY=${{ github.repository }}
+            APP_REPO_URL=${{ github.server_url }}/${{ github.repository }}
+
       - name: Cleanup old dev images
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           package: ${{ github.event.repository.name }}
           delete-tags: dev-*
-          exclude-tags: dev,latest,20*
-          keep-n-tagged: 3
+          exclude-tags: dev,dev-rootless,latest,latest-rootless,20*
+          # Three builds of each variant (dev-<timestamp> and dev-<timestamp>-rootless)
+          keep-n-tagged: 6
           delete-untagged: true

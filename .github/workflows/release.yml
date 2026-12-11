@@ -69,6 +69,15 @@ jobs:
             type=raw,value=latest
             type=raw,value=${{ steps.version.outputs.version }}
 
+      - name: Extract metadata for rootless Docker image
+        id: rootless_meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest-rootless
+            type=raw,value=${{ steps.version.outputs.version }}-rootless
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
@@ -78,6 +87,27 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            NODE_VERSION=${{ env.NODE_VERSION }}
+            APP_VERSION=${{ steps.version.outputs.version }}
+            APP_BUILD_DATE=${{ steps.version.outputs.date }}
+            APP_COMMIT_HASH=${{ steps.version.outputs.sha8 }}
+            APP_BRANCH=main
+            APP_REPOSITORY=${{ github.repository }}
+            APP_REPO_URL=${{ github.server_url }}/${{ github.repository }}
+
+      # Shares every layer but the last with the regular image, which the
+      # builder has just built, so this only adds the final stage.
+      - name: Build and push rootless Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: rootless
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.rootless_meta.outputs.tags }}
+          labels: ${{ steps.rootless_meta.outputs.labels }}
           build-args: |
             NODE_VERSION=${{ env.NODE_VERSION }}
             APP_VERSION=${{ steps.version.outputs.version }}
@@ -280,6 +310,12 @@ jobs:
               "",
               "```bash",
               `docker pull ghcr.io/${repository}:${version}`,
+              "```",
+              "",
+              "Rootless image, which starts as user `1000:1000`:",
+              "",
+              "```bash",
+              `docker pull ghcr.io/${repository}:${version}-rootless`,
               "```",
               ""
             );

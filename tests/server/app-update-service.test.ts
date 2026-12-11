@@ -86,6 +86,61 @@ describe("app update service", () => {
     expect(result.releaseUrl).toBeNull();
   });
 
+  function mockGhcrTags(tags: string[]) {
+    globalThis.fetch = (async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://ghcr.io/token")) {
+        return new Response(JSON.stringify({ token: "ghcr-token" }), { status: 200 });
+      }
+      if (url.startsWith("https://ghcr.io/v2/")) {
+        return new Response(JSON.stringify({ tags }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof fetch;
+  }
+
+  test("only considers dev builds of the regular image for the regular image", async () => {
+    process.env.LUDASH_APP_REPOSITORY = "TheDuffman85/linux-update-dashboard";
+    process.env.LUDASH_APP_BRANCH = "dev";
+    process.env.LUDASH_APP_VERSION = "dev-202603010101";
+    delete process.env.LUDASH_IMAGE_VARIANT;
+    // "dev-rootless" sorts after every "dev-<timestamp>" tag.
+    mockGhcrTags([
+      "latest", "latest-rootless", "dev", "dev-rootless", "dev-202603020304",
+      "dev-202603090000-rootless", "2026.3.1-rootless",
+    ]);
+
+    const { getAppUpdateStatus } = await importFreshAppUpdateService();
+    const result = await getAppUpdateStatus(true);
+
+    expect(result.updateAvailable).toBe(true);
+    expect(result.remoteVersion).toBe("202603020304");
+  });
+
+  test("only announces a dev build to the rootless image once its rootless image is published", async () => {
+    process.env.LUDASH_APP_REPOSITORY = "TheDuffman85/linux-update-dashboard";
+    process.env.LUDASH_APP_BRANCH = "dev";
+    process.env.LUDASH_APP_VERSION = "dev-202603010101";
+    process.env.LUDASH_IMAGE_VARIANT = "rootless";
+
+    // The regular image of a newer build is there, its rootless image is not.
+    mockGhcrTags(["dev", "dev-rootless", "dev-202603010101", "dev-202603010101-rootless", "dev-202603020304"]);
+    let { getAppUpdateStatus } = await importFreshAppUpdateService();
+    let result = await getAppUpdateStatus(true);
+    expect(result.updateAvailable).toBe(false);
+    expect(result.remoteVersion).toBe("202603010101");
+
+    mockGhcrTags([
+      "dev", "dev-rootless", "dev-202603010101", "dev-202603010101-rootless",
+      "dev-202603020304", "dev-202603020304-rootless",
+    ]);
+    ({ getAppUpdateStatus } = await importFreshAppUpdateService());
+    result = await getAppUpdateStatus(true);
+    expect(result.updateAvailable).toBe(true);
+    expect(result.currentVersion).toBe("dev-202603010101");
+    expect(result.remoteVersion).toBe("202603020304");
+  });
+
   test("uses a local dev identifier when running on dev without an injected app version", async () => {
     process.env.LUDASH_APP_REPOSITORY = "TheDuffman85/linux-update-dashboard";
     process.env.LUDASH_APP_BRANCH = "dev";

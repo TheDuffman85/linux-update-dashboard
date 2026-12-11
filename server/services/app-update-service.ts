@@ -3,6 +3,7 @@ import { readFileSync } from "fs";
 
 const UPDATE_CHECK_CACHE_MS = 60 * 60 * 1000;
 const DEV_TAG_PATTERN = /^dev-\d{12}$/;
+const IMAGE_VARIANT_PATTERN = /^[a-z0-9]+$/;
 const USER_AGENT = "linux-update-dashboard-update-check";
 
 function formatDevBuildVersion(date: Date = new Date()): string {
@@ -85,6 +86,25 @@ function getRepositoryMetadata(): { slug: string; repoUrl: string } | null {
   return null;
 }
 
+/**
+ * The image variant this instance runs from, such as "rootless", or "" for the
+ * regular image. Each variant is published with its own dev tags.
+ */
+function getImageVariant(): string {
+  const variant = (process.env.LUDASH_IMAGE_VARIANT || "").trim().toLowerCase();
+  return IMAGE_VARIANT_PATTERN.test(variant) ? variant : "";
+}
+
+/**
+ * Timestamped dev tags of one image variant: `dev-<timestamp>` for the regular
+ * image and `dev-<timestamp>-<variant>` for the others. Each variant only
+ * announces builds published for it, so a rootless instance does not report a
+ * dev build whose rootless image is not there (yet).
+ */
+function devTagPattern(variant: string): RegExp {
+  return variant ? new RegExp(`^dev-(\\d{12})-${variant}$`) : /^dev-(\d{12})$/;
+}
+
 function getCurrentBranch(): string {
   return (
     process.env.LUDASH_APP_BRANCH ||
@@ -152,7 +172,7 @@ async function fetchJson(url: string, headers?: HeadersInit): Promise<any> {
   return res.json();
 }
 
-async function fetchLatestDevVersion(slug: string): Promise<string | null> {
+async function fetchLatestDevVersion(slug: string, variant: string): Promise<string | null> {
   try {
     const tokenData = await fetchJson(
       `https://ghcr.io/token?scope=repository:${slug}:pull`,
@@ -167,15 +187,15 @@ async function fetchLatestDevVersion(slug: string): Promise<string | null> {
     });
 
     const tags = Array.isArray(tagsData?.tags) ? tagsData.tags : [];
-    const devTags = tags
-      .filter(
-        (tag: unknown): tag is string =>
-          typeof tag === "string" && DEV_TAG_PATTERN.test(tag)
-      )
+    const pattern = devTagPattern(variant);
+    const devVersions = tags
+      .map((tag: unknown) => (typeof tag === "string" ? tag.match(pattern)?.[1] : undefined))
+      .filter((version: string | undefined): version is string => Boolean(version))
       .sort();
 
-    return devTags.length > 0 ? devTags[devTags.length - 1].replace(/^dev-/, "") : null;
+    return devVersions.length > 0 ? devVersions[devVersions.length - 1] : null;
   } catch {
+    // A successful run has pushed the dev images of every variant.
     const runsData = await fetchJson(
       `https://api.github.com/repos/${slug}/actions/workflows/dev-build.yml/runs?branch=dev&status=success&per_page=1`
     );
@@ -219,7 +239,7 @@ export async function getAppUpdateStatus(force = false): Promise<AppUpdateStatus
     let data: AppUpdateStatus;
 
     if (currentBranch === "dev") {
-      const remoteVersion = await fetchLatestDevVersion(repo.slug);
+      const remoteVersion = await fetchLatestDevVersion(repo.slug, getImageVariant());
       const normalizedCurrent = currentVersion || "";
       data = {
         updateAvailable:
