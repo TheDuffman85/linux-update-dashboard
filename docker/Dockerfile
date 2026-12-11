@@ -50,10 +50,10 @@ RUN pnpm run check \
     && pnpm run test \
     && pnpm run build
 
-# Production image. The app runs with plain node, so the package managers
-# (npm, corepack, pnpm) and their bundled dependencies (e.g. glob) are removed
-# to shrink the attack surface.
-FROM runtime AS production
+# Shared runner, common to the regular and the rootless image. The app runs
+# with plain node, so the package managers (npm, corepack, pnpm) and their
+# bundled dependencies (e.g. glob) are removed to shrink the attack surface.
+FROM runtime AS runner
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
         /usr/local/lib/node_modules/pnpm \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
@@ -88,3 +88,27 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 
 ENTRYPOINT ["./entrypoint.sh"]
 CMD ["node", "dist/server/index.js"]
+
+
+# Rootless image (tags *-rootless). Starts as the unprivileged 'node' user
+# (1000:1000) and never changes file ownership, so it needs no capabilities
+# and meets the Kubernetes Pod Security Standards "restricted" profile. Mounted
+# data directories must already be accessible to the container user (host
+# chown, or fsGroup on Kubernetes). /data is group 0 writable so platforms that
+# assign a random UID with GID 0 (OpenShift) can use the image's directory for
+# named volumes.
+FROM runner AS rootless
+ENV LUDASH_IMAGE_VARIANT=rootless
+RUN chown 1000:0 /data && chmod 0770 /data
+USER 1000:1000
+
+
+# Regular image, and the default target for plain `docker build` calls. It
+# starts as root so the entrypoint can give the data directory to 'node' before
+# it drops privileges with gosu; the app itself never runs as root. Security
+# updates are applied in runtime.
+FROM runner AS production
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/* \
+    && gosu nobody true
