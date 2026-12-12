@@ -419,7 +419,7 @@ describe("user management", () => {
     expect(getDb().select().from(users).where(eq(users.id, ssoId)).get()).toBeUndefined();
   });
 
-  test("every user saves their own language and time format", async () => {
+  test("every user saves their own language, time format and theme", async () => {
     const viewerId = await createUser("viewer", "read-only", { requirePasswordChange: false });
     const viewerCookie = await sessionCookie(viewerId);
     setSetting("language", "de");
@@ -428,7 +428,7 @@ describe("user management", () => {
     const save = await request("/api/account/preferences", {
       method: "PUT",
       cookie: viewerCookie,
-      body: { language: "fr", time_format: "24h" },
+      body: { language: "fr", time_format: "24h", theme: "dark" },
     });
     expect(save.status).toBe(200);
     expect(
@@ -438,20 +438,21 @@ describe("user management", () => {
         body: { time_format: "25h" },
       })).status,
     ).toBe(400);
-    expect(
-      (await request("/api/account/preferences", {
+    for (const body of [{ theme: "unknown" }, { unknown: "dark" }]) {
+      const invalid = await request("/api/account/preferences", {
         method: "PUT",
         cookie: viewerCookie,
-        body: { theme: "dark" },
-      })).status,
-    ).toBe(400);
+        body,
+      });
+      expect(invalid.status).toBe(400);
+    }
 
     const viewerSettings = (await (await request("/api/settings", { cookie: viewerCookie })).json()) as {
       settings: Record<string, string>;
       preferences: Record<string, string>;
       managedSettings?: unknown;
     };
-    expect(viewerSettings.preferences).toEqual({ language: "fr", time_format: "24h" });
+    expect(viewerSettings.preferences).toEqual({ language: "fr", time_format: "24h", theme: "dark" });
     expect(viewerSettings.settings.language).toBe("de");
     // Only administrators see how sign-in is configured.
     expect(viewerSettings.settings.oidc_issuer).toBeUndefined();
@@ -464,10 +465,20 @@ describe("user management", () => {
     expect(adminSettings.preferences).toEqual({});
     expect(adminSettings.settings.oidc_issuer).toBe("https://idp.example.com");
 
+    for (const theme of ["light", "system"]) {
+      const result = await request("/api/account/preferences", {
+        method: "PUT",
+        cookie: viewerCookie,
+        body: { theme },
+      });
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({ preferences: { theme, time_format: "24h" } });
+    }
+
     await request("/api/account/preferences", {
       method: "PUT",
       cookie: viewerCookie,
-      body: { language: null },
+      body: { language: null, theme: null },
     });
     const rows = getDb()
       .select({ key: userPreferences.key })

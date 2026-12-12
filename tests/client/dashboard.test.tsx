@@ -287,6 +287,20 @@ describe("Dashboard", () => {
     expect(html).not.toContain("Edit mode");
   });
 
+  test("distinguishes loading and failed requests from an empty fleet", () => {
+    const render = () => renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    mockUseDashboardSystems.mockReturnValue({ isLoading: true });
+    const pending = render();
+    expect(pending).toContain("Loading systems…");
+    expect(pending).not.toContain("No systems configured yet");
+
+    mockUseDashboardSystems.mockReturnValue({ isError: true });
+    const failed = render();
+    expect(failed).toContain("Could not load systems.");
+    expect(failed).toContain("Try again");
+    expect(failed).not.toContain("No systems configured yet");
+  });
+
   test("opens the add system form from the empty dashboard instead of linking away", () => {
     mockUseDashboardSystems.mockReturnValue({ ...mockUseDashboardSystems(), data: [] });
 
@@ -371,7 +385,7 @@ describe("Dashboard", () => {
     );
   });
 
-  test("renders the dashboard summary cards", () => {
+  test("renders dashboard totals and status filters", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <Dashboard />
@@ -388,6 +402,35 @@ describe("Dashboard", () => {
     expect(getOpeningButtonTag(html, "Need Updates")).toContain('aria-pressed="false"');
     expect(html).toContain('placeholder="Search systems or filter, e.g. is:updates"');
     expect(html).not.toMatch(/<button[^>]*>(?:(?!<\/button>).)*Total Updates/);
+  });
+
+  test("defaults to rows and restores the grid preference for read-only users too", () => {
+    mockUseAuth.mockReturnValue({ isReadOnly: true });
+    const render = () => renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    const list = render();
+    expect(list).toContain('class="systems-list"');
+    expect(getOpeningButtonTag(list, "List view")).toContain('aria-pressed="true"');
+
+    vi.stubGlobal("window", {
+      localStorage: { getItem: (key: string) => key === "ludash.dashboard.grid-view" ? "true" : null },
+    });
+    try {
+      const grid = render();
+      expect(grid).toContain('class="systems-grid"');
+      expect(getOpeningButtonTag(grid, "Grid view")).toContain('aria-pressed="true"');
+      expect(grid).toContain('href="/systems/1#activity"');
+      expect(grid).not.toContain("Edit mode");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("keeps a selected optional filter available even after its count drops to zero", () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={["/dashboard?search=is%3Areboot"]}><Dashboard /></MemoryRouter>,
+    );
+    expect(getOpeningButtonTag(html, "Needs Reboot")).toContain('aria-pressed="true"');
+    expect(getOpeningButtonTag(html, "Total Systems")).toContain('type="button"');
   });
 
   test("links system cards directly to the detail page sections", () => {
@@ -469,7 +512,7 @@ describe("Dashboard", () => {
     const render = (entry: string) =>
       renderToStaticMarkup(<MemoryRouter initialEntries={[entry]}><Dashboard /></MemoryRouter>);
     const cardIds = (html: string) =>
-      [...html.matchAll(/<a class="block p-4 rounded-xl" href="\/systems\/(\d+)"/g)].map((match) => Number(match[1]));
+      [...html.matchAll(/<a [^>]*href="\/systems\/(\d+)"/g)].map((match) => Number(match[1]));
 
     const html = render("/dashboard");
     expect(html).toContain(">Needs approval<");
@@ -668,7 +711,7 @@ describe("Dashboard", () => {
     }
   });
 
-  test("shows a service restart stat card and explains each stat card in a tooltip", () => {
+  test("shows the service restart filter and explains each count in a tooltip", () => {
     mockUseDashboardStats.mockReturnValue({
       data: {
         total: 1,
@@ -691,7 +734,7 @@ describe("Dashboard", () => {
     );
 
     expect(html).toContain("Need Service Restart");
-    expect(html).toContain("lg:grid-cols-7");
+    expect(getOpeningButtonTag(html, "Need Service Restart")).toContain('aria-pressed="false"');
     for (const filter of ["uptodate", "updates", "restart", "issues", "unreachable"]) {
       expect(html).toContain(`Click to toggle the is:${filter} filter.`);
     }
@@ -783,7 +826,7 @@ describe("Dashboard", () => {
     expect(html).toContain("LTS");
     expect(html).not.toContain("In LTS");
     expect(html).not.toContain("LTS until 2028-06-30");
-    expect(html).toContain("w-3 h-3 rounded-full shrink-0 bg-green-500");
+    expect(html).toContain("bg-green-500");
     expect(html).not.toContain("Support ended");
   });
 
@@ -901,7 +944,7 @@ describe("Dashboard", () => {
       osLifecycleStatus: "eol",
       osLifecycleLabel: "Debian 10 is EOL",
     });
-    expect(eol).toContain("w-3 h-3 rounded-full shrink-0 bg-red-500");
+    expect(eol).toContain("bg-red-500");
     expect(eol).toContain("EOL");
     expect(eol).not.toContain("bg-green-500");
     // The success badge variant, used by "Up to date".
@@ -948,7 +991,7 @@ describe("Dashboard", () => {
       </MemoryRouter>,
     );
 
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Refresh All<\/button>/);
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, "Refresh All"))).toBe(true);
     expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade All"))).toBe(
       false,
     );

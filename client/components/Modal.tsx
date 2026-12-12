@@ -137,7 +137,7 @@ export function Modal({
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
       onClick={(e) => e.target === e.currentTarget && dismissible && onClose()}
     >
       <div
@@ -146,10 +146,10 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-lg md:max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto outline-none"
+        className="bg-white dark:bg-slate-800 rounded-xl border border-border shadow-xl w-full max-w-lg md:max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto outline-none"
       >
         <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-6 border-b border-border">
-          <h2 id={titleId} className="min-w-0 truncate font-semibold text-lg">{title}</h2>
+          <h2 id={titleId} className="min-w-0 truncate font-semibold tracking-tight text-lg">{title}</h2>
           {dismissible ? (
             <button
               type="button"

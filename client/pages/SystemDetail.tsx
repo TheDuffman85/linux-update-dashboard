@@ -80,15 +80,15 @@ function translateOrFallback(t: Translate | undefined, key: string, fallback: st
   return t ? t(key, values) : fallback;
 }
 
-function InfoCard({ title, items }: { title: string; items: { label: string; value: string | null }[] }) {
+function SystemInfo({ title, items }: { title: string; items: { label: string; value: string | null }[] }) {
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-3">{title}</h3>
-      <dl className="space-y-2">
+    <div className="bg-surface p-4 lg:px-5">
+      <h3 className="text-sm font-semibold mb-3">{title}</h3>
+      <dl className="space-y-1.5">
         {items.map((item) => (
           <div key={item.label} className="flex justify-between text-sm gap-3">
-            <dt className="text-slate-500 dark:text-slate-400 shrink-0">{item.label}</dt>
-            <dd className="font-medium truncate text-right">{item.value || "-"}</dd>
+            <dt className="text-slate-600 dark:text-slate-400">{item.label}</dt>
+            <dd className="font-medium text-end [overflow-wrap:anywhere]">{item.value || "—"}</dd>
           </div>
         ))}
       </dl>
@@ -3383,8 +3383,8 @@ function SystemDetailPage() {
       }
     >
       {/* Info grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-        <InfoCard
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-px mb-6 rounded-xl border border-border bg-border overflow-hidden">
+        <SystemInfo
           title={t("pages.systemDetail.connection")}
           items={[
             { label: t("pages.systemDetail.hostname"), value: `${system.hostname}${system.port !== 22 ? `:${system.port}` : ""}` },
@@ -3410,7 +3410,7 @@ function SystemDetailPage() {
             },
           ]}
         />
-        <InfoCard
+        <SystemInfo
           title={t("pages.systemDetail.system")}
           items={[
             { label: t("pages.systemDetail.os"), value: system.osName },
@@ -3432,7 +3432,7 @@ function SystemDetailPage() {
             ...(system.needsReboot === 1 ? [{ label: t("pages.systemDetail.reboot"), value: t("pages.systemDetail.required") }] : []),
           ]}
         />
-        <InfoCard
+        <SystemInfo
           title={t("pages.systemDetail.resources")}
           items={[
             { label: t("pages.systemDetail.hostname"), value: system.hostnameRemote },

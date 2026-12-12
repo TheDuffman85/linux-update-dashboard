@@ -21,6 +21,7 @@ import {
   type DashboardDropTarget,
 } from "../../lib/dashboard-drag";
 
+const GRID_VIEW_STORAGE_KEY = "ludash.dashboard.grid-view";
 const COLLAPSED_GROUPS_STORAGE_KEY = "ludash.dashboard.collapsed-groups";
 const GROUP_BADGES_STORAGE_KEY = "ludash.dashboard.group-badges";
 const GROUP_UPGRADE_STORAGE_KEY = "ludash.dashboard.group-upgrade";
@@ -280,6 +281,9 @@ export function DashboardSystemGroups({
   const { t } = useI18n();
   const searchActive = search.trim().length > 0;
   const editMode = canEdit && requestedEditMode && !searchActive;
+  const [gridView, setGridView] = useState(() => readStoredFlag(GRID_VIEW_STORAGE_KEY));
+  // Editing always uses the draggable grid, without changing the saved view.
+  const layoutClass = editMode || gridView ? "systems-grid" : "systems-list";
   const [localGroups, setLocalGroups] = useState<DashboardGroup[]>(groups);
   const [localUngroupedSortOrder, setLocalUngroupedSortOrder] =
     useState(ungroupedSortOrder);
@@ -1265,7 +1269,7 @@ export function DashboardSystemGroups({
       <section
         key={section.key}
         data-dashboard-group-key={preview ? undefined : section.key}
-        className={`rounded-xl border border-border bg-slate-50/50 p-3 dark:bg-slate-800/40 ${
+        className={`${editMode ? "rounded-xl border border-border p-3" : colorDisplay ? "pl-3" : ""} ${
           colorDisplay?.accent.className ?? ""
         }${isDragSource && dropTarget ? " hidden" : ""}`}
         style={colorDisplay?.accent.style}
@@ -1287,7 +1291,7 @@ export function DashboardSystemGroups({
             beginDrag(event, { kind: "group", id: section.key });
           }}
           onDragEnd={finishDrag}
-          className={`mb-3 flex items-start gap-2 ${
+          className={`flex items-center gap-2 ${isCollapsed ? "" : "mb-2.5"} ${
             editMode
               ? "cursor-grab flex-col sm:flex-row sm:justify-between"
               : "justify-between"
@@ -1386,7 +1390,7 @@ export function DashboardSystemGroups({
             {editMode ? (
               <div className="flex min-w-0 items-center gap-2">
                 {colorDot}
-                <h2 className="truncate text-sm font-semibold text-slate-700 dark:text-slate-100">
+                <h2 className="truncate text-[15px] font-semibold text-slate-900 dark:text-slate-100">
                   {section.name}
                 </h2>
                 <Badge variant="muted" small>
@@ -1405,7 +1409,7 @@ export function DashboardSystemGroups({
                 disabled={searchActive}
                 aria-expanded={!isCollapsed}
                 aria-controls={`dashboard-group-content-${section.key}`}
-                className="flex min-w-0 items-center gap-2 text-left"
+                className="flex min-w-0 items-center gap-2 text-left hover:text-blue-600 disabled:cursor-default"
               >
                 <svg
                   className={`h-4 w-4 shrink-0 transition-transform ${isCollapsed ? "-rotate-90" : ""}`}
@@ -1422,7 +1426,7 @@ export function DashboardSystemGroups({
                   />
                 </svg>
                 {colorDot}
-                <h2 className="truncate text-sm font-semibold text-slate-700 dark:text-slate-100">
+                <h2 className="truncate text-[15px] font-semibold text-slate-900 dark:text-slate-100">
                   {section.name}
                 </h2>
                 <Badge variant="muted" small>
@@ -1567,7 +1571,7 @@ export function DashboardSystemGroups({
         {!isCollapsed && (
           <div
             id={preview ? undefined : `dashboard-group-content-${section.key}`}
-            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+            className={layoutClass}
           >
             {renderSystemCards(section)}
           </div>
@@ -1582,10 +1586,10 @@ export function DashboardSystemGroups({
     <div>
       <div
         data-dashboard-edit-toolbar
-        className={`mb-3 flex flex-wrap items-center gap-2 transition-colors ${
+        className={`mb-5 flex flex-wrap items-center gap-3 transition-colors ${
           editMode
             ? "justify-between rounded-xl border border-blue-200 bg-blue-50/70 p-2.5 shadow-sm dark:border-blue-800/70 dark:bg-blue-950/25"
-            : "justify-end"
+            : "justify-start"
         }`}
       >
         {editMode && (
@@ -1614,11 +1618,11 @@ export function DashboardSystemGroups({
           </div>
         )}
         {searchControl && (
-          <div className="min-w-0 flex-1 basis-48 sm:max-w-md">
+          <div className="min-w-0 flex-1 basis-56">
             {searchControl}
           </div>
         )}
-        <div className={`flex flex-wrap items-center justify-end gap-2 ${searchControl ? "ml-auto min-w-0 max-w-full shrink-0" : "min-w-0 flex-1"}`}>
+        <div className={`flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 ${searchControl ? "ms-auto min-w-0 max-w-full shrink-0" : "min-w-0 flex-1"}`}>
           {editMode && (
             <button
               type="button"
@@ -1682,12 +1686,38 @@ export function DashboardSystemGroups({
               {t("pages.dashboard.addGroup")}
             </button>
           )}
+          {!editMode && (
+            <div className="inline-flex rounded-lg bg-surface border border-border p-0.5">
+              {[false, true].map((grid) => {
+                const label = t(grid ? "pages.dashboard.gridView" : "pages.dashboard.listView");
+                return (
+                  <button
+                    key={String(grid)}
+                    type="button"
+                    title={label}
+                    aria-label={label}
+                    aria-pressed={gridView === grid}
+                    onClick={() => {
+                      setGridView(grid);
+                      persistStoredFlag(GRID_VIEW_STORAGE_KEY, grid);
+                    }}
+                    className="p-2 rounded text-slate-500 hover:bg-surface-hover dark:text-slate-400 aria-pressed:bg-slate-100 aria-pressed:text-slate-900 dark:aria-pressed:bg-slate-700 dark:aria-pressed:text-white"
+                  >
+                    <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinejoin="round" strokeLinecap="round" strokeWidth="2" aria-hidden="true">
+                      <path d={grid ? "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" : "M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1"} />
+                    </svg>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {!flatMode && !editMode && displayedSections.length > 1 && (
             <button
               type="button"
               onClick={toggleAllCollapsed}
               disabled={searchActive}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+              title={t(allGroupsCollapsed ? "pages.dashboard.expandAllGroups" : "pages.dashboard.collapseAllGroups")}
+              className="dashboard-tool"
             >
               <svg
                 className="h-3.5 w-3.5"
@@ -1707,9 +1737,9 @@ export function DashboardSystemGroups({
                   }
                 />
               </svg>
-              {allGroupsCollapsed
-                ? t("pages.dashboard.expandAllGroups")
-                : t("pages.dashboard.collapseAllGroups")}
+              <span className="max-sm:sr-only">
+                {t(allGroupsCollapsed ? "pages.dashboard.expandAllGroups" : "pages.dashboard.collapseAllGroups")}
+              </span>
             </button>
           )}
           {/* Adding a system is not a layout change, so it stays outside Edit mode. */}
@@ -1717,15 +1747,14 @@ export function DashboardSystemGroups({
             <button
               type="button"
               onClick={onAddSystem}
-              // Outside Edit mode it matches the plain toolbar links beside it.
               className={`inline-flex items-center gap-1.5 rounded-lg font-medium transition-colors ${
                 editMode
                   ? "h-9 border border-blue-200 bg-white px-3 text-xs text-slate-700 shadow-sm hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                  : "h-8 px-2 text-[11px] text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+                  : "dashboard-tool"
               }`}
             >
               <svg
-                className={editMode ? "h-4 w-4" : "h-3.5 w-3.5"}
+                className="h-4 w-4"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -1745,16 +1774,17 @@ export function DashboardSystemGroups({
           <button
             type="button"
             aria-pressed={editMode}
+            title={editMode ? undefined : t("pages.dashboard.editMode")}
             onClick={() => !searchActive && onToggleEditMode()}
             disabled={busy || searchActive}
             className={`inline-flex items-center gap-1.5 rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
               editMode
                 ? "h-9 bg-blue-600 px-3 text-xs text-white shadow-sm hover:bg-blue-700"
-                : "h-8 px-2 text-[11px] text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+                : "dashboard-tool"
             }`}
           >
             <svg
-              className={editMode ? "h-4 w-4" : "h-3.5 w-3.5"}
+              className="h-4 w-4"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
@@ -1771,9 +1801,7 @@ export function DashboardSystemGroups({
                 }
               />
             </svg>
-            {editMode
-              ? t("pages.dashboard.done")
-              : t("pages.dashboard.editMode")}
+            {editMode ? t("pages.dashboard.done") : <span className="max-sm:sr-only">{t("pages.dashboard.editMode")}</span>}
           </button>
           )}
         </div>
@@ -1785,7 +1813,7 @@ export function DashboardSystemGroups({
           {t("pages.systemsList.noSystemsMatchSearch")}
         </div>
       ) : flatMode ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className={layoutClass}>
           {[...matchingSystems].sort(compareSystems).map((system) => (
             <div
               key={system.id}
@@ -1797,7 +1825,7 @@ export function DashboardSystemGroups({
         </div>
       ) : (
         <div
-          className="space-y-4"
+          className={editMode ? "space-y-4" : "space-y-6"}
           // Browsers accept a drop only where dragenter or dragover was cancelled.
           onDragEnter={(event) =>
             editMode && !busy && dragItem && event.preventDefault()

@@ -2,13 +2,11 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
 import type { NumericSettingRules } from "./settings-validation";
 import type { BrandingTheme } from "../../shared/branding-theme";
-
-export type UserPreferenceKey = "language" | "time_format";
-export type UserPreferences = Partial<Record<UserPreferenceKey, string>>;
+import type { UserPreferenceKey, UserPreferences } from "../../shared/user-preferences";
 
 export type SettingsResponse = {
   settings: Record<string, string>;
-  /** The signed-in user's own choices; missing ones fall back to the instance settings. */
+  /** The signed-in user's own choices; missing ones fall back to the instance settings or system theme. */
   preferences?: UserPreferences;
   /** Settings pinned by an environment variable, mapped to the variable name. */
   managedSettings?: Record<string, string>;
@@ -61,13 +59,16 @@ export function useSettings() {
 export function useUpdatePreferences() {
   const qc = useQueryClient();
   return useMutation({
-    // A null value removes the preference, so the instance default applies again.
+    // A null value removes the account override.
     mutationFn: (data: Partial<Record<UserPreferenceKey, string | null>>) =>
       apiFetch<{ status: string; preferences: UserPreferences }>("/account/preferences", {
         method: "PUT",
         body: JSON.stringify(data),
       }),
-    onSuccess: () => {
+    onSuccess: ({ preferences }) => {
+      qc.setQueryData<SettingsResponse>(["settings"], (current) =>
+        current && { ...current, preferences },
+      );
       qc.invalidateQueries({ queryKey: ["settings"] });
     },
   });

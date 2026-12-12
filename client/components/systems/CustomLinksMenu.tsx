@@ -19,7 +19,7 @@ const TRIGGER_CLASSES = {
   header: "px-2 py-2 rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors",
   // Matches the section shortcuts beside it on a dashboard card.
   compact:
-    "rounded-md p-1.5 text-slate-400 hover:bg-slate-200 hover:text-blue-600 dark:text-slate-500 dark:hover:bg-slate-600 dark:hover:text-blue-400 transition-colors",
+    "rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-600 dark:hover:text-blue-400 transition-colors",
 };
 
 const ITEM_CLASS =

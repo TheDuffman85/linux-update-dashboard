@@ -1,61 +1,36 @@
-import {
-  createContext,
-  useContext,
-  useState,
-  useEffect,
-  createElement,
-  type ReactNode,
-} from "react";
-
-export type ThemePreference = "light" | "dark" | "system";
-type Theme = "light" | "dark";
-
-interface ThemeContextType {
-  preference: ThemePreference;
-  setPreference: (preference: ThemePreference) => void;
-}
+import { useLayoutEffect } from "react";
+import { isThemePreference, type ThemePreference } from "../../shared/user-preferences";
 
 const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
-const ThemeContext = createContext<ThemeContextType>({
-  preference: "system",
-  setPreference: () => {},
-});
-
-function getSystemTheme(): Theme {
-  return window.matchMedia(DARK_SCHEME_QUERY).matches ? "dark" : "light";
+/** Keep the old browser setting until the user saves a theme on their account. */
+export function resolveThemePreference(saved?: string): ThemePreference {
+  if (isThemePreference(saved)) return saved;
+  try {
+    const legacy = localStorage.getItem("theme");
+    if (isThemePreference(legacy)) return legacy;
+  } catch {
+    // Storage may be unavailable in private browsing.
+  }
+  return "system";
 }
 
-export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [preference, setPreference] = useState<ThemePreference>(() => {
-    const stored = localStorage.getItem("theme");
-    return stored === "light" || stored === "dark" ? stored : "system";
-  });
-  const [systemTheme, setSystemTheme] = useState<Theme>(getSystemTheme);
-  const theme = preference === "system" ? systemTheme : preference;
+export function useTheme(saved?: string) {
+  const preference = resolveThemePreference(saved);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (preference !== "system") {
+      root.dataset.theme = preference;
+      return;
+    }
+
     const media = window.matchMedia(DARK_SCHEME_QUERY);
-    const onChange = () => setSystemTheme(getSystemTheme());
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-  }, [theme]);
-
-  useEffect(() => {
-    localStorage.setItem("theme", preference);
+    const apply = () => {
+      root.dataset.theme = media.matches ? "dark" : "light";
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
   }, [preference]);
-
-  return createElement(
-    ThemeContext.Provider,
-    { value: { preference, setPreference } },
-    children
-  );
-}
-
-export function useTheme() {
-  return useContext(ThemeContext);
 }

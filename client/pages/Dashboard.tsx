@@ -5,6 +5,7 @@ import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
+import { DashboardSummary } from "../components/dashboard/DashboardSummary";
 import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
@@ -37,11 +38,8 @@ import { useI18n } from "../lib/i18n";
 import {
   dashboardSearchIncludesHidden,
   filterDashboardSystems,
-  isDashboardStatusFilterActive,
-  parseDashboardSearch,
   toggleDashboardStatusFilter,
 } from "../lib/dashboard-search";
-import type { DashboardStatusFilter } from "../lib/dashboard-search";
 import { getLifecycleBadge } from "../lib/system-search";
 import { getHostKeyStatusBadgeLabel } from "../lib/host-key-status";
 import {
@@ -348,64 +346,7 @@ export function getDashboardUpgradeToast(
   return { message: `${systemName}: Upgrade failed`, type: "danger" };
 }
 
-function StatCard({
-  label,
-  value,
-  color,
-  hint,
-  active = false,
-  onClick,
-}: {
-  label: string;
-  value: number;
-  color: string;
-  /** Tooltip saying what the card counts and, for filter cards, what clicking it does. */
-  hint?: string;
-  active?: boolean;
-  onClick?: () => void;
-}) {
-  const content = (
-    <>
-      <div className={`text-2xl font-semibold ${color}`}>{value}</div>
-      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{label}</div>
-    </>
-  );
-  if (!onClick) {
-    return (
-      <div className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4 text-center" title={hint}>
-        {content}
-      </div>
-    );
-  }
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      title={hint}
-      className={`bg-white dark:bg-slate-800 rounded-xl border p-4 text-center cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-700/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-        active ? "border-blue-500 ring-1 ring-blue-500" : "border-border"
-      }`}
-    >
-      {content}
-    </button>
-  );
-}
-
-// Full class names so Tailwind picks them up.
-const STATS_GRID_CLASSES = ["lg:grid-cols-6", "lg:grid-cols-7", "lg:grid-cols-8", "lg:grid-cols-9"];
-
-function getStatsGridClass(
-  stats: { needsReboot: number; servicesNeedRestart: number; lifecycleWarnings: number },
-): string {
-  const optionalCards =
-    (stats.needsReboot > 0 ? 1 : 0) +
-    (stats.servicesNeedRestart > 0 ? 1 : 0) +
-    (stats.lifecycleWarnings > 0 ? 1 : 0);
-  return STATS_GRID_CLASSES[optionalCards];
-}
-
-function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id" | "name" | "hostname" | "port" | "osName" | "isReachable" | "updateCount" | "securityCount" | "keptBackCount" | "needsReboot" | "serviceRestartCount" | "osLifecycleStatus" | "osLifecycleEolDate" | "osLifecycleDaysUntilEol" | "osLifecycleDaysUntilSupportEnd" | "osLifecycleLabel" | "cacheAge" | "cacheTimestamp" | "isStale" | "lastCheck" | "activeOperation" | "readOnly" | "hidden"> & Partial<Pick<System, "hostKeyStatus" | "proxyJumpChain" | "packageIssueCount" | "customLinks">>; upgrading: boolean; checking: boolean }) {
+function SystemEntry({ system, upgrading, checking }: { system: System; upgrading: boolean; checking: boolean }) {
   const { t } = useI18n();
   const updateState = deriveSystemUpdateState(system, { upgrading, checking });
   const maintaining = updateState === "maintaining";
@@ -421,109 +362,101 @@ function SystemCard({ system, upgrading, checking }: { system: Pick<System, "id"
   ];
 
   return (
-    <div className={`relative bg-white dark:bg-slate-800 rounded-xl border ${system.hidden === 1 ? "border-dashed border-slate-400 dark:border-slate-500" : "border-border"} hover:bg-slate-100 hover:border-slate-300 dark:hover:bg-slate-700 dark:hover:border-slate-600 transition-colors`}>
-      <Link
-        to={`/systems/${system.id}`}
-        className="block p-4 rounded-xl"
-      >
-        {/* Room for the shortcuts in the top right corner, one more with custom links. */}
-        <div className={`flex items-center gap-2 mb-2 min-w-0 ${hasCustomLinks ? "pr-32" : "pr-24"}`}>
+    <div className={`system-entry ${system.hidden === 1 ? "border-dashed border-slate-400 dark:border-slate-500" : "border-border"}`}>
+      <Link to={`/systems/${system.id}`} className="system-link">
+        <div className="system-identity">
           {upgrading || maintaining || checking ? (
-            <span className={`spinner spinner-sm !w-3.5 !h-3.5 shrink-0 ${upgrading || maintaining ? "!border-blue-500" : "!border-sky-400"} !border-t-transparent`} />
+            <span className={`spinner spinner-sm shrink-0 ${upgrading || maintaining ? "!border-blue-500" : "!border-sky-400"} !border-t-transparent`} />
           ) : (
-            <span className={`w-3 h-3 rounded-full shrink-0 ${dotColor}`} />
+            <span className={`size-2.5 rounded-full shrink-0 ${dotColor}`} />
           )}
-          <h3 className="font-medium text-sm truncate">{system.name}</h3>
-        </div>
-        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-          {system.hostname}
-          {system.port !== 22 && `:${system.port}`}
-        </p>
-        {system.osName && (
-          <p className="text-xs text-slate-400 truncate mt-0.5">{system.osName}</p>
-        )}
-        <div className="flex items-center justify-between mt-3">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {updateState === "upgrading" ? (
-              <Badge variant="info" small>{t("pages.dashboard.upgrading")}</Badge>
-            ) : updateState === "maintaining" ? (
-              <Badge variant="info" small>{t("pages.dashboard.maintaining")}</Badge>
-            ) : updateState === "checking" ? (
-              <Badge variant="muted" small>{t("pages.dashboard.checking")}</Badge>
-            ) : updateState === "unreachable" ? (
-              <Badge variant="danger" small>{t("pages.dashboard.unreachable")}</Badge>
-            ) : updateState === "check_failed" ? (
-              <Badge variant="danger" small>{t("pages.dashboard.checkFailed")}</Badge>
-            ) : updateState === "check_warning" ? (
-              <Badge variant="warning" small>{t("pages.dashboard.checkWarning")}</Badge>
-            ) : updateState === "updates_available" ? (
-              <Badge variant="warning" small>{t("pages.dashboard.countUpdates", { count: system.updateCount })}</Badge>
-            ) : updateState === "eol" ? null : updateState === "up_to_date" ? (
-              <Badge variant="success" small>{t("pages.dashboard.upToDate")}</Badge>
-            ) : (
-              <Badge variant="muted" small>{t("pages.dashboard.unchecked")}</Badge>
-            )}
-            {updateState === "check_warning" && system.updateCount > 0 && (
-              <Badge variant="warning" small>{t("pages.dashboard.countUpdates", { count: system.updateCount })}</Badge>
-            )}
-            {system.securityCount > 0 && (
-              <Badge variant="danger" small>{t("pages.dashboard.countSecurity", { count: system.securityCount })}</Badge>
-            )}
-            {system.keptBackCount > 0 && (
-              <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
-            )}
-            {system.hidden === 1 && (
-              <Badge variant="muted" small>{t("pages.systemsList.hidden")}</Badge>
-            )}
-            {system.readOnly === 1 && (
-              <span title={t("pages.systemDetail.readOnlyDescription")}>
-                <Badge variant="muted" small>{t("pages.dashboard.readOnly")}</Badge>
-              </span>
-            )}
-            {lifecycleBadge && (
-              <Badge variant={lifecycleBadge.variant} small>{lifecycleBadge.label}</Badge>
-            )}
-            {/* A verified host key is the norm, so only the states that need attention get a badge. */}
-            {system.hostKeyStatus === "needs_approval" && (
-              <Badge variant="info" small>{getHostKeyStatusBadgeLabel(system.hostKeyStatus, t)}</Badge>
-            )}
-            {system.hostKeyStatus === "verification_disabled" && (
-              <Badge variant="warning" small>{getHostKeyStatusBadgeLabel(system.hostKeyStatus, t)}</Badge>
-            )}
-            {proxyJump && (
-              <Badge variant="muted" small>{t("pages.systemsList.viaName", { name: proxyJump.name })}</Badge>
-            )}
-            {(system.packageIssueCount ?? 0) > 0 && (
-              <Badge variant="danger" small>{t("pages.systemsList.pkgIssue")}</Badge>
-            )}
-            {(system.serviceRestartCount ?? 0) > 0 && (
-              <Badge variant="warning" small>{t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}</Badge>
-            )}
-            {system.needsReboot === 1 && (
-              <span className="text-amber-500" title={t("pages.dashboard.rebootRequired")}>
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-              </span>
-            )}
+          <div className="min-w-0 flex-1">
+            <h3 className="font-semibold text-sm truncate" title={system.name}>{system.name}</h3>
+            <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5" title={system.hostname}>
+              {system.hostname}
+              {system.port !== 22 && `:${system.port}`}
+            </p>
           </div>
-          {system.cacheTimestamp && (
-            <AgoLabel
-              timestamp={system.cacheTimestamp}
-              stale={system.isStale}
-              className="text-[10px]"
-            />
+        </div>
+        <p className="system-os truncate text-[13px] text-slate-600 dark:text-slate-300" title={system.osName ?? undefined}>{system.osName}</p>
+        <div className="system-status flex items-center gap-1.5 flex-wrap">
+          {updateState === "upgrading" ? (
+            <Badge variant="info" small>{t("pages.dashboard.upgrading")}</Badge>
+          ) : updateState === "maintaining" ? (
+            <Badge variant="info" small>{t("pages.dashboard.maintaining")}</Badge>
+          ) : updateState === "checking" ? (
+            <Badge variant="muted" small>{t("pages.dashboard.checking")}</Badge>
+          ) : updateState === "unreachable" ? (
+            <Badge variant="danger" small>{t("pages.dashboard.unreachable")}</Badge>
+          ) : updateState === "check_failed" ? (
+            <Badge variant="danger" small>{t("pages.dashboard.checkFailed")}</Badge>
+          ) : updateState === "check_warning" ? (
+            <Badge variant="warning" small>{t("pages.dashboard.checkWarning")}</Badge>
+          ) : updateState === "updates_available" ? (
+            <Badge variant="warning" small>{t("pages.dashboard.countUpdates", { count: system.updateCount })}</Badge>
+          ) : updateState === "eol" ? null : updateState === "up_to_date" ? (
+            <Badge variant="success" small>{t("pages.dashboard.upToDate")}</Badge>
+          ) : (
+            <Badge variant="muted" small>{t("pages.dashboard.unchecked")}</Badge>
+          )}
+          {updateState === "check_warning" && system.updateCount > 0 && (
+            <Badge variant="warning" small>{t("pages.dashboard.countUpdates", { count: system.updateCount })}</Badge>
+          )}
+          {system.securityCount > 0 && (
+            <Badge variant="danger" small>{t("pages.dashboard.countSecurity", { count: system.securityCount })}</Badge>
+          )}
+          {system.keptBackCount > 0 && (
+            <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
+          )}
+          {system.hidden === 1 && (
+            <Badge variant="muted" small>{t("pages.systemsList.hidden")}</Badge>
+          )}
+          {system.readOnly === 1 && (
+            <span title={t("pages.systemDetail.readOnlyDescription")}>
+              <Badge variant="muted" small>{t("pages.dashboard.readOnly")}</Badge>
+            </span>
+          )}
+          {lifecycleBadge && (
+            <Badge variant={lifecycleBadge.variant} small>{lifecycleBadge.label}</Badge>
+          )}
+          {/* A verified host key is the norm, so only the states that need attention get a badge. */}
+          {system.hostKeyStatus === "needs_approval" && (
+            <Badge variant="info" small>{getHostKeyStatusBadgeLabel(system.hostKeyStatus, t)}</Badge>
+          )}
+          {system.hostKeyStatus === "verification_disabled" && (
+            <Badge variant="warning" small>{getHostKeyStatusBadgeLabel(system.hostKeyStatus, t)}</Badge>
+          )}
+          {proxyJump && (
+            <Badge variant="muted" small>{t("pages.systemsList.viaName", { name: proxyJump.name })}</Badge>
+          )}
+          {(system.packageIssueCount ?? 0) > 0 && (
+            <Badge variant="danger" small>{t("pages.systemsList.pkgIssue")}</Badge>
+          )}
+          {(system.serviceRestartCount ?? 0) > 0 && (
+            <Badge variant="warning" small>{t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}</Badge>
+          )}
+          {system.needsReboot === 1 && (
+            <span role="img" aria-label={t("pages.dashboard.rebootRequired")} className="text-amber-600 dark:text-amber-400" title={t("pages.dashboard.rebootRequired")}>
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+            </span>
           )}
         </div>
+        {system.cacheTimestamp && (
+          <span className="system-time">
+            <AgoLabel timestamp={system.cacheTimestamp} stale={system.isStale} />
+          </span>
+        )}
       </Link>
-      <div data-dashboard-system-section-links className="absolute top-3 right-3 flex items-center gap-0.5">
+      <div data-dashboard-system-section-links className="system-shortcuts flex items-center gap-0.5">
         {sectionLinks.map(({ id, label, Icon }) => (
           <Link
             key={id}
             to={`/systems/${system.id}#${id}`}
             title={label}
             aria-label={`${system.name}: ${label}`}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-200 hover:text-blue-600 dark:text-slate-500 dark:hover:bg-slate-600 dark:hover:text-blue-400 transition-colors"
+            className="rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-600 dark:hover:text-blue-400 transition-colors"
           >
             <Icon className="w-4 h-4" />
           </Link>
@@ -538,7 +471,13 @@ export default function Dashboard() {
   const { isUpgrading, removeUpgrading, upgradingSystems, upgradingCount } = useUpgrade();
   const { isReadOnly } = useAuth();
   // Hidden systems come along for the search and Edit mode; everything else uses the visible ones.
-  const { data: allSystems, dataUpdatedAt } = useDashboardSystems(upgradingCount > 0);
+  const {
+    data: allSystems,
+    dataUpdatedAt,
+    isLoading: loadingSystems,
+    isError: systemsFailed,
+    refetch: retrySystems,
+  } = useDashboardSystems(upgradingCount > 0);
   const systems = useMemo(() => allSystems?.filter((s) => s.hidden !== 1), [allSystems]);
   const hasActiveOps = allSystems?.some((s) => s.activeOperation) ?? false;
   const { data: stats } = useDashboardStats(hasActiveOps);
@@ -612,12 +551,6 @@ export default function Dashboard() {
       return params;
     }, { replace: true });
   }, [linkSystems, redirectTarget, setSearchParams]);
-  const hasStatusFilter = parseDashboardSearch(systemSearch).filters.length > 0;
-  const statFilterProps = (filter: DashboardStatusFilter) => ({
-    active: isDashboardStatusFilterActive(systemSearch, filter),
-    hint: t(`pages.dashboard.statHint.${filter}`),
-    onClick: () => setSystemSearch((current) => toggleDashboardStatusFilter(current, filter)),
-  });
   const progress = upgradeAllBatch.isPending && upgradeAllBatch.variables
     ? { total: upgradeAllBatch.variables.length, finished: 0, failed: 0 }
     : trackedBatch.progress.data;
@@ -1058,56 +991,66 @@ export default function Dashboard() {
     </div>
   ) : undefined;
 
+  const systemsPlaceholder = loadingSystems ? (
+    <div role="status" className="flex justify-center gap-2 items-center py-16 text-sm text-slate-600 dark:text-slate-300">
+      <span className="spinner" />
+      {t("pages.dashboard.loadingSystems")}
+    </div>
+  ) : systemsFailed ? (
+    <div role="alert" className="py-16 text-center text-sm">
+      <p className="mb-3">{t("pages.dashboard.systemsFailed")}</p>
+      <button type="button" className="dashboard-tool" onClick={() => void retrySystems()}>
+        {t("pages.dashboard.linkLookupRetry")}
+      </button>
+    </div>
+  ) : null;
+
   return (
     <Layout
       title={t("pages.dashboard.dashboard")}
       actions={
         isReadOnly ? undefined : (
-        <div className="flex items-center gap-2 flex-wrap justify-end">
-          <button
-            onClick={handleRefresh}
-            disabled={disableRefreshAll}
-            className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            {hasRefreshInProgress ? (
-              <span className="flex items-center gap-1.5">
-                <span className="spinner spinner-sm" />
-                {t("pages.dashboard.refreshing")}
-              </span>
-            ) : (
-              t("pages.dashboard.refreshAll")
-            )}
-          </button>
-          <button
-            onClick={() => openUpgradeConfirm()}
-            disabled={disableUpgradeLauncher}
-            className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            {t("pages.dashboard.upgradeAll")}
-          </button>
-        </div>
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            <button
+              onClick={handleRefresh}
+              disabled={disableRefreshAll}
+              title={t(hasRefreshInProgress ? "pages.dashboard.refreshing" : "pages.dashboard.refreshAll")}
+              className="inline-flex items-center gap-2 px-2 sm:px-3 h-[34px] text-sm font-medium rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              {hasRefreshInProgress ? (
+                <span className="flex items-center gap-1.5">
+                  <span className="spinner spinner-sm" />
+                  <span className="max-sm:sr-only">{t("pages.dashboard.refreshing")}</span>
+                </span>
+              ) : (
+                <>
+                  <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+                    <path d="M3 11a9 9 0 0 1 16-5l2 3M21 3v6h-6M21 13a9 9 0 0 1-16 5l-2-3M3 21v-6h6" />
+                  </svg>
+                  <span className="max-sm:sr-only">{t("pages.dashboard.refreshAll")}</span>
+                </>
+              )}
+            </button>
+            <button
+              onClick={() => openUpgradeConfirm()}
+              disabled={disableUpgradeLauncher}
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <svg className="size-4 hidden sm:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+                <path d="M12 20V4m-7 7 7-7 7 7" />
+              </svg>
+              {t("pages.dashboard.upgradeAll")}
+            </button>
+          </div>
         )
       }
     >
-      {/* Stats */}
       {stats && (
-        <div className={`grid grid-cols-2 sm:grid-cols-3 ${getStatsGridClass(stats)} gap-3 mb-6`}>
-          <StatCard label={t("pages.dashboard.totalSystems")} value={stats.total} color="text-slate-700 dark:text-slate-100" hint={t(hasStatusFilter ? "pages.dashboard.statHint.totalClear" : "pages.dashboard.statHint.total")} onClick={hasStatusFilter ? () => setSystemSearch((current) => toggleDashboardStatusFilter(current, null)) : undefined} />
-          <StatCard label={t("pages.dashboard.upToDate2")} value={stats.upToDate} color="text-slate-700 dark:text-slate-100" {...statFilterProps("uptodate")} />
-          <StatCard label={t("pages.dashboard.needUpdates")} value={stats.needsUpdates} color="text-amber-600 dark:text-amber-500" {...statFilterProps("updates")} />
-          {stats.needsReboot > 0 && (
-            <StatCard label={t("pages.dashboard.needsReboot")} value={stats.needsReboot} color="text-amber-600 dark:text-amber-500" {...statFilterProps("reboot")} />
-          )}
-          {stats.servicesNeedRestart > 0 && (
-            <StatCard label={t("pages.dashboard.needServiceRestart")} value={stats.servicesNeedRestart} color="text-amber-600 dark:text-amber-500" {...statFilterProps("restart")} />
-          )}
-          {stats.lifecycleWarnings > 0 && (
-            <StatCard label={t("pages.dashboard.osWarnings")} value={stats.lifecycleWarnings} color="text-amber-600 dark:text-amber-500" {...statFilterProps("os-warning")} />
-          )}
-          <StatCard label={t("pages.dashboard.checkIssues")} value={stats.checkIssues} color="text-amber-600 dark:text-amber-500" {...statFilterProps("issues")} />
-          <StatCard label={t("pages.dashboard.unreachable")} value={stats.unreachable} color="text-red-600 dark:text-red-500" {...statFilterProps("unreachable")} />
-          <StatCard label={t("pages.dashboard.totalUpdates")} value={stats.totalUpdates} color="text-slate-700 dark:text-slate-100" hint={t("pages.dashboard.statHint.totalUpdates")} />
-        </div>
+        <DashboardSummary
+          stats={stats}
+          search={systemSearch}
+          onFilter={(filter) => setSystemSearch((current) => toggleDashboardStatusFilter(current, filter))}
+        />
       )}
 
       {(trackedBatch.batchId || upgradeAllBatch.isPending) && (
@@ -1192,14 +1135,14 @@ export default function Dashboard() {
           }
           onError={(message) => addToast(message, "danger")}
           renderSystem={(s) => (
-            <SystemCard
+            <SystemEntry
               system={s}
               upgrading={!isPostUpgradeRecheck(s.activeOperation) && (isUpgrading(s.id) || !!s.activeOperation?.type?.includes("upgrade"))}
               checking={isPostUpgradeRecheck(s.activeOperation) || isPostAutoremoveRecheck(s.activeOperation) || s.activeOperation?.type === "check" || s.activeOperation?.type === "package_manager_repair"}
             />
           )}
         />
-      ) : linkLookupPanel ?? (
+      ) : linkLookupPanel ?? systemsPlaceholder ?? (
         <div className="text-center py-16">
           <p className="text-slate-500 dark:text-slate-400 mb-4">{t("pages.dashboard.noSystemsConfiguredYet")}</p>
           {!isReadOnly && (

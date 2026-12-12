@@ -23,7 +23,7 @@ export function AgoLabel({
 
   return (
     <span
-      className={`text-[11px] whitespace-nowrap text-slate-500 dark:text-slate-500 ${className}`.trim()}
+      className={`text-[11px] whitespace-nowrap text-slate-500 dark:text-slate-400 ${className}`.trim()}
       title={formatExactDateTime(timestamp, language, dateTimeOptions)}
     >
       {formatTimeAgo(timestamp, t, language, dateTimeOptions)}

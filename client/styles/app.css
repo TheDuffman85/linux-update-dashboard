@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./dashboard.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -7,9 +8,11 @@
 @theme {
   --color-surface: #ffffff;
   --color-surface-hover: var(--color-slate-100);
-  --color-sidebar: #ffffff;
-  --color-sidebar-hover: var(--color-slate-100);
-  --color-sidebar-panel: var(--color-slate-100);
+  --radius-md: 0.3rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --color-sidebar: var(--color-slate-900);
+  --color-sidebar-hover: var(--color-slate-800);
   --color-border: var(--color-slate-200);
 }
 
@@ -17,16 +20,37 @@
 [data-theme="dark"] {
   --color-surface: var(--color-slate-800);
   --color-surface-hover: var(--color-slate-700);
-  --color-sidebar: var(--color-slate-900);
-  --color-sidebar-hover: var(--color-slate-800);
-  --color-sidebar-panel: var(--color-slate-950);
+  --color-sidebar: var(--color-slate-950);
   --color-border: var(--color-slate-700);
+  color-scheme: dark;
 }
 
 html {
-  font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu,
-    Cantarell, sans-serif;
+  font-family: system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+@layer base {
+  button:enabled, [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-blue-500);
+    outline-offset: 2px;
+  }
+
+  :is(input, select, textarea) {
+    accent-color: var(--color-blue-600);
+  }
+
+  thead {
+    @apply bg-slate-50 dark:bg-slate-900/50;
+  }
+
+  th {
+    @apply font-semibold;
+  }
 }
 
 body {

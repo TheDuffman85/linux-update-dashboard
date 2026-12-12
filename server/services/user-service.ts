@@ -6,10 +6,12 @@ import { getConfiguredIssuer } from "../auth/oidc";
 import { isLinkedAccount, isOidcOnlyAccount } from "../auth/password";
 import { normalizeLinkedSsoRole, normalizeUserRole } from "../auth/session";
 import type { UserRole } from "../auth/oidc";
-
-export const USER_PREFERENCE_KEYS = ["language", "time_format"] as const;
-export type UserPreferenceKey = (typeof USER_PREFERENCE_KEYS)[number];
-export type UserPreferences = Partial<Record<UserPreferenceKey, string>>;
+import {
+  isThemePreference,
+  USER_PREFERENCE_KEYS,
+  type UserPreferenceKey,
+  type UserPreferences,
+} from "../../shared/user-preferences";
 
 const LANGUAGE_PREFERENCE_PATTERN = /^(browser|[a-z]{2}(-[a-z]{2})?)$/;
 const TIME_FORMAT_PREFERENCES = new Set(["browser", "12h", "24h"]);
@@ -19,9 +21,11 @@ export function isUserPreferenceKey(key: string): key is UserPreferenceKey {
 }
 
 export function isValidUserPreference(key: UserPreferenceKey, value: string): boolean {
-  return key === "language"
-    ? LANGUAGE_PREFERENCE_PATTERN.test(value)
-    : TIME_FORMAT_PREFERENCES.has(value);
+  switch (key) {
+    case "language": return LANGUAGE_PREFERENCE_PATTERN.test(value);
+    case "time_format": return TIME_FORMAT_PREFERENCES.has(value);
+    case "theme": return isThemePreference(value);
+  }
 }
 
 export function getUserPreferences(userId: number): UserPreferences {
@@ -37,7 +41,7 @@ export function getUserPreferences(userId: number): UserPreferences {
   return preferences;
 }
 
-/** Saves the given preferences; `null` removes one so the instance default applies again. */
+/** Saves the given preferences; `null` removes an account override. */
 export function setUserPreferences(
   userId: number,
   changes: Partial<Record<UserPreferenceKey, string | null>>,
