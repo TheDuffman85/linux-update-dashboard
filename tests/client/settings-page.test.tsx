@@ -386,6 +386,10 @@ describe("Settings page", () => {
     expect(html).toContain('id="settings-panel-account"');
     expect(html).toContain("Preferences");
     expect(html).toContain("Instance default (Deutsch)");
+    expect(html).toContain('for="account-theme"');
+    expect(html).toContain("Follow system theme");
+    expect(html).toContain("Light theme");
+    expect(html).toContain("Dark theme");
     expect(html).toContain("Change Password");
     expect(html).toContain("Two-factor authentication");
     // Authentication keeps only the sign-in configuration.
@@ -407,6 +411,7 @@ describe("Settings page", () => {
     for (const tab of [undefined, "general", "users", "authentication", "api-tokens"]) {
       const html = renderSettings(tab);
       expect(html).toMatch(/id="settings-tab-account"[^>]*aria-selected="true"/);
+      expect(html).toContain('id="account-theme"');
       expect(html).not.toContain('id="settings-tab-general"');
       expect(html).not.toContain('id="settings-tab-users"');
       expect(html).not.toContain("Activity History");

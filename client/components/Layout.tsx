@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Sidebar } from "./Sidebar";
 import { Toast } from "./Toast";
 import { useToast } from "../context/ToastContext";
@@ -6,6 +6,16 @@ import { useUpgrade } from "../context/UpgradeContext";
 import { useI18n } from "../lib/i18n";
 
 type LayoutWidth = "default" | "wide" | "full";
+
+const COLLAPSED_KEY = "ludash.sidebar.collapsed";
+
+function readCollapsedPreference() {
+  try {
+    return window.localStorage.getItem(COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 const contentWidthClass: Record<LayoutWidth, string> = {
   default: "max-w-[1200px]",
@@ -25,18 +35,44 @@ export function Layout({ children, title, titleActions, actions, contentWidth = 
   const { upgradingCount } = useUpgrade();
   const { t } = useI18n();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsedPreference);
+
+  function toggleCollapsed() {
+    setCollapsed(!collapsed);
+    try {
+      window.localStorage.setItem(COLLAPSED_KEY, String(!collapsed));
+    } catch {
+      // The button still works when browser storage is blocked.
+    }
+  }
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const desktop = window.matchMedia("(min-width: 48rem)");
+    const close = () => setSidebarOpen(false);
+    desktop.addEventListener("change", close);
+    return () => desktop.removeEventListener("change", close);
+  }, [sidebarOpen]);
 
   return (
-    <div className="flex min-h-screen">
-      <Sidebar open={sidebarOpen} onToggle={() => setSidebarOpen(!sidebarOpen)} />
-      <main className="flex-1 ml-0 md:ml-60 min-w-0">
+    <div className={`flex min-h-screen ${collapsed ? "[--sidebar-width:4rem]" : "[--sidebar-width:15rem]"}`}>
+      <Sidebar
+        open={sidebarOpen}
+        onToggle={() => setSidebarOpen(!sidebarOpen)}
+        collapsed={collapsed}
+        onToggleCollapsed={toggleCollapsed}
+      />
+      <main inert={sidebarOpen} className="flex-1 md:ms-(--sidebar-width) min-w-0 motion-safe:transition-[margin-inline-start] duration-300">
         {/* Desktop: single-row header */}
-        <header className="sticky top-0 z-10 bg-white/80 dark:bg-slate-800/80 backdrop-blur border-b border-border px-4 md:px-6 py-3">
+        <header className="sticky top-0 z-10 bg-surface border-b border-border px-4 md:px-7 py-3 md:py-4">
           {/* min-h matches the 34px header buttons, so a page without actions is just as tall. */}
           <div className="flex items-center flex-wrap gap-x-3 gap-y-2 min-h-[34px]">
             <button
               onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="md:hidden p-1.5 -ml-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
+              aria-label={t("components.sidebar.navigation")}
+              aria-expanded={sidebarOpen}
+              aria-controls="app-navigation"
+              className="md:hidden p-1.5 -ms-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 {sidebarOpen ? (
@@ -46,7 +82,7 @@ export function Layout({ children, title, titleActions, actions, contentWidth = 
                 )}
               </svg>
             </button>
-            <h1 className="text-lg font-semibold truncate">{title}</h1>
+            <h1 className="text-xl md:text-2xl tracking-tight font-semibold truncate">{title}</h1>
             {titleActions && <div className="flex items-center shrink-0">{titleActions}</div>}
             {upgradingCount > 0 && (
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 text-xs font-medium pulse-upgrade shrink-0">
@@ -61,10 +97,10 @@ export function Layout({ children, title, titleActions, actions, contentWidth = 
               </div>
             )}
             {/* max-w-full lets actions wider than a phone screen wrap instead of overflowing. */}
-            {actions && <div className="flex items-center gap-2 flex-wrap ml-auto shrink-0 max-w-full">{actions}</div>}
+            {actions && <div className="flex items-center gap-2 flex-wrap ms-auto shrink-0 max-w-full">{actions}</div>}
           </div>
         </header>
-        <div className={`w-full p-4 md:p-6 ${contentWidthClass[contentWidth]}`}>{children}</div>
+        <div className={`w-full p-4 lg:p-7 ${contentWidthClass[contentWidth]}`}>{children}</div>
       </main>
 
       {/* Toast container */}

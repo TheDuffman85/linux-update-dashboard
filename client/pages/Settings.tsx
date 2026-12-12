@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router";
 import QRCode from "qrcode";
+import { THEME_PREFERENCES, type UserPreferences } from "../../shared/user-preferences";
+import { resolveThemePreference } from "../hooks/useTheme";
 import { Layout } from "../components/Layout";
 import { TabPanel, Tabs, type TabItem } from "../components/Tabs";
 import {
@@ -430,10 +432,11 @@ export default function Settings() {
 
   const [form, setForm] = useState<Record<string, string>>({});
   // An empty value follows the instance default from General.
-  const [preferenceForm, setPreferenceForm] = useState({
+  const [preferenceForm, setPreferenceForm] = useState<Required<UserPreferences>>(() => ({
     language: "",
     time_format: "",
-  });
+    theme: resolveThemePreference(settingsResponse?.preferences?.theme),
+  }));
   // The last loaded or saved values tell edited fields apart when the settings reload.
   const loadedFormRef = useRef<Record<string, string>>({});
   const loadedPreferencesRef = useRef(preferenceForm);
@@ -530,6 +533,7 @@ export default function Settings() {
       const loadedPreferences = {
         language: settingsResponse.preferences?.language ?? "",
         time_format: settingsResponse.preferences?.time_format ?? "",
+        theme: resolveThemePreference(settingsResponse.preferences?.theme),
       };
       const previousForm = loadedFormRef.current;
       const previousPreferences = loadedPreferencesRef.current;
@@ -670,6 +674,7 @@ export default function Settings() {
       {
         [LANGUAGE_SETTING_KEY]: saved.language || null,
         [TIME_FORMAT_SETTING_KEY]: saved.time_format || null,
+        theme: saved.theme,
       },
       {
         onSuccess: () => {
@@ -951,7 +956,7 @@ export default function Settings() {
   const inputClass =
     "w-full px-3 py-2 rounded-lg border border-border bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm disabled:cursor-not-allowed disabled:opacity-60";
   const labelClass =
-    "block text-xs font-medium uppercase tracking-wide text-slate-500 mb-1";
+    "block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1";
 
   if (isLoading) {
     return (
@@ -1188,7 +1193,7 @@ export default function Settings() {
             title={t("pages.settings.preferences")}
             description={t("pages.settings.preferencesDescription")}
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 max-w-2xl">
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 max-w-5xl">
               <div>
                 <label htmlFor="account-language" className={labelClass}>
                   {t("pages.settings.language")}
@@ -1253,6 +1258,21 @@ export default function Settings() {
                   </option>
                   <option value="12h">{t("pages.settings.timeFormat.12h")}</option>
                   <option value="24h">{t("pages.settings.timeFormat.24h")}</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="account-theme" className={labelClass}>
+                  {t("pages.settings.theme")}
+                </label>
+                <select
+                  id="account-theme"
+                  value={preferenceForm.theme}
+                  onChange={(e) => setPreferenceForm({ ...preferenceForm, theme: e.target.value })}
+                  className={inputClass}
+                >
+                  {THEME_PREFERENCES.map((theme) => (
+                    <option key={theme} value={theme}>{t(`pages.settings.theme.${theme}`)}</option>
+                  ))}
                 </select>
               </div>
             </div>

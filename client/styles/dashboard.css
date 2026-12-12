@@ -1,0 +1,177 @@
+/* The number of filters varies with the fleet. Let each line share the
+   available width, including when a translation needs a second line. */
+.dashboard-summary {
+  @apply mb-6 flex flex-wrap gap-px rounded-xl border border-border bg-border;
+  overflow: clip;
+  container-type: inline-size;
+}
+
+.dashboard-summary > * {
+  @apply flex flex-col gap-1 bg-surface p-4 text-start text-xs font-medium text-slate-600 dark:text-slate-300;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-summary button {
+  @apply transition-colors hover:bg-blue-50 dark:hover:bg-slate-700 focus-visible:-outline-offset-2;
+}
+
+.dashboard-summary button[aria-pressed="true"] {
+  @apply bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-200;
+  box-shadow: inset 0 -3px var(--color-blue-500);
+}
+
+.summary-value {
+  @apply flex items-center gap-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50;
+}
+
+.summary-value > svg {
+  @apply text-blue-600 dark:text-blue-400;
+}
+
+@container (width < 59rem) {
+  .dashboard-summary > * {
+    @apply flex-row items-center gap-2 px-3 py-2;
+    flex-basis: 30%;
+  }
+
+  .dashboard-summary:has(> :nth-child(8):last-child) > * {
+    flex-basis: 24%;
+  }
+
+  .summary-value {
+    @apply text-lg;
+  }
+
+  .summary-value svg {
+    @apply size-4;
+  }
+}
+
+@container (width < 39rem) {
+  .dashboard-summary > *, .dashboard-summary:has(> :nth-child(8):last-child) > * {
+    flex-basis: 45%;
+  }
+}
+
+.dashboard-tool {
+  @apply inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-border bg-surface px-2 sm:px-3 text-[13px] font-medium text-slate-700 transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200;
+}
+
+.systems-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: 1rem;
+}
+
+.systems-list {
+  @apply rounded-xl border border-border bg-surface divide-y divide-border;
+  container-type: inline-size;
+}
+
+.system-entry {
+  @apply relative bg-surface transition-colors hover:bg-slate-50 dark:hover:bg-slate-700/60;
+}
+
+.systems-grid .system-entry {
+  @apply rounded-xl border;
+}
+
+.systems-list > :first-child .system-entry {
+  @apply rounded-t-xl;
+}
+
+.systems-list > :last-child .system-entry {
+  @apply rounded-b-xl;
+}
+
+.systems-list .system-entry.border-dashed {
+  @apply border;
+}
+
+/* Cards and narrow rows share the stacked arrangement. Reserve space for
+   shortcuts only on the name line, leaving the hostname and badges free. */
+.system-link {
+  @apply block p-4;
+  border-radius: inherit;
+}
+
+.system-identity {
+  @apply flex min-w-0 items-start gap-2.5;
+}
+
+.system-identity > span {
+  @apply mt-1;
+}
+
+.system-identity h3 {
+  padding-inline-end: 6.5rem;
+}
+
+:where(.system-entry:has([data-custom-links-menu])) .system-identity h3 {
+  padding-inline-end: 8.5rem;
+}
+
+.system-os {
+  @apply ms-5 mt-0.5;
+}
+
+.system-status {
+  @apply mt-3 min-w-0;
+  overflow-wrap: anywhere;
+}
+
+.system-time {
+  @apply block mt-1.5;
+}
+
+.system-shortcuts {
+  @apply absolute end-2 top-2.5;
+}
+
+/* Size rows to their container, accounting for the sidebar and group accents. */
+@container (min-width: 31rem) {
+  .systems-list .system-entry {
+    @apply flex items-center;
+  }
+
+  .systems-list .system-link {
+    @apply grid flex-1 min-w-0 items-center gap-4 py-3.5;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 2fr) 7rem;
+  }
+
+  .systems-list .system-identity h3 {
+    padding-inline-end: 0;
+  }
+
+  .system-os, .system-status, .system-time {
+    margin: 0;
+  }
+
+  .system-time {
+    @apply text-end;
+  }
+
+  .system-shortcuts {
+    @apply static justify-end pe-3;
+    width: 9.25rem;
+  }
+}
+
+@container (31rem <= width < 50rem) {
+  .systems-list .system-link {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    row-gap: 0.125rem;
+  }
+
+  .system-os {
+    grid-area: 2 / 1;
+    margin-inline-start: 1.25rem;
+  }
+
+  .system-time {
+    @apply text-start;
+    grid-area: 2 / 2;
+  }
+}

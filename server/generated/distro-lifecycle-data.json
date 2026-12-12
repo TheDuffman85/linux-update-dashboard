@@ -1,6 +1,6 @@
 {
   "source": "https://endoflife.date/api",
-  "generatedAt": "2026-12-10T22:59:10.486Z",
+  "generatedAt": "2026-12-12T12:57:21.633Z",
   "catalog": {
     "ubuntu": {
       "label": "Ubuntu",
@@ -304,7 +304,7 @@
         },
         {
           "cycle": "43",
-          "eol": "2026-12-01"
+          "eol": "2026-12-02"
         },
         {
           "cycle": "42",

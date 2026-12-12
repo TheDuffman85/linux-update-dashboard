@@ -5,8 +5,8 @@ import {
   isUserPreferenceKey,
   isValidUserPreference,
   setUserPreferences,
-  type UserPreferenceKey,
 } from "../services/user-service";
+import type { UserPreferenceKey } from "../../shared/user-preferences";
 
 type AuthEnv = {
   Variables: {
@@ -21,7 +21,7 @@ accountRouter.get("/preferences", (c) => {
   return c.json({ preferences: getUserPreferences(c.get("user").userId) });
 });
 
-// A null value removes the preference, so the instance default applies again.
+// A null value removes the account override.
 accountRouter.put("/preferences", async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) {

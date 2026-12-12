@@ -9,7 +9,8 @@ import {
   getLanguageLabel,
   useI18n,
 } from "./lib/i18n";
-import { useUpdatePreferences, useUpdateSettings } from "./lib/settings";
+import { useTheme } from "./hooks/useTheme";
+import { useSettingsResponse, useUpdatePreferences, useUpdateSettings } from "./lib/settings";
 import { useDocumentBranding } from "./lib/branding";
 import { useCustomLinksEnabled } from "./lib/custom-links";
 import { quoteDashboardSearchText } from "./lib/dashboard-search";
@@ -171,6 +172,8 @@ export default function App() {
   const { loading, setupRequired, user, backendUnavailable } = useAuth();
   const { t } = useI18n();
   const pageTopRef = useRef<HTMLDivElement | null>(null);
+  const { data: settings } = useSettingsResponse(Boolean(user));
+  useTheme(user ? settings?.preferences?.theme : undefined);
   useDocumentBranding();
 
   if (loading) {

@@ -45,7 +45,7 @@ A self-hosted web app for managing Linux package updates across multiple servers
 - **Authentication:** password login with optional TOTP, passkeys/WebAuthn, OpenID Connect SSO, local users with admin or read-only roles, and API tokens with per-token permissions for external integrations.
 - **Localized UI:** Arabic, English, German, French, Hindi, Japanese, Portuguese, Spanish, Russian, and Chinese with browser-language detection.
 - **Branding:** replace the application name, light and dark mode logos, and colors shown in the sidebar, browser tab, sign-in page, and authenticator apps from **Settings > Branding**. Accent color and neutral tone can be set separately for light and dark mode, with a live preview and a low-contrast warning.
-- **Operator-friendly UI:** light, dark, or system-following theme, activity history, real-time command output, dashboard status summaries with `is:` search filters, quick links from dashboard cards to a system's updates, packages, and activity, [custom links](#custom-links) from each system to your other tools, [links to systems by hostname](#linking-to-systems), version/build info, and Docker-ready production packaging.
+- **Operator-friendly UI:** light, dark, or system-following theme, activity history, real-time command output, dashboard status summaries with `is:` search filters, quick links from the dashboard to a system's updates, packages, and activity, [custom links](#custom-links) from each system to your other tools, [links to systems by hostname](#linking-to-systems), version/build info, and Docker-ready production packaging.
 
 ## Screenshots
 
@@ -423,7 +423,7 @@ Values are URL-encoded, so a system's name cannot add to or change the URL aroun
 - **On every system:** star the link on the **Custom links** page. It is then offered on all systems, including ones you add later.
 - **On one system:** open the menu of the edit button, on the system page or on a dashboard card in edit mode, choose **Custom links**, and tick the links. Starred links are always ticked there: a link on all systems cannot be left out of one.
 
-The links button next to the edit button on the system page, and next to the activity shortcut on each dashboard card, lists a system's links, each opening in a new tab. Drag the links on the **Custom links** page to change the order they are listed in. To give one system its own order, drag them in its **Custom links** dialog instead. Links added later go at the end, and **Use default order** there makes the system follow the page again. It is left out when the system offers none. Read-only users see and open the links but cannot change them. A duplicated system gets the same links as its source. API tokens cannot manage links; with the `systems:edit` permission they can choose a system's links.
+The links button next to the edit button on the system page, and next to the activity shortcut on each dashboard row or card, lists a system's links, each opening in a new tab. Drag the links on the **Custom links** page to change the order they are listed in. To give one system its own order, drag them in its **Custom links** dialog instead. Links added later go at the end, and **Use default order** there makes the system follow the page again. It is left out when the system offers none. Read-only users see and open the links but cannot change them. A duplicated system gets the same links as its source. API tokens cannot manage links; with the `systems:edit` permission they can choose a system's links.
 
 Custom links are on by default. To turn them off, clear **Custom links** under **Settings > General > Features**. This hides the links buttons, the **Custom links** menu item, and the **Custom links** page. Your links and each system's choices are kept, and they come back when you turn the feature on again.
 
@@ -460,9 +460,9 @@ Usernames from a provider can change and are not proof of ownership, so only tur
 
 To prevent lockouts, administrators cannot change, disable, or delete their own account there, at least one enabled administrator must remain, and while passkeys are the only sign-in method an enabled administrator must keep a passkey. If you are locked out anyway, see [Recovering access](#recovering-access).
 
-**Settings > Profile** is available to every user: language, time format, password, TOTP, passkeys, and the SSO link. Language and time format apply only to your own account; the values under **General** are the defaults for users who have not chosen their own, and the language there is also used for notifications.
+**Settings > Profile** is available to every user: language, time format, theme, password, TOTP, passkeys, and the SSO link. Language and time format apply only to your own account; the values under **General** are the defaults for users who have not chosen their own, and the language there is also used for notifications.
 
-The theme is chosen at the bottom of the sidebar: light, dark, or following the operating system, which is the default. The choice is stored in the browser, not in the account.
+In **Settings > Profile > Preferences**, choose **Follow system theme**, **Light theme**, or **Dark theme** and click **Save**. Your choice follows your account across devices. Until you save a theme, the dashboard uses your previous browser choice or follows the operating system by default.
 
 ### Recovering access
 
@@ -563,6 +563,8 @@ deb-get needs root for every action, including `show`. The generated sudoers fil
 
 ## Dashboard groups and Upgrade All priorities
 
+The dashboard opens in **List view** so you can compare systems by column. Use the view switch beside the search field to choose **Grid view** for individual cards. Your browser remembers the choice. **Edit mode** temporarily switches to the draggable grid.
+
 Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Other system lists, such as the system pickers of schedules and notifications, follow the same order. The **Add System** button beside the search field adds a system. In Edit mode, each card has the system page's actions: an edit button that opens the system's settings, and a menu with **Duplicate**, **Sudoers setup**, **Repository sources**, and **Delete**. A new system goes to the end of **Ungrouped**; a duplicate goes right after the system it was copied from, in the same group and with the same upgrade priority.
 
 Each group, including **Ungrouped**, has an **Upgrade priority** from `0` to `99` (default `1`):
@@ -583,7 +585,7 @@ The **Group badges** toggle adds per-group summaries for up-to-date systems, ava
 
 The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, `is:unreachable`, `is:hidden`, `is:hostkey` (a host key that needs approval or has verification turned off), and `is:pkg-issue` (a package manager issue). Prefix a filter with `-` to exclude those systems. `host:<hostname>` shows the systems whose hostname or `hostname:port` matches exactly, ignoring case.
 
-Hidden systems are left out of the dashboard and its status cards, but a text or `host:` search finds them, and `is:hidden` lists them all. Edit mode shows them too, so they can be grouped, moved, and given an upgrade priority. Their cards have a dashed border. Clicking a status card at the top of the dashboard applies its filter, and hovering a card shows what it counts. The **Needs Reboot**, **Need Service Restart**, and **OS Warnings** cards appear only when at least one system matches.
+Hidden systems are left out of the dashboard and its counts, but a text or `host:` search finds them, and `is:hidden` lists them all. Edit mode shows them too, so they can be grouped, moved, and given an upgrade priority. Their rows and cards have a dashed border. Click a status count at the top of the dashboard to toggle its filter. Hover over the count for a description. **Needs Reboot**, **Need Service Restart**, and **OS Warnings** appear when at least one system matches or the filter is active.
 
 A banner above the systems shows how many systems in your most recent Upgrade All run have finished and how many failed.
 
@@ -593,7 +595,7 @@ Turn on **Read-only system** in a system's settings to only monitor it. The dash
 
 This holds everywhere these actions can start:
 
-- The system page shows a read-only notice and hides the actions; dashboard cards show a **Read-only** badge.
+- The system page shows a read-only notice and hides the actions; dashboard rows and cards show a **Read-only** badge.
 - **Upgrade All**, group upgrades, and the Upgrade All modal leave the system out.
 - Update schedules still refresh it but do not upgrade it. Autoremove, reboot, and custom action schedules skip it and report `skipped N read-only`.
 - Telegram does not offer it for upgrades, and Home Assistant shows its update entity without an install button.
@@ -826,7 +828,7 @@ After an upgrade, running services can keep using the old version of a binary or
 
 Detection is off by default, because without root it needs a sudoers rule (see below). Without that rule, sudo refuses the scan on every refresh and logs each refusal, and many distributions mail root about it. Turn it on with **Enable** in the notice on the system page, or with **Detect services that need a restart** in the system's settings. The notice can be dismissed for one system, or for all systems with **Dismiss for all systems**; **Settings > General > Offer service restart detection** shows it again. Turning detection off discards the system's list.
 
-The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. The same change on a jump host discards the lists of every system that connects through it, and a refresh that was running through the old route is dropped. Dashboard cards show the count, and `is:restart` filters for these systems.
+The system page lists the flagged services with their processes and replaced files, and **Restart selected** restarts up to 50 of them with `systemctl try-restart` or `rc-service --ifstarted <name> restart`. Both restart only services that are still running, so a service stopped since the last scan stays stopped. Each service restarts in its own command, so one failure or timeout does not stop the others. System info is collected again afterwards. If that check does not finish, the list is marked out of date and restarts are blocked until the next refresh. Changing a system's host, port, user, ProxyJump, or trusted host key discards its list, because the entry may now reach a different machine. The same change on a jump host discards the lists of every system that connects through it, and a refresh that was running through the old route is dropped. Dashboard rows and cards show the count, and `is:restart` filters for these systems.
 
 Some services are listed but not preselected or counted, because a restart can drop sessions, networking, containers, guests, or cluster membership: D-Bus, `systemd-logind`, gettys, `user@` units, display managers, network services, Docker, containerd, Podman, libvirt, LXC, Proxmox cluster and HA services, Corosync, and `unattended-upgrades`. Edit the **Skip list** on the system page to change this per system. Patterns accept `*` and `?`, and the `.service` suffix is optional. When systemd itself (PID 1) or a process outside a service uses replaced files, the page says so; reboot, or run `systemctl daemon-reexec` for systemd.
 

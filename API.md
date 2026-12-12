@@ -410,11 +410,11 @@ Available to every signed-in user, including read-only users, but not to API tok
 
 | Method | Endpoint                   | Description                                                                 |
 | ------ | -------------------------- | --------------------------------------------------------------------------- |
-| GET    | `/api/account/preferences` | The user's own `language` and `time_format`; missing keys use the defaults. |
-| PUT    | `/api/account/preferences` | Save `{ "language": "de", "time_format": "24h" }`. `null` removes a value.  |
+| GET    | `/api/account/preferences` | The user's own `language`, `time_format`, and `theme` overrides. |
+| PUT    | `/api/account/preferences` | Save `{ "language": "de", "time_format": "24h", "theme": "dark" }`. `null` removes a value.  |
 
 `language` is `browser` or a language code, and `time_format` is `browser`,
-`12h`, or `24h`.
+`12h`, or `24h`. The `theme` preference accepts `system`, `light`, or `dark`.
 
 ## Users
 

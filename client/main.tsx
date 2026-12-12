@@ -5,7 +5,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider } from "./context/AuthContext";
 import { ToastProvider } from "./context/ToastContext";
 import { UpgradeProvider } from "./context/UpgradeContext";
-import { ThemeProvider } from "./hooks/useTheme";
 import { I18nProvider } from "./lib/i18n";
 import { DateTimeProvider } from "./lib/date-time";
 import App from "./App";
@@ -25,19 +24,17 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <ThemeProvider>
-          <AuthProvider>
-            <I18nProvider>
-              <DateTimeProvider>
-                <ToastProvider>
-                  <UpgradeProvider>
-                    <App />
-                  </UpgradeProvider>
-                </ToastProvider>
-              </DateTimeProvider>
-            </I18nProvider>
-          </AuthProvider>
-        </ThemeProvider>
+        <AuthProvider>
+          <I18nProvider>
+            <DateTimeProvider>
+              <ToastProvider>
+                <UpgradeProvider>
+                  <App />
+                </UpgradeProvider>
+              </ToastProvider>
+            </DateTimeProvider>
+          </I18nProvider>
+        </AuthProvider>
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>
