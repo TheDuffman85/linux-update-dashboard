@@ -782,6 +782,8 @@
   "pages.schedules.type.refresh": "Aktualisieren",
   "pages.schedules.type.reboot": "Neustart",
   "pages.schedules.type.update": "Update",
+  "pages.scripts.actions": "Aktionen",
+  "pages.scripts.commandsFor": "Befehle für {name}",
   "pages.scripts.allManagers": "Alle Manager",
   "pages.scripts.allSources": "Alle Quellen",
   "pages.scripts.allTypes": "Alle Typen",

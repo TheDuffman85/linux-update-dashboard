@@ -782,6 +782,8 @@
   "pages.schedules.type.refresh": "रिफ्रेश",
   "pages.schedules.type.reboot": "रीबूट",
   "pages.schedules.type.update": "अपडेट",
+  "pages.scripts.actions": "कार्रवाइयां",
+  "pages.scripts.commandsFor": "{name} के कमांड",
   "pages.scripts.allManagers": "सभी मैनेजर",
   "pages.scripts.allSources": "सभी स्रोत",
   "pages.scripts.allTypes": "सभी प्रकार",

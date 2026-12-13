@@ -782,6 +782,8 @@
   "pages.schedules.type.refresh": "刷新",
   "pages.schedules.type.reboot": "重启",
   "pages.schedules.type.update": "更新",
+  "pages.scripts.actions": "操作",
+  "pages.scripts.commandsFor": "{name} 的命令",
   "pages.scripts.allManagers": "所有管理器",
   "pages.scripts.allSources": "所有来源",
   "pages.scripts.allTypes": "所有类型",
