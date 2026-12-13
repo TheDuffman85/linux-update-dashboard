@@ -665,6 +665,8 @@ Webhook delivery defaults to a 10-second timeout, 2 retries, and a 30-second ret
 
 The **Scripts** page exposes the SSH command templates for package-manager detection, update checks, installed-package inventory, package details, issue repair, autoremove, upgrades, selected-package upgrades, system info, reboots, service restarts, pre- and post-upgrade scripts, and custom actions.
 
+Use the list and grid buttons beside the search field to switch between rows and cards. Your browser remembers the Scripts view separately from the dashboard. Cards show all steps and commands. In list view, expand a row to see its steps. You can copy individual commands in either view. Search includes step labels and commands even when the rows are collapsed.
+
 Importable custom package-manager bundles live in [`examples/`](examples/), including a [Docker Compose example](examples/docker-compose-package-manager.json). The Docker Compose example treats services as packages: checks pull images into the local Docker cache and compare them with running containers, while upgrade operations recreate all or selected services. Configure its project path after importing it; the SSH user must be allowed to run Docker. Import the bundle under additional package-manager keys to manage multiple Compose projects on the same system.
 
 - Built-in scripts for APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, system-info, reboot, and restart services are read-only and can be copied. Update checks and installed-package lists for built-in package managers keep the built-in parser, even after you edit the commands of a copy, so the edited commands must print the same format.

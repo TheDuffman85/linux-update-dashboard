@@ -4,8 +4,10 @@ import { Layout } from "../components/Layout";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ViewToggle } from "../components/ViewToggle";
+import { useStoredFlag } from "../hooks/useStoredFlag";
 import { SearchField } from "../components/SearchField";
-import { CopyableCodeBlock, CopyButton } from "../components/CopyableCodeBlock";
+import { CopyButton } from "../components/CopyableCodeBlock";
 import { useToast } from "../context/ToastContext";
 import { highlightShell } from "../lib/shell-highlight";
 import {
@@ -41,6 +43,7 @@ import {
 } from "../lib/package-manager-configs";
 import { useI18n } from "../lib/i18n";
 import { filterBySearch } from "../lib/list-search";
+import { ScriptListHeader, ScriptRow } from "../components/scripts/ScriptRow";
 import { OutputRulesSection } from "../components/scripts/OutputRulesSection";
 import {
   buildOutputRules,
@@ -509,17 +512,6 @@ function copyScriptDraft(script: ScriptDefinition, t: Translate): ScriptDefiniti
   };
 }
 
-function commandUsesSudo(command: string): boolean {
-  return /\{\{sudo:/i.test(command) ||
-    /\bsudo\s/.test(command) ||
-    /\bsudo -S\b/.test(command) ||
-    /command -v sudo/.test(command);
-}
-
-function scriptUsesSudo(script: ScriptDefinition): boolean {
-  return script.steps.some((step) => commandUsesSudo(step.command));
-}
-
 function formatUsageOperation(usage: ScriptUsage, t: Translate): string {
   const [manager, operation] = usage.operationKey.split("/");
   const operationKey = OPERATION_LABEL_KEYS[(operation || usage.operationKey) as ScriptOperation];
@@ -593,7 +585,7 @@ function UsageBadge({
         {label}
       </button>
       {open && (
-        <div className="absolute left-0 top-full z-20 mt-2 w-max max-w-xs rounded-lg border border-border bg-white p-2 text-xs shadow-lg dark:bg-slate-900">
+        <div className="absolute start-0 top-full z-20 mt-2 hidden w-max max-w-xs @4xl:block rounded-lg border border-border bg-white p-2 text-xs shadow-lg dark:bg-slate-900">
           <div className="mb-1 font-medium text-slate-700 dark:text-slate-200">
             {summary}
           </div>
@@ -620,46 +612,6 @@ function parseExitCodes(value: string, t: Translate): number[] | undefined {
 
 async function formatShellScript(command: string): Promise<string> {
   return formatScriptCommand(command);
-}
-
-function ShellCodeBlock({
-  code,
-  className = "",
-}: {
-  code: string;
-  className?: string;
-}) {
-  const [displayCode, setDisplayCode] = useState(code);
-
-  useEffect(() => {
-    let cancelled = false;
-    setDisplayCode(code);
-    if (!code.trim()) return;
-
-    formatShellScript(code)
-      .then((formatted) => {
-        if (!cancelled) setDisplayCode(formatted);
-      })
-      .catch(() => {
-        if (!cancelled) setDisplayCode(code);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [code]);
-
-  const highlighted = useMemo(() => highlightShell(displayCode), [displayCode]);
-  return (
-    <CopyableCodeBlock
-      text={displayCode}
-      className={`script-code max-h-64 overflow-x-auto overflow-y-auto rounded-lg bg-slate-950 px-3 py-2 text-xs leading-5 whitespace-pre-wrap break-words ${className}`}
-      successMessage="pages.scripts.copiedScriptCommand"
-      expandable
-    >
-      <code dangerouslySetInnerHTML={{ __html: highlighted }} />
-    </CopyableCodeBlock>
-  );
 }
 
 function ShellCommandEditor({
@@ -935,11 +887,6 @@ function RuntimeBehaviorPanel({
       )}
     </section>
   );
-}
-
-function readPackageManagersPanelOpen(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.localStorage.getItem(PACKAGE_MANAGERS_PANEL_STORAGE_KEY) === "1";
 }
 
 function downloadJsonFile(filename: string, value: unknown): void {
@@ -2273,7 +2220,8 @@ export default function Scripts() {
   const [managerFilter, setManagerFilter] = useState("all");
   const [search, setSearch] = useState("");
   const importInputRef = useRef<HTMLInputElement | null>(null);
-  const [packageManagersOpen, setPackageManagersOpen] = useState(readPackageManagersPanelOpen);
+  const [gridView, setGridView] = useStoredFlag("ludash.scripts.grid-view");
+  const [packageManagersOpen, setPackageManagersOpen] = useStoredFlag(PACKAGE_MANAGERS_PANEL_STORAGE_KEY, ["1", "0"]);
   const [editing, setEditing] = useState<ScriptDefinition | null>(null);
   const [showPackageManager, setShowPackageManager] = useState(false);
   const [editingPackageManager, setEditingPackageManager] = useState<CustomPackageManagerDefinition | null>(null);
@@ -2286,13 +2234,6 @@ export default function Scripts() {
   const [packageManagerImportFileName, setPackageManagerImportFileName] = useState<string | null>(null);
   const [copyingScriptId, setCopyingScriptId] = useState<string | null>(null);
   const [defaultingScriptId, setDefaultingScriptId] = useState<string | null>(null);
-
-  useEffect(() => {
-    window.localStorage.setItem(
-      PACKAGE_MANAGERS_PANEL_STORAGE_KEY,
-      packageManagersOpen ? "1" : "0",
-    );
-  }, [packageManagersOpen]);
 
   const scripts = useMemo(() => {
     const all = filterBySearch(data?.scripts ?? [], search, (script) => [
@@ -2675,7 +2616,7 @@ export default function Scripts() {
       {isLoading ? (
         <div className="flex justify-center py-16"><span className="spinner !w-6 !h-6 text-blue-500" /></div>
       ) : (
-        <div className="space-y-5">
+        <div className="@container space-y-5">
           <PackageManagersPanel
             managers={managedPackageManagers}
             open={packageManagersOpen}
@@ -2688,8 +2629,13 @@ export default function Scripts() {
             }}
           />
 
-          <div className="flex flex-wrap gap-2">
-            <select value={managerFilter} onChange={(e) => setManagerFilter(e.target.value)} className={inputClass + " max-w-52"}>
+          <div className="grid grid-cols-2 gap-2 @lg:grid-cols-3 @3xl:grid-cols-[repeat(3,min(18%,13rem))_minmax(0,1fr)]">
+            <select
+              aria-label={t("pages.scripts.allManagers")}
+              value={managerFilter}
+              onChange={(e) => setManagerFilter(e.target.value)}
+              className={inputClass}
+            >
               <option value="all">{t("pages.scripts.allManagers")}</option>
               {managedPackageManagers.map((manager) => (
                 <option key={manager.name} value={manager.name}>
@@ -2697,27 +2643,43 @@ export default function Scripts() {
                 </option>
               ))}
             </select>
-            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)} className={inputClass + " max-w-52"}>
+            <select
+              aria-label={t("pages.scripts.allTypes")}
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+              className={inputClass}
+            >
               <option value="all">{t("pages.scripts.allTypes")}</option>
               <option value="package_manager">{t("pages.scripts.packageManager")}</option>
               <option value="system">{t("pages.scripts.system")}</option>
             </select>
-            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)} className={inputClass + " max-w-52"}>
+            <select
+              aria-label={t("pages.scripts.allSources")}
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}
+              className={`${inputClass} col-span-full @lg:col-span-1`}
+            >
               <option value="all">{t("pages.scripts.allSources")}</option>
               <option value="builtin">{t("pages.scripts.builtIn")}</option>
               <option value="custom">{t("pages.scripts.custom")}</option>
             </select>
-            <SearchField
-              value={search}
-              onChange={setSearch}
-              label={t("pages.scripts.search")}
-              clearLabel={t("pages.scripts.clearSearch")}
-            />
+            <div className="col-span-full flex items-center justify-between gap-2 @3xl:col-span-1">
+              <SearchField
+                value={search}
+                onChange={setSearch}
+                label={t("pages.scripts.search")}
+                clearLabel={t("pages.scripts.clearSearch")}
+              />
+              <ViewToggle gridView={gridView} onChange={setGridView} />
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <div className={gridView && scripts.length > 0
+            ? "grid grid-cols-1 xl:grid-cols-2 gap-4"
+            : "divide-y divide-border rounded-xl border border-border bg-surface"
+          }>
             {scripts.length === 0 && (
-              <div className="xl:col-span-2 rounded-lg border border-border p-6 text-sm text-slate-500 dark:text-slate-400">
+              <div className="p-6 text-sm text-slate-500 dark:text-slate-400">
                 <div>{t(search.trim() ? "pages.scripts.noSearchMatches" : "pages.scripts.noScriptsMatchTheseFilters")}</div>
                 {sourceFilter === "custom" && (
                   <button
@@ -2737,121 +2699,22 @@ export default function Scripts() {
                 )}
               </div>
             )}
+            {!gridView && scripts.length > 0 && <ScriptListHeader count={scripts.length} />}
             {scripts.map((script) => (
-              <div key={script.id} className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-semibold truncate">{script.name}</h2>
-                      <Badge variant={script.readonly ? "muted" : "info"} small>{script.readonly ? t("pages.scripts.builtIn2") : t("pages.scripts.custom2")}</Badge>
-                      {script.isDefault ? (
-                        <Badge variant="success" small>
-                          {script.operation === "custom_action" ? t("pages.scripts.allSystems") : t("pages.scripts.default")}
-                        </Badge>
-                      ) : null}
-                      {script.pkgManager ? <Badge variant="muted" small>{script.pkgManager}</Badge> : null}
-                      {scriptUsesSudo(script) ? <Badge variant="warning" small>sudo</Badge> : null}
-                      {script.outputRules?.length
-                        ? <Badge variant="muted" small>{t("pages.scripts.outputRules.count", { rules: script.outputRules.length })}</Badge>
-                        : null}
-                      <UsageBadge
-                        usages={script.usages ?? []}
-                        onOpen={() => setUsageTarget(script)}
-                      />
-                    </div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {t(OPERATION_LABEL_KEYS[script.operation])} · {script.description || t("pages.scripts.noDescription")}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 gap-2">
-                    {!script.readonly && (
-                      <button
-                        type="button"
-                        onClick={() => toggleScriptDefault(script)}
-                        disabled={defaultingScriptId === script.id}
-                        className={`p-1.5 rounded transition-colors disabled:cursor-wait disabled:opacity-50 ${
-                          script.isDefault
-                            ? "text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-900/20"
-                            : "text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-700"
-                        }`}
-                        title={script.operation === "custom_action"
-                          ? script.isDefault ? t("pages.scripts.removeFromAllSystems") : t("pages.scripts.offerOnAllSystems")
-                          : script.isDefault ? t("pages.scripts.clearDefaultScript") : t("pages.scripts.setAsDefaultScript")}
-                        aria-label={script.operation === "custom_action"
-                          ? script.isDefault
-                            ? t("pages.scripts.removeNameFromAllSystems", { name: script.name })
-                            : t("pages.scripts.offerNameOnAllSystems", { name: script.name })
-                          : script.isDefault ? t("pages.scripts.clearNameAsDefault", { name: script.name }) : t("pages.scripts.setNameAsDefault", { name: script.name })}
-                        aria-pressed={script.isDefault ?? false}
-                      >
-                        {defaultingScriptId === script.id ? (
-                          <span className="spinner spinner-sm" />
-                        ) : (
-                          <svg
-                            className="w-4 h-4"
-                            fill={script.isDefault ? "currentColor" : "none"}
-                            stroke="currentColor"
-                            viewBox="0 0 24 24"
-                            aria-hidden="true"
-                          >
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth={2}
-                              d="M11.48 3.5a.6.6 0 011.04 0l2.28 4.62a.6.6 0 00.45.33l5.1.74a.6.6 0 01.33 1.02l-3.69 3.6a.6.6 0 00-.17.53l.87 5.08a.6.6 0 01-.87.63l-4.56-2.4a.6.6 0 00-.56 0l-4.56 2.4a.6.6 0 01-.87-.63l.87-5.08a.6.6 0 00-.17-.53l-3.69-3.6a.6.6 0 01.33-1.02l5.1-.74a.6.6 0 00.45-.33L11.48 3.5z"
-                            />
-                          </svg>
-                        )}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(script)}
-                      disabled={copyingScriptId === script.id}
-                      className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-wait transition-colors"
-                      title={t("pages.scripts.copyScript")}
-                    >
-                      {copyingScriptId === script.id ? (
-                        <span className="spinner spinner-sm" />
-                      ) : (
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                      </svg>
-                      )}
-                    </button>
-                    {!script.readonly && (
-                      <>
-                        <button
-                          onClick={() => setEditing(script)}
-                          className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                          title={t("pages.scripts.editScript")}
-                        >
-                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                          </svg>
-                        </button>
-                        <button
-                          onClick={() => setDeleteTarget(script)}
-                          className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500 transition-colors"
-                          title={t("pages.scripts.deleteScript")}
-                        >
-                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                          </svg>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <div className="mt-4 space-y-3">
-                  {script.steps.map((step, index) => (
-                    <div key={`${script.id}-${index}`}>
-                      <div className="mb-1 text-xs font-medium text-slate-500">{step.label}</div>
-                      <ShellCodeBlock code={step.command} />
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <ScriptRow
+                key={script.id}
+                gridView={gridView}
+                script={script}
+                operation={t(OPERATION_LABEL_KEYS[script.operation])}
+                manager={packageManagerOptions.find((manager) => manager.name === script.pkgManager)?.label}
+                assignments={<UsageBadge usages={script.usages ?? []} onOpen={() => setUsageTarget(script)} />}
+                defaulting={defaultingScriptId === script.id}
+                copying={copyingScriptId === script.id}
+                onToggleDefault={() => toggleScriptDefault(script)}
+                onCopy={() => handleCopy(script)}
+                onEdit={() => setEditing(script)}
+                onDelete={() => setDeleteTarget(script)}
+              />
             ))}
           </div>
         </div>

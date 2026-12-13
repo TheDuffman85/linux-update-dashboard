@@ -782,6 +782,8 @@
   "pages.schedules.type.refresh": "تحديث",
   "pages.schedules.type.reboot": "إعادة التشغيل",
   "pages.schedules.type.update": "ترقية",
+  "pages.scripts.actions": "الإجراءات",
+  "pages.scripts.commandsFor": "أوامر {name}",
   "pages.scripts.allManagers": "كل المديرين",
   "pages.scripts.allSources": "كل المصادر",
   "pages.scripts.allTypes": "كل الأنواع",

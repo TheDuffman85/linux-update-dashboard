@@ -8,6 +8,8 @@ import {
 import type { DashboardGroup, System } from "../../lib/systems";
 import { getDashboardGroupScript } from "../../lib/group-scripts";
 import { useI18n } from "../../lib/i18n";
+import { ViewToggle } from "../ViewToggle";
+import { useStoredFlag } from "../../hooks/useStoredFlag";
 import { Badge } from "../Badge";
 import { filterDashboardSystems } from "../../lib/dashboard-search";
 import { SystemActionsMenu, type SystemAction } from "../systems/SystemActions";
@@ -65,24 +67,6 @@ function readCollapsedGroups(): Set<string> {
     );
   } catch {
     return new Set();
-  }
-}
-
-function readStoredFlag(key: string): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    return window.localStorage.getItem(key) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function persistStoredFlag(key: string, value: boolean): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(key, String(value));
-  } catch {
-    // The preference still applies for this session when storage is unavailable.
   }
 }
 
@@ -281,7 +265,7 @@ export function DashboardSystemGroups({
   const { t } = useI18n();
   const searchActive = search.trim().length > 0;
   const editMode = canEdit && requestedEditMode && !searchActive;
-  const [gridView, setGridView] = useState(() => readStoredFlag(GRID_VIEW_STORAGE_KEY));
+  const [gridView, setGridView] = useStoredFlag(GRID_VIEW_STORAGE_KEY);
   // Editing always uses the draggable grid, without changing the saved view.
   const layoutClass = editMode || gridView ? "systems-grid" : "systems-list";
   const [localGroups, setLocalGroups] = useState<DashboardGroup[]>(groups);
@@ -292,12 +276,8 @@ export function DashboardSystemGroups({
   const [localSystems, setLocalSystems] = useState<System[]>(systems);
   const [collapsedGroups, setCollapsedGroups] =
     useState<Set<string>>(readCollapsedGroups);
-  const [groupBadgesEnabled, setGroupBadgesEnabled] = useState(() =>
-    readStoredFlag(GROUP_BADGES_STORAGE_KEY),
-  );
-  const [groupUpgradeEnabled, setGroupUpgradeEnabled] = useState(() =>
-    readStoredFlag(GROUP_UPGRADE_STORAGE_KEY),
-  );
+  const [groupBadgesEnabled, setGroupBadgesEnabled] = useStoredFlag(GROUP_BADGES_STORAGE_KEY);
+  const [groupUpgradeEnabled, setGroupUpgradeEnabled] = useStoredFlag(GROUP_UPGRADE_STORAGE_KEY);
   const [
     savingUpgradeAllPreselectionSystemIds,
     setSavingUpgradeAllPreselectionSystemIds,
@@ -418,18 +398,6 @@ export function DashboardSystemGroups({
       else next.add(section.key);
     }
     persistCollapsedGroups(next);
-  };
-
-  const toggleGroupBadges = () => {
-    const next = !groupBadgesEnabled;
-    setGroupBadgesEnabled(next);
-    persistStoredFlag(GROUP_BADGES_STORAGE_KEY, next);
-  };
-
-  const toggleGroupUpgrade = () => {
-    const next = !groupUpgradeEnabled;
-    setGroupUpgradeEnabled(next);
-    persistStoredFlag(GROUP_UPGRADE_STORAGE_KEY, next);
   };
 
   const beginDrag = (event: DragEvent, item: DragItem) => {
@@ -1628,7 +1596,7 @@ export function DashboardSystemGroups({
               type="button"
               role="switch"
               aria-checked={groupBadgesEnabled}
-              onClick={toggleGroupBadges}
+              onClick={() => setGroupBadgesEnabled(!groupBadgesEnabled)}
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-blue-200 bg-white/80 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-white dark:border-blue-800 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-900"
             >
               <span
@@ -1647,7 +1615,7 @@ export function DashboardSystemGroups({
               type="button"
               role="switch"
               aria-checked={groupUpgradeEnabled}
-              onClick={toggleGroupUpgrade}
+              onClick={() => setGroupUpgradeEnabled(!groupUpgradeEnabled)}
               title={t("pages.dashboard.groupUpgradeHelp")}
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-blue-200 bg-white/80 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-white dark:border-blue-800 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-900"
             >
@@ -1687,29 +1655,7 @@ export function DashboardSystemGroups({
             </button>
           )}
           {!editMode && (
-            <div className="inline-flex rounded-lg bg-surface border border-border p-0.5">
-              {[false, true].map((grid) => {
-                const label = t(grid ? "pages.dashboard.gridView" : "pages.dashboard.listView");
-                return (
-                  <button
-                    key={String(grid)}
-                    type="button"
-                    title={label}
-                    aria-label={label}
-                    aria-pressed={gridView === grid}
-                    onClick={() => {
-                      setGridView(grid);
-                      persistStoredFlag(GRID_VIEW_STORAGE_KEY, grid);
-                    }}
-                    className="p-2 rounded text-slate-500 hover:bg-surface-hover dark:text-slate-400 aria-pressed:bg-slate-100 aria-pressed:text-slate-900 dark:aria-pressed:bg-slate-700 dark:aria-pressed:text-white"
-                  >
-                    <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinejoin="round" strokeLinecap="round" strokeWidth="2" aria-hidden="true">
-                      <path d={grid ? "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" : "M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1"} />
-                    </svg>
-                  </button>
-                );
-              })}
-            </div>
+            <ViewToggle gridView={gridView} onChange={setGridView} />
           )}
           {!flatMode && !editMode && displayedSections.length > 1 && (
             <button

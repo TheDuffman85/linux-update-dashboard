@@ -66,6 +66,7 @@ vi.mock("../../client/components/ConfirmDialog", () => ({
 }));
 
 import Scripts, { PackageManagerEditor, ScriptEditor } from "../../client/pages/Scripts";
+import { ScriptCommands } from "../../client/components/scripts/ScriptRow";
 import type { CustomPackageManagerBundle, ScriptDefinition } from "../../client/lib/scripts";
 
 function renderEditor(script: ScriptDefinition): string {
@@ -275,7 +276,7 @@ describe("Scripts page", () => {
     expect(html).toContain("sudo");
   });
 
-  test("caps script command previews with internal scrolling", () => {
+  test("shows the script summary and actions without rendering commands on initial load", () => {
     mockUseScripts.mockReturnValue({
       data: {
         scripts: [
@@ -301,7 +302,65 @@ describe("Scripts page", () => {
 
     const html = renderToStaticMarkup(<Scripts />);
 
-    expect(html).toContain("script-code max-h-64 overflow-x-auto overflow-y-auto");
+    expect(html).toContain("Scripts (1)");
+    expect(html).toContain('aria-expanded="false" aria-label="Commands for Collect system information"');
+    expect(html).toContain("Collects system details.");
+    expect(html).toContain('title="Copy script"');
+    expect(html).not.toContain('title="Edit script"');
+    expect(html).not.toContain("script-code");
+    expect(html).not.toContain("echo OS");
+  });
+
+  test("numbers expanded steps in order with scrollable, copyable command previews", () => {
+    const html = renderToStaticMarkup(
+      <ScriptCommands steps={[
+        { label: "Collect", command: "uname -a" },
+        { label: "Report", command: "uptime" },
+      ]} />,
+    );
+
+    expect(html).toMatch(/Step 1: Collect.*uname.*Step 2: Report.*uptime/s);
+    expect(html.match(/script-code max-h-64 overflow-x-auto overflow-y-auto/g)).toHaveLength(2);
+    expect(html.match(/aria-label="Copy to clipboard"/g)).toHaveLength(2);
+  });
+
+  test("defaults to the list and restores the Scripts grid independently of the dashboard", () => {
+    mockUseScripts.mockReturnValue({
+      data: {
+        scripts: [{
+          id: "custom:1",
+          name: "Stop cluster",
+          description: "Pause the cluster.",
+          type: "system",
+          operation: "pre_upgrade",
+          readonly: false,
+          steps: [{ label: "Stop", command: "pause-cluster" }, { label: "Verify", command: "check-cluster" }],
+        }],
+        packageManagers: [],
+        placeholders: [],
+      },
+    });
+    const getItem = vi.fn((key: string) => key === "ludash.dashboard.grid-view" ? "true" : null);
+    vi.stubGlobal("window", { localStorage: { getItem } });
+    try {
+      const list = renderToStaticMarkup(<Scripts />);
+      expect(list).toContain('aria-label="List view" aria-pressed="true"');
+      expect(list).toContain('aria-label="Grid view" aria-pressed="false"');
+
+      getItem.mockImplementation((key) => key === "ludash.scripts.grid-view" ? "true" : null);
+      const grid = renderToStaticMarkup(<Scripts />);
+      expect(grid).toContain('aria-label="Grid view" aria-pressed="true"');
+      expect(grid).toContain("grid-cols-1 xl:grid-cols-2");
+      expect(grid).not.toContain('aria-label="Commands for Stop cluster"');
+      expect(grid).toContain("Pre-upgrade · Pause the cluster.");
+      expect(grid).toContain('aria-label="Set Stop cluster as default"');
+      expect(grid).toContain('title="Edit script"');
+      expect(grid).toMatch(/>Stop<.*pause-cluster.*>Verify<.*check-cluster/s);
+      expect(grid.match(/script-code max-h-64/g)).toHaveLength(2);
+      expect(grid.match(/aria-label="Copy to clipboard"/g)).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test("lists upgrade scripts and offers to make them the default", () => {

@@ -782,6 +782,8 @@
   "pages.schedules.type.refresh": "Обновление",
   "pages.schedules.type.reboot": "Перезагрузка",
   "pages.schedules.type.update": "Обновление",
+  "pages.scripts.actions": "Действия",
+  "pages.scripts.commandsFor": "Команды для {name}",
   "pages.scripts.allManagers": "Все менеджеры",
   "pages.scripts.allSources": "Все источники",
   "pages.scripts.allTypes": "Все типы",

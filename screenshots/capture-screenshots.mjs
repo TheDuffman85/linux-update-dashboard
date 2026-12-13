@@ -339,6 +339,7 @@ async function main() {
       await screenshot(cdp, "10.png");
 
       await navigate(cdp, "/scripts");
+      await clickByText(cdp, "APT check with local mirror warmup");
       await screenshot(cdp, "11.png");
     } finally {
       cdp.close();
