@@ -12,9 +12,11 @@ import type { Client, ClientChannel, ConnectConfig, PublicKeyAuthMethod } from "
 import {
   buildSshCertificateParsedKey,
   resolveSystemCredential,
+  type ResolvedSystemCredential,
 } from "../services/credential-service";
 import {
   MAX_PROXY_JUMP_DEPTH,
+  assertSystemConnectionIsUnique,
   getSystem,
   persistTrustedHostKey,
 } from "../services/system-service";
@@ -185,6 +187,10 @@ interface SSHConnectionError extends Error {
   description?: string;
   debugRef?: string;
   serverBanner?: string;
+}
+
+export function isSSHAuthenticationError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "level" in error && error.level === "client-authentication";
 }
 
 const MAX_SERVER_BANNER_LENGTH = 1000;
@@ -461,52 +467,31 @@ export class SSHConnectionManager {
     }));
   }
 
-  private buildConnectionConfig(hop: ResolvedSSHHop): Record<string, unknown> {
+  private buildConnectionConfig(
+    hop: ResolvedSSHHop,
+    credential: ResolvedSystemCredential | null
+  ): Record<string, unknown> {
+    // Only legacy systems without a credential reference use inline secrets.
+    const auth = credential ?? hop;
     const connectConfig: Record<string, unknown> = {
       host: hop.hostname,
       port: hop.port,
-      username: hop.username,
+      username: auth.username,
       readyTimeout: this.defaultTimeout * 1000,
     };
 
-    if (hop.authType === "password" && hop.encryptedPassword) {
-      connectConfig.password = this.encryptor.decrypt(hop.encryptedPassword as string);
-    } else if (hop.authType === "password" && hop.credentialId) {
-      const credential = resolveSystemCredential(Number(hop.credentialId));
-      if (credential?.encryptedPassword) {
-        connectConfig.password = this.encryptor.decrypt(credential.encryptedPassword);
-      }
-    } else if (hop.authType === "key" && hop.encryptedPrivateKey) {
-      connectConfig.privateKey = this.encryptor.decrypt(
-        hop.encryptedPrivateKey as string
-      );
-      if (hop.encryptedKeyPassphrase) {
-        connectConfig.passphrase = this.encryptor.decrypt(
-          hop.encryptedKeyPassphrase as string
-        );
-      }
-    } else if (hop.authType === "key" && hop.credentialId) {
-      const credential = resolveSystemCredential(Number(hop.credentialId));
-      if (credential?.kind === "certificate") {
-        const parsedKey = buildSshCertificateParsedKey(credential);
-        if (parsedKey) {
-          connectConfig.authHandler = [
-            {
-              type: "publickey",
-              username: credential.username,
-              key: parsedKey,
-            } satisfies PublicKeyAuthMethod,
-          ];
-        }
-      } else if (credential?.encryptedPrivateKey) {
-        connectConfig.privateKey = this.encryptor.decrypt(
-          credential.encryptedPrivateKey
-        );
-      }
-      if (credential?.encryptedKeyPassphrase) {
-        connectConfig.passphrase = this.encryptor.decrypt(
-          credential.encryptedKeyPassphrase
-        );
+    if (credential?.kind === "certificate") {
+      const key = buildSshCertificateParsedKey(credential);
+      if (!key) throw new Error("Invalid SSH certificate or private key. Check the assigned credential.");
+      connectConfig.authHandler = [
+        { type: "publickey", username: credential.username, key } satisfies PublicKeyAuthMethod,
+      ];
+    } else if (auth.authType === "password" && typeof auth.encryptedPassword === "string") {
+      connectConfig.password = this.encryptor.decrypt(auth.encryptedPassword);
+    } else if (auth.authType === "key" && typeof auth.encryptedPrivateKey === "string") {
+      connectConfig.privateKey = this.encryptor.decrypt(auth.encryptedPrivateKey);
+      if (typeof auth.encryptedKeyPassphrase === "string" && auth.encryptedKeyPassphrase) {
+        connectConfig.passphrase = this.encryptor.decrypt(auth.encryptedKeyPassphrase);
       }
     }
 
@@ -592,9 +577,28 @@ export class SSHConnectionManager {
   ): Promise<Client> {
     const attemptId = randomUUID();
     const startedAt = Date.now();
+    const credential = hop.credentialId === undefined ? null : resolveSystemCredential(hop.credentialId);
+    if (hop.credentialId !== undefined && !credential) {
+      throw new Error("The assigned credential is missing or invalid for SSH. Check it in Edit System.");
+    }
+    if (credential && credential.username !== hop.username && hop.systemId) {
+      // Older databases can contain a username change that conflicts with
+      // another system. Don't silently run maintenance on the same login twice.
+      assertSystemConnectionIsUnique({
+        hostname: hop.hostname,
+        port: hop.port,
+        username: credential.username,
+        proxyJumpSystemId: typeof hop.proxyJumpSystemId === "number" ? hop.proxyJumpSystemId : null,
+        excludeSystemId: hop.systemId,
+      });
+    }
     const conn = new SshClient();
-    const connectConfig = this.buildConnectionConfig(hop);
-    const meta = buildSSHAttemptLogMeta(hop, context, connectConfig);
+    const connectConfig = this.buildConnectionConfig(hop, credential);
+    const meta = buildSSHAttemptLogMeta(
+      credential ? { ...hop, username: credential.username, authType: credential.authType } : hop,
+      context,
+      connectConfig
+    );
     const approvedHostKey = this.findApprovedHostKey(hop, context);
     let hostKeyError: HostKeyVerificationError | null = null;
 
@@ -1452,7 +1456,7 @@ export class SSHConnectionManager {
         };
       }
       const err = e as SSHConnectionError;
-      if (err.level === "client-authentication") {
+      if (isSSHAuthenticationError(err)) {
         return {
           success: false,
           message: "Permission denied (check credentials)",

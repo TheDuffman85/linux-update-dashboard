@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { isSystemConnectionUniqueConstraintError } from "../db";
 import * as credentialService from "../services/credential-service";
 import { clearPackageInfoCache } from "../services/package-info-service";
 import { asObject, parseId } from "../utils/request-input";
@@ -95,10 +96,19 @@ credentialsRouter.put("/:id", async (c) => {
   }, credentialService.parseCredentialPayload(existing.payload));
   if (error) return c.json({ error }, 400);
 
-  credentialService.updateCredential(id, {
-    name: String(body.name),
-    payload,
-  });
+  try {
+    credentialService.updateCredential(id, {
+      name: String(body.name),
+      payload,
+    });
+  } catch (error) {
+    if (isSystemConnectionUniqueConstraintError(error)) {
+      return c.json({
+        error: "This username would duplicate an existing system with the same hostname, port and ProxyJump host. Choose another username or edit the linked systems first.",
+      }, 409);
+    }
+    throw error;
+  }
   // A changed login can reach another account or host; read package details again.
   clearPackageInfoCache();
   return c.json({ ok: true });

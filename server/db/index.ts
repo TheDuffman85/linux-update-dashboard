@@ -25,6 +25,13 @@ let _db: BetterSQLite3Database<typeof schema> | null = null;
 let _sqlite: SqliteClient | null = null;
 const SYSTEMS_CONNECTION_UNIQUE_INDEX = "systems_connection_identity_idx";
 
+export function isSystemConnectionUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Error &&
+    error.message.includes("UNIQUE constraint failed") &&
+    (error.message.includes("systems.hostname, systems.port, systems.username") ||
+      error.message.includes(SYSTEMS_CONNECTION_UNIQUE_INDEX));
+}
+
 const DEFAULT_SETTINGS = [
   {
     key: "cache_duration_hours",
@@ -1070,6 +1077,7 @@ export function initDatabase(
   migrateNotificationSettings(_db);
   migrateLegacyEmailNotificationConfigs(_db);
   migrateLegacyCredentials(_db);
+  _db.transaction((tx) => syncSystemCredentialUsernames(tx));
 
   migrateOidcUnmatchedRole(_db);
   migrateOidcEndSessionDefault(_db);
@@ -2197,6 +2205,48 @@ function migrateLegacyEmailNotificationConfigs(
       .where(eq(schema.notifications.id, row.id))
       .run();
   }
+}
+
+/**
+ * Keep the connection identity index and dashboard in sync with SSH logins.
+ * On startup repair older edits where possible. During an edit let a unique
+ * constraint failure roll back the whole transaction, including the credential.
+ */
+export function syncSystemCredentialUsernames(
+  db: Pick<BetterSQLite3Database<typeof schema>, "all" | "run">,
+  credentialId?: number,
+): void {
+  const changed = db.all<{ id: number }>(sql`
+    UPDATE ${credentialId === undefined ? sql`OR IGNORE` : sql``} systems
+    SET username = json_extract(c.payload, '$.username'), updated_at = datetime('now')
+    FROM credentials AS c
+    WHERE systems.credential_id = c.id
+      ${credentialId === undefined ? sql`` : sql`AND c.id = ${credentialId}`}
+      AND c.kind IN ('usernamePassword', 'sshKey', 'certificate')
+      AND json_valid(c.payload)
+      AND json_type(c.payload, '$.username') = 'text'
+      AND json_extract(c.payload, '$.username') NOT IN ('', systems.username)
+    RETURNING id
+  `);
+  if (!changed.length) return;
+
+  // As with editing a system directly, scans and needrestart consent belong
+  // to the old SSH target. A jump login can also change the hosts behind it.
+  db.run(sql`
+    WITH RECURSIVE affected(id) AS (
+      SELECT value FROM json_each(${JSON.stringify(changed.map(({ id }) => id))})
+      UNION
+      SELECT s.id FROM systems s JOIN affected a ON s.proxy_jump_system_id = a.id
+    )
+    UPDATE systems SET
+      service_restart_info = NULL,
+      service_restart_count = 0,
+      service_restart_warning_dismissed = NULL,
+      service_restart_needrestart = 0,
+      pkg_managers_detection_stale = 1,
+      pkg_managers_detection_version = lower(hex(randomblob(16)))
+    WHERE id IN (SELECT id FROM affected)
+  `);
 }
 
 function migrateLegacyCredentials(

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { randomBytes } from "crypto";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -31,6 +31,37 @@ describe("rebootSystem", () => {
   afterEach(() => {
     closeDatabase();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("explains rejected SSH logins without sending a command or clearing the reboot warning", async () => {
+    const db = getDb();
+    const { id } = db.insert(systems).values({
+      name: "Debian",
+      hostname: "debian.local",
+      username: "ops",
+      needsReboot: 1,
+      isReachable: 1,
+    }).returning({ id: systems.id }).get();
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    vi.spyOn(manager, "connect").mockRejectedValue(Object.assign(
+      new Error("All configured authentication methods failed"),
+      { level: "client-authentication" },
+    ));
+    const run = vi.spyOn(manager, "runCommand");
+
+    const result = await rebootSystem(id);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("SSH authentication failed");
+    expect(result.message).toContain("No reboot command was sent");
+    expect(result.message).toContain("Test Connection");
+    expect(run).not.toHaveBeenCalled();
+    expect(db.select().from(systems).get()).toMatchObject({ needsReboot: 1, isReachable: 1 });
+    const history = db.select().from(updateHistory).get();
+    expect(history).toMatchObject({ status: "failed", error: result.message });
+    expect(JSON.parse(history!.steps!)).toMatchObject([
+      { ...sshConnectStep, status: "failed", error: result.message },
+    ]);
   });
 
   test("returns failure when reboot command exits non-zero", async () => {

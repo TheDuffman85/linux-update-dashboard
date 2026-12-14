@@ -1,5 +1,5 @@
 import { and, asc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
-import { getDb } from "../db";
+import { getDb, isSystemConnectionUniqueConstraintError } from "../db";
 import { dashboardGroups, settings, systems, upgradeBatchItems, upgradeBatches } from "../db/schema";
 import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
 import { getEncryptor } from "../security";
@@ -53,9 +53,6 @@ import {
 
 export { parseServiceRestartInfo };
 
-const SYSTEM_CONNECTION_UNIQUE_CONSTRAINT =
-  "systems.hostname, systems.port, systems.username";
-const SYSTEM_CONNECTION_UNIQUE_INDEX = "systems_connection_identity_idx";
 export const MAX_PROXY_JUMP_DEPTH = 10;
 const DASHBOARD_UNGROUPED_SORT_ORDER_KEY = "dashboard_ungrouped_sort_order";
 const DASHBOARD_UNGROUPED_UPDATE_PRIORITY_KEY = "dashboard_ungrouped_update_priority";
@@ -198,19 +195,7 @@ export function deriveConnectionHostKeyStatus(system: {
   return hasVerificationDisabled ? "verification_disabled" : "verified";
 }
 
-function isSystemConnectionUniqueConstraintError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-
-  return (
-    error.message.includes("UNIQUE constraint failed") &&
-    (
-      error.message.includes(SYSTEM_CONNECTION_UNIQUE_CONSTRAINT) ||
-      error.message.includes(SYSTEM_CONNECTION_UNIQUE_INDEX)
-    )
-  );
-}
-
-function assertSystemConnectionIsUnique(data: {
+export function assertSystemConnectionIsUnique(data: {
   hostname: string;
   port: number;
   username: string;
@@ -2110,9 +2095,9 @@ export function getSudoPassword(system: Record<string, unknown>): string | undef
   }
   if (typeof system.credentialId === "number") {
     const credential = resolveSystemCredential(system.credentialId);
-    if (credential?.authType === "password" && credential.encryptedPassword) {
-      return encryptor.decrypt(credential.encryptedPassword);
-    }
+    return credential?.authType === "password" && credential.encryptedPassword
+      ? encryptor.decrypt(credential.encryptedPassword)
+      : undefined;
   }
   if (system.authType === "password" && system.encryptedPassword) {
     return encryptor.decrypt(system.encryptedPassword as string);

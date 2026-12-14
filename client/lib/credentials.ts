@@ -101,6 +101,9 @@ export function useUpdateCredential() {
       qc.removeQueries({ queryKey: ["package-info"] });
       await qc.invalidateQueries({ queryKey: ["credentials"] });
       await qc.invalidateQueries({ queryKey: ["credential", vars.id] });
+      await qc.invalidateQueries({ queryKey: ["system"] });
+      await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
   });
 }

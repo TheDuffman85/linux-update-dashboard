@@ -1,6 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import ssh2 from "ssh2";
-import { getDb } from "../db";
+import { getDb, syncSystemCredentialUsernames } from "../db";
 import { credentials, systems } from "../db/schema";
 import { getEncryptor } from "../security";
 
@@ -356,15 +356,15 @@ export function updateCredential(
   const existingPayload = parseCredentialPayload(existing.payload);
   const persistedPayload = buildPersistedPayload(kind, data.payload, existingPayload);
 
-  getDb()
-    .update(credentials)
-    .set({
-      name: data.name.trim(),
-      payload: JSON.stringify(persistedPayload),
-      updatedAt: new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, ""),
-    })
-    .where(eq(credentials.id, id))
-    .run();
+  const updatedAt = new Date().toISOString().replace("T", " ").slice(0, 19);
+  getDb().transaction((tx) => {
+    tx.update(credentials)
+      .set({ name: data.name.trim(), payload: JSON.stringify(persistedPayload), updatedAt })
+      .where(eq(credentials.id, id))
+      .run();
+
+    if (isSystemCredentialKind(kind)) syncSystemCredentialUsernames(tx, id);
+  });
   return true;
 }
 
