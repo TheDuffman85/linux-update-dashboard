@@ -1550,7 +1550,7 @@ export function DashboardSystemGroups({
   const flatMode = localGroups.length === 0 && !editMode && !groupBadgesEnabled;
 
   return (
-    <div>
+    <div className="dashboard-systems">
       <div
         data-dashboard-edit-toolbar
         className={`mb-5 flex flex-wrap items-center gap-3 transition-colors ${

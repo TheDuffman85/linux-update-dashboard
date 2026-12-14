@@ -1804,6 +1804,7 @@
   "pages.systemsList.duplicateSystem2": "システムを複製",
   "pages.systemsList.editSystem": "システムを編集",
   "pages.systemsList.editSystem2": "システムを編集",
+  "pages.systemsList.edit": "編集",
   "pages.systemsList.hidden": "非表示",
   "pages.systemsList.nameCopy": "{name} (コピー)",
   "pages.systemsList.offline": "オフライン",

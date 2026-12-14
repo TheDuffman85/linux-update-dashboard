@@ -1804,6 +1804,7 @@
   "pages.systemsList.duplicateSystem2": "复制系统",
   "pages.systemsList.editSystem": "编辑系统",
   "pages.systemsList.editSystem2": "编辑系统",
+  "pages.systemsList.edit": "编辑",
   "pages.systemsList.hidden": "已隐藏",
   "pages.systemsList.nameCopy": "{name}（副本）",
   "pages.systemsList.offline": "离线",

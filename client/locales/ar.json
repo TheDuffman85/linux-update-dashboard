@@ -1804,6 +1804,7 @@
   "pages.systemsList.duplicateSystem2": "تكرار النظام",
   "pages.systemsList.editSystem": "تعديل النظام",
   "pages.systemsList.editSystem2": "تعديل النظام",
+  "pages.systemsList.edit": "تعديل",
   "pages.systemsList.hidden": "مخفي",
   "pages.systemsList.nameCopy": "{name} (نسخة)",
   "pages.systemsList.offline": "غير متصل",

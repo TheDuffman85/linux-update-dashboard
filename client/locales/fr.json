@@ -1804,6 +1804,7 @@
   "pages.systemsList.duplicateSystem2": "Dupliquer le système",
   "pages.systemsList.editSystem": "Modifier le système",
   "pages.systemsList.editSystem2": "Modifier le système",
+  "pages.systemsList.edit": "Modifier",
   "pages.systemsList.hidden": "Masqué",
   "pages.systemsList.nameCopy": "{name} (copie)",
   "pages.systemsList.offline": "Hors ligne",

@@ -487,7 +487,9 @@ export function SystemActionsMenu({
             type="button"
             onClick={() => onSelect({ kind: "edit", system })}
             disabled={disabled}
-            className={`${buttonClass} ${compact ? "px-1.5 rounded-l-md" : "px-2 rounded-l-lg"}`}
+            className={`${buttonClass} flex items-center ${
+              compact ? "gap-1 px-2 text-xs rounded-l-md" : "gap-1.5 px-3 text-sm rounded-l-lg"
+            }`}
             title={editLabel}
             aria-label={editLabel}
           >
@@ -496,6 +498,7 @@ export function SystemActionsMenu({
             ) : (
               <ActionIcon kind="edit" className={iconClass} />
             )}
+            <span aria-hidden="true">{t("pages.systemsList.edit")}</span>
           </button>
         )}
         <button

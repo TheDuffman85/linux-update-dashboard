@@ -59,15 +59,55 @@
   @apply inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-border bg-surface px-2 sm:px-3 text-[13px] font-medium text-slate-700 transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200;
 }
 
+/* All groups' grids take their column count from this shared width, so a colored
+   group's accent, or edit mode's section frame, never gives one group fewer and
+   wider cards than the others. */
+.dashboard-systems {
+  container: dashboard-systems / inline-size;
+}
+
 .systems-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  grid-template-columns: repeat(var(--system-grid-columns, 1), minmax(0, 1fr));
   gap: 1rem;
+}
+
+/* A card is at least 27.5rem wide, enough for its edit-mode controls on one line.
+   n columns need n * 28.5rem - 1rem (cards and gaps), plus 2rem for the deepest
+   section indent: an accent in edit mode. */
+@container dashboard-systems (width >= 58rem) {
+  .systems-grid { --system-grid-columns: 2; }
+}
+
+@container dashboard-systems (width >= 86.5rem) {
+  .systems-grid { --system-grid-columns: 3; }
+}
+
+@container dashboard-systems (width >= 115rem) {
+  .systems-grid { --system-grid-columns: 4; }
+}
+
+@container dashboard-systems (width >= 143.5rem) {
+  .systems-grid { --system-grid-columns: 5; }
+}
+
+@container dashboard-systems (width >= 172rem) {
+  .systems-grid { --system-grid-columns: 6; }
+}
+
+@container dashboard-systems (width >= 200.5rem) {
+  .systems-grid { --system-grid-columns: 7; }
+}
+
+@container dashboard-systems (width >= 229rem) {
+  .systems-grid { --system-grid-columns: 8; }
 }
 
 .systems-list {
   @apply rounded-xl border border-border bg-surface divide-y divide-border;
-  container-type: inline-size;
+  /* Named, so grid cards, whose nearest container is .dashboard-systems, never
+     take the row layout below. */
+  container: systems-list / inline-size;
 }
 
 .system-entry {
@@ -131,7 +171,7 @@
 }
 
 /* Size rows to their container, accounting for the sidebar and group accents. */
-@container (min-width: 31rem) {
+@container systems-list (min-width: 31rem) {
   .systems-list .system-entry {
     @apply flex items-center;
   }
@@ -159,7 +199,7 @@
   }
 }
 
-@container (31rem <= width < 50rem) {
+@container systems-list (31rem <= width < 50rem) {
   .systems-list .system-link {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
     row-gap: 0.125rem;
