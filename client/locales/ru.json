@@ -1804,6 +1804,7 @@
   "pages.systemsList.duplicateSystem2": "Дублировать систему",
   "pages.systemsList.editSystem": "Редактировать систему",
   "pages.systemsList.editSystem2": "Редактировать систему",
+  "pages.systemsList.edit": "Изменить",
   "pages.systemsList.hidden": "Скрыто",
   "pages.systemsList.nameCopy": "{name} (копия)",
   "pages.systemsList.offline": "Не в сети",
