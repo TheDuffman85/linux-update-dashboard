@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { mockUseAuth, mockUseI18n, mockUseBranding } = vi.hoisted(() => ({
@@ -24,7 +24,19 @@ vi.mock("../../client/lib/branding", () => ({
 
 import Login from "../../client/pages/Login";
 
+function stubBuildInfo(version = "", buildDate = "") {
+  vi.stubGlobal("__APP_VERSION__", version);
+  vi.stubGlobal("__APP_BUILD_DATE__", buildDate);
+  vi.stubGlobal("__APP_COMMIT_HASH__", "");
+  vi.stubGlobal("__APP_BRANCH__", "main");
+  vi.stubGlobal("__APP_REPO_URL__", "");
+}
+
 describe("Login page", () => {
+  beforeEach(() => {
+    stubBuildInfo();
+  });
+
   test("disables native validation bubbles on the password login form", () => {
     mockUseAuth.mockReturnValue({
       login: vi.fn(),
@@ -78,6 +90,22 @@ describe("Login page", () => {
 
     expect(html).toContain("Acme Patch Center");
     expect(html).toContain('src="/api/settings/public/logo?v=abc"');
+  });
+
+  test("shows the version below the form with the build date as tooltip", () => {
+    stubBuildInfo("1.2.3", "2026-12-14");
+    mockUseAuth.mockReturnValue({
+      login: vi.fn(),
+      refresh: vi.fn(),
+      oidcEnabled: false,
+      passwordLoginDisabled: false,
+      passkeysEnabled: false,
+    });
+    mockUseI18n.mockReturnValue({ t: (key: string) => key });
+
+    const html = renderToStaticMarkup(<Login />);
+
+    expect(html).toContain('<span title="2026-12-14">v1.2.3</span>');
   });
 
   describe("OIDC auto-login", () => {
