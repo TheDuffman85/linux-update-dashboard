@@ -563,9 +563,9 @@ deb-get needs root for every action, including `show`. The generated sudoers fil
 
 ## Dashboard groups and Upgrade All priorities
 
-The dashboard opens in **List view** so you can compare systems by column. Use the view switch beside the search field to choose **Grid view** for individual cards. Your browser remembers the choice. **Edit mode** temporarily switches to the draggable grid.
+The dashboard opens in **List view** so you can compare systems by column. Use the view switch beside the search field to choose **Grid view** for individual cards. Your browser remembers your choice, and **Edit mode** keeps the selected view.
 
-Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Other system lists, such as the system pickers of schedules and notifications, follow the same order. The **Add System** button beside the search field adds a system. In Edit mode, each card has the system page's actions: an edit button that opens the system's settings, and a menu with **Duplicate**, **Sudoers setup**, **Repository sources**, and **Delete**. A new system goes to the end of **Ungrouped**; a duplicate goes right after the system it was copied from, in the same group and with the same upgrade priority.
+Use **Edit mode** on the dashboard to create groups, drag groups into a preferred display order, and drag systems between or within groups. The display order is independent of upgrade execution order. Other system lists, such as the system pickers of schedules and notifications, follow the same order. The **Add System** button beside the search field adds a system. In Edit mode, each row or card offers the same actions as the system page, including an edit button that opens the system's settings, and a menu with **Duplicate**, **Sudoers setup**, **Repository sources**, and **Delete**. A new system goes to the end of **Ungrouped**; a duplicate goes right after the system it was copied from, in the same group and with the same upgrade priority.
 
 Each group, including **Ungrouped**, has an **Upgrade priority** from `0` to `99` (default `1`):
 
