@@ -46,6 +46,7 @@
   "components.credentialForm.privateKeyPassword": "秘密鍵のパスワード",
   "components.customLinksMenu.customLinks": "カスタムリンク",
   "components.customLinksMenu.customLinksForName": "{name} のカスタムリンク",
+  "components.customLinksMenu.links": "リンク",
   "components.customLinksMenu.linksForName": "{name} のカスタムリンク",
   "components.customLinksMenu.chooseLinksDescription": "このシステムで提供するリンクを選択します。すべてのシステム向けのリンクは常に提供されます。変更するには、カスタムリンクのページでスターを外してください。",
   "components.customLinksMenu.reorderHint": "リンクをドラッグして、このシステムでの表示順を変更します。",

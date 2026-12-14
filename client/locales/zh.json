@@ -46,6 +46,7 @@
   "components.credentialForm.privateKeyPassword": "私钥密码",
   "components.customLinksMenu.customLinks": "自定义链接",
   "components.customLinksMenu.customLinksForName": "{name} 的自定义链接",
+  "components.customLinksMenu.links": "链接",
   "components.customLinksMenu.linksForName": "{name} 的自定义链接",
   "components.customLinksMenu.chooseLinksDescription": "选择此系统提供的链接。用于所有系统的链接始终提供；如需更改，请在自定义链接页面取消其星标。",
   "components.customLinksMenu.reorderHint": "拖动链接以更改此系统列出它们的顺序。",

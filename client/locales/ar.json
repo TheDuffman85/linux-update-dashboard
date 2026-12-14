@@ -46,6 +46,7 @@
   "components.credentialForm.privateKeyPassword": "كلمة مرور المفتاح الخاص",
   "components.customLinksMenu.customLinks": "روابط مخصصة",
   "components.customLinksMenu.customLinksForName": "الروابط المخصصة لـ {name}",
+  "components.customLinksMenu.links": "روابط",
   "components.customLinksMenu.linksForName": "الروابط المخصصة لـ {name}",
   "components.customLinksMenu.chooseLinksDescription": "اختر الروابط التي يعرضها هذا النظام. تُعرض روابط جميع الأنظمة دائمًا؛ لتغيير ذلك، أزل النجمة عنها في صفحة الروابط المخصصة.",
   "components.customLinksMenu.reorderHint": "اسحب الروابط لتغيير الترتيب الذي يعرضها به هذا النظام.",

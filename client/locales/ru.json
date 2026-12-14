@@ -46,6 +46,7 @@
   "components.credentialForm.privateKeyPassword": "Пароль приватного ключа",
   "components.customLinksMenu.customLinks": "Пользовательские ссылки",
   "components.customLinksMenu.customLinksForName": "Пользовательские ссылки для {name}",
+  "components.customLinksMenu.links": "Ссылки",
   "components.customLinksMenu.linksForName": "Пользовательские ссылки для {name}",
   "components.customLinksMenu.chooseLinksDescription": "Выберите ссылки, которые предлагает эта система. Ссылки для всех систем предлагаются всегда; чтобы изменить это, снимите с них звёздочку на странице «Пользовательские ссылки».",
   "components.customLinksMenu.reorderHint": "Перетащите ссылки, чтобы изменить порядок, в котором эта система их показывает.",

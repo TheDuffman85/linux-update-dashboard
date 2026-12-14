@@ -62,8 +62,31 @@ describe("CustomLinksMenu", () => {
     menuState.open = true;
     const html = renderToStaticMarkup(<CustomLinksMenu system={system} />);
     expect(html).toContain('aria-label="Custom links"');
+    expect(html).toContain('<span aria-hidden="true">Links</span>');
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html.match(/role="menuitem"/g)).toHaveLength(2);
+  });
+
+  test("shows a single link on the system page as the button itself", () => {
+    const html = renderToStaticMarkup(<CustomLinksMenu system={{ ...system, customLinks: [links[0]] }} />);
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain('aria-haspopup="menu"');
+    expect(html).toContain('href="https://grafana/d?host=alpha&amp;org=1"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain(">Grafana</span>");
+  });
+
+  test("opens a single link directly from a card", () => {
+    const html = renderToStaticMarkup(
+      <CustomLinksMenu system={{ ...system, customLinks: [links[0]] }} size="compact" />,
+    );
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain('aria-haspopup="menu"');
+    expect(html).toContain('href="https://grafana/d?host=alpha&amp;org=1"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain('aria-label="Alpha: Grafana"');
   });
 
   test("is left out on the system page when the system offers no links", () => {
