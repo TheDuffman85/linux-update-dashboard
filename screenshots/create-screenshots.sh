@@ -28,7 +28,6 @@ export LUDASH_LOG_LEVEL="${LUDASH_LOG_LEVEL:-error}"
 export VITE_APP_VERSION="${VITE_APP_VERSION:-dev-screenshots}"
 export VITE_APP_BRANCH="${VITE_APP_BRANCH:-main}"
 export VITE_APP_COMMIT_HASH="${VITE_APP_COMMIT_HASH:-screenshot}"
-export VITE_APP_BUILD_DATE="${VITE_APP_BUILD_DATE:-2026-06-05}"
 
 if [[ -z "${CHROME_PATH:-}" ]]; then
   for candidate in google-chrome google-chrome-stable chromium chromium-browser; do

@@ -300,6 +300,7 @@ async function main() {
       await clickByText(cdp, "Group badges");
       await clickByText(cdp, "Group upgrade");
       await clickByText(cdp, "Done");
+      await clickFirst(cdp, "button[aria-label='Grid view']");
       await screenshot(cdp, "14.png");
 
       await clickByText(cdp, "Upgrade All");
@@ -341,6 +342,10 @@ async function main() {
       await navigate(cdp, "/scripts");
       await clickByText(cdp, "APT check with local mirror warmup");
       await screenshot(cdp, "11.png");
+
+      await navigate(cdp, "/custom-links");
+      await clickFirst(cdp, "button[aria-label='Edit Grafana']");
+      await screenshot(cdp, "16.png");
     } finally {
       cdp.close();
     }

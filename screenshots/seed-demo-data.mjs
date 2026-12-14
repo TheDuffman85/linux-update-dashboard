@@ -34,6 +34,9 @@ const older = "2026-06-05 08:45:00";
 db.pragma("foreign_keys = OFF");
 
 const tables = [
+  "system_custom_link_order",
+  "system_custom_links",
+  "custom_links",
   "system_script_overrides",
   "custom_scripts",
   "custom_package_managers",
@@ -292,6 +295,17 @@ const baseSystem = {
     lastSeenAt: recent,
   },
 ].forEach((system) => insertSystem.run({ ...baseSystem, ...system }));
+
+db.prepare(`
+  INSERT INTO custom_links (id, sort_order, name, url, description, is_default)
+  VALUES
+    (1, 1, 'Grafana', 'https://grafana.example.com/d/node?var-instance={{hostname}}', 'View CPU, memory, and disk usage.', 1),
+    (2, 2, 'LibreNMS', 'https://librenms.example.com/device/{{hostname}}', 'Check network traffic and alerts.', 0)
+`).run();
+db.prepare(`
+  INSERT INTO system_custom_links (system_id, link_id, enabled)
+  VALUES (3, 2, 1), (4, 2, 1)
+`).run();
 
 const insertUpdate = db.prepare(`
   INSERT INTO update_cache (
