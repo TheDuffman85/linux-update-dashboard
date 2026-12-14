@@ -10,14 +10,16 @@ export function AuthLayout({ title, description, children }: {
   const { appName } = useBranding();
   return (
     <main className="min-h-dvh grid place-items-center p-4">
-      <div className="w-full max-w-[26rem] min-w-0 bg-surface rounded-xl border border-border p-6 sm:p-8">
-        <div className="flex items-center gap-2.5 mb-5">
+      <div className="w-full max-w-[26rem] min-w-0">
+        <div className="flex items-center gap-2.5 mb-6">
           <AppLogo size={36} />
-          <span className="font-semibold tracking-tight break-words min-w-0">{appName}</span>
+          <span className="text-lg font-semibold tracking-tight break-words min-w-0">{appName}</span>
         </div>
-        <h1 className="text-2xl tracking-tight font-semibold">{title}</h1>
-        <p className="mt-1 mb-6 text-sm text-slate-600 dark:text-slate-300 break-words">{description}</p>
-        {children}
+        <div className="bg-surface rounded-xl border border-border p-6 sm:p-8">
+          <h1 className="text-2xl tracking-tight font-semibold">{title}</h1>
+          <p className="mt-1 mb-6 text-sm text-slate-600 dark:text-slate-300 break-words">{description}</p>
+          {children}
+        </div>
       </div>
     </main>
   );
