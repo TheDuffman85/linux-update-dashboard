@@ -3,6 +3,7 @@ import { getDb } from "../db";
 import { updateCache, updateHistory } from "../db/schema";
 import {
   getSSHManager,
+  isSSHAuthenticationError,
   EXIT_MONITORING_LOST,
   EXIT_FILES_GONE,
   EXIT_CANCELLED,
@@ -3638,10 +3639,12 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
           outputStream.publish(systemId, { type: "done", success: false, completedAt: getCurrentTimestamp() });
           return { success: false, message: e.message };
         }
-        const errMsg = String(e);
+        const errMsg = e instanceof Error ? e.message : String(e);
         const stepCompletedAt = getCurrentTimestamp();
         if (!conn) {
-          const message = `Reboot failed: ${errMsg}`;
+          const message = isSSHAuthenticationError(e)
+            ? "SSH authentication failed. No reboot command was sent. Check the assigned credential and run Test Connection in Edit System."
+            : `Reboot failed: ${errMsg}`;
           connectionStep = createActivityStep({
             label: SSH_CONNECT_STEP_LABEL,
             pkgManager: "system",

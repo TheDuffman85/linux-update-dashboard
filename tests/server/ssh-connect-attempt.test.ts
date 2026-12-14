@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { randomBytes } from "crypto";
 import type { EventEmitter } from "events";
 
@@ -17,12 +17,20 @@ vi.mock("ssh2", async (importOriginal) => {
       fake.configs.push(config);
       queueMicrotask(() => fake.scenario?.(this as never, config));
     }
+    forwardOut(_src: string, _port: number, _dst: string, _dstPort: number, done: (err: null, channel: object) => void) {
+      done(null, {});
+    }
     end() {}
   }
   return { ...actual, default: { ...actual.default, Client: FakeClient } };
 });
 
 const { getEncryptor, initEncryptor } = await import("../../server/security");
+const { closeDatabase, getDb, initDatabase } = await import("../../server/db");
+const { systems } = await import("../../server/db/schema");
+const { createCredential, updateCredential } = await import("../../server/services/credential-service");
+const { createSystem, DuplicateSystemConnectionError } = await import("../../server/services/system-service");
+const { rebootSystem } = await import("../../server/services/update-service");
 const {
   buildAuthenticationTimeoutMessage,
   initSSHManager,
@@ -52,6 +60,77 @@ function directSystem() {
 const TAILSCALE_BANNER =
   "# Tailscale SSH requires an additional check.\r\n" +
   "# To authenticate, visit: https://login.tailscale.com/a/abc123\r\n";
+
+describe("SSH with stored credentials", () => {
+  beforeEach(() => {
+    initDatabase(":memory:");
+    fake.configs = [];
+    fake.scenario = (conn) => conn.emit("ready");
+  });
+
+  afterEach(() => {
+    closeDatabase();
+  });
+
+  test("reboots with the current username and password after editing a shared credential", async () => {
+    const manager = createManager();
+    const credentialId = createCredential({
+      name: "Ops", kind: "usernamePassword", payload: { username: "old", password: "original" },
+    });
+    const id = createSystem({ name: "Test", hostname: "test.local", port: 22, credentialId });
+    updateCredential(credentialId, { name: "Ops", payload: { username: "new", password: "replacement" } });
+    const run = vi.spyOn(manager, "runCommand").mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" });
+
+    expect((await rebootSystem(id)).success).toBe(true);
+    expect(fake.configs).toMatchObject([{ username: "new", password: "replacement" }]);
+    expect(run).toHaveBeenCalledWith(
+      expect.anything(), expect.stringContaining("reboot"), 30, "replacement", expect.any(Function), expect.anything(),
+    );
+  });
+
+  test("uses each hop's assigned login even with stale usernames, auth types and inline secrets", async () => {
+    const manager = createManager();
+    const jumpCredential = createCredential({
+      name: "Jump", kind: "usernamePassword", payload: { username: "jump", password: "jump-password" },
+    });
+    const proxyJumpSystemId = createSystem({
+      name: "Jump", hostname: "jump.local", port: 22, credentialId: jumpCredential,
+    });
+    getDb().update(systems).set({ username: "stale", encryptedPassword: getEncryptor().encrypt("old") }).run();
+    const credentialId = createCredential({
+      name: "Target", kind: "sshKey", payload: { username: "target", privateKey: "test-key", passphrase: "pass" },
+    });
+    const conn = await manager.connect({ ...directSystem(), proxyJumpSystemId, credentialId });
+    manager.disconnect(conn);
+
+    expect(fake.configs).toMatchObject([
+      { username: "jump", password: "jump-password" },
+      { username: "target", privateKey: "test-key", passphrase: "pass" },
+    ]);
+    expect(fake.configs[1]).not.toHaveProperty("password");
+  });
+
+  test("refuses a stale login that would duplicate another system", async () => {
+    const manager = createManager();
+    const credentialId = createCredential({
+      name: "Ops", kind: "usernamePassword", payload: { username: "current", password: "example" },
+    });
+    const target = { ...directSystem(), credentialId };
+    createSystem({ name: "Existing", hostname: target.hostname, port: target.port, credentialId });
+    const stale = getDb().insert(systems).values({
+      name: "Stale", hostname: target.hostname, username: target.username, credentialId,
+    }).returning().get();
+    await expect(manager.connect(stale)).rejects.toThrow(DuplicateSystemConnectionError);
+    expect(fake.configs).toEqual([]);
+  });
+
+  test("rejects an invalid credential reference without trying inline secrets", async () => {
+    const manager = createManager();
+    await expect(manager.connect({ ...directSystem(), credentialId: 123 }))
+      .rejects.toThrow("assigned credential");
+    expect(fake.configs).toEqual([]);
+  });
+});
 
 describe("normalizeServerBanner", () => {
   test("keeps line breaks and strips terminal control sequences", () => {

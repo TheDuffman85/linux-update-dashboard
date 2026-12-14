@@ -11,7 +11,8 @@ import { hashToken } from "../../server/auth/api-token";
 import { createSession, initSession } from "../../server/auth/session";
 import { authMiddleware } from "../../server/middleware/auth";
 import { initEncryptor } from "../../server/security";
-import { listCredentials } from "../../server/services/credential-service";
+import { createCredential, getCredentialRow, listCredentials } from "../../server/services/credential-service";
+import { createSystem, getSystem } from "../../server/services/system-service";
 
 describe("credentials routes", () => {
   let tempDir: string;
@@ -166,6 +167,69 @@ describe("credentials routes", () => {
       headers,
     });
     expect(deleteRes.status).toBe(200);
+  });
+
+  test("updates every linked username and rolls back an edit that would duplicate a connection", async () => {
+    const credentialId = createCredential({
+      name: "Shared", kind: "usernamePassword", payload: { username: "old", password: "original" },
+    });
+    const otherId = createCredential({
+      name: "Other", kind: "usernamePassword", payload: { username: "taken", password: "other" },
+    });
+    const first = createSystem({ name: "First", hostname: "one.local", port: 22, credentialId });
+    const second = createSystem({ name: "Second", hostname: "two.local", port: 22, credentialId });
+    const other = createSystem({ name: "Other", hostname: "two.local", port: 22, credentialId: otherId });
+    const rename = (username: string, password: string) => app.request(`/api/credentials/${credentialId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: username, payload: { username, password } }),
+    });
+
+    expect((await rename("new", "(stored)")).status).toBe(200);
+    expect(getSystem(first)?.username).toBe("new");
+    expect(getSystem(second)?.username).toBe("new");
+    expect(getSystem(other)?.username).toBe("taken");
+
+    const saved = getCredentialRow(credentialId);
+    const conflict = await rename("taken", "replacement");
+    expect(conflict.status).toBe(409);
+    expect((await conflict.json()).error).toContain("duplicate");
+    expect(getCredentialRow(credentialId)).toEqual(saved);
+    expect(getSystem(first)?.username).toBe("new");
+    expect(getSystem(second)?.username).toBe("new");
+  });
+
+  test("invalidates scans through a renamed jump login but keeps them on password rotation", async () => {
+    const credentialId = createCredential({
+      name: "Jump", kind: "usernamePassword", payload: { username: "jump", password: "original" },
+    });
+    const targetCredential = createCredential({
+      name: "Target", kind: "usernamePassword", payload: { username: "target", password: "original" },
+    });
+    const jump = createSystem({ name: "Jump", hostname: "jump.local", port: 22, credentialId });
+    const target = createSystem({
+      name: "Target", hostname: "target.local", port: 22, credentialId: targetCredential, proxyJumpSystemId: jump,
+    });
+    getDb().update(systems).set({
+      serviceRestartInfo: "{}", serviceRestartCount: 1, serviceRestartNeedrestart: 1, pkgManagersDetectionStale: 0,
+    }).run();
+    const edit = (username: string) => app.request(`/api/credentials/${credentialId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Jump", payload: { username, password: "replacement" } }),
+    });
+    expect((await edit("jump")).status).toBe(200);
+    for (const id of [jump, target]) {
+      expect(getSystem(id)).toMatchObject({ serviceRestartCount: 1, serviceRestartNeedrestart: 1, pkgManagersDetectionStale: 0 });
+    }
+
+    expect((await edit("renamed")).status).toBe(200);
+    expect(getSystem(target)?.username).toBe("target");
+    for (const id of [jump, target]) {
+      expect(getSystem(id)).toMatchObject({
+        serviceRestartInfo: null, serviceRestartCount: 0, serviceRestartNeedrestart: 0, pkgManagersDetectionStale: 1,
+      });
+    }
   });
 
   test("creates and filters credentials by kind", async () => {

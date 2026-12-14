@@ -8,6 +8,7 @@ import { eq, sql } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { credentials, notifications, systems } from "../../server/db/schema";
 import { initEncryptor, getEncryptor } from "../../server/security";
+import { getSystem } from "../../server/services/system-service";
 
 describe("legacy credential migration", () => {
   let tempDir: string;
@@ -146,6 +147,23 @@ describe("legacy credential migration", () => {
   afterEach(() => {
     closeDatabase();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("repairs stale usernames on startup and preserves systems with conflicting logins", () => {
+    initDatabase(dbPath);
+    const db = getDb();
+    const { id, credentialId } = db.select().from(systems).get()!;
+    db.update(systems).set({ username: "old" }).run();
+    const conflict = db.insert(systems).values({
+      name: "Conflict", hostname: "beta.local", username: "old", credentialId,
+    }).returning({ id: systems.id }).get();
+    db.insert(systems).values({ name: "Existing", hostname: "beta.local", username: "root" }).run();
+    closeDatabase();
+
+    initDatabase(dbPath);
+    expect(getSystem(id)?.username).toBe("root");
+    expect(getSystem(conflict.id)?.username).toBe("old");
+    expect(getDb().select().from(systems).all()).toHaveLength(3);
   });
 
   test("migrates ad3f5a2 databases with inline notification secrets intact", () => {
