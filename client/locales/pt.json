@@ -46,6 +46,7 @@
   "components.credentialForm.privateKeyPassword": "Senha da chave privada",
   "components.customLinksMenu.customLinks": "Links personalizados",
   "components.customLinksMenu.customLinksForName": "Links personalizados de {name}",
+  "components.customLinksMenu.links": "Links",
   "components.customLinksMenu.linksForName": "Links personalizados de {name}",
   "components.customLinksMenu.chooseLinksDescription": "Escolha os links que este sistema oferece. Os links de todos os sistemas são sempre oferecidos; para mudar isso, remova a estrela deles na página Links personalizados.",
   "components.customLinksMenu.reorderHint": "Arraste os links para mudar a ordem em que este sistema os lista.",

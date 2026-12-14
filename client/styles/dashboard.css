@@ -153,6 +153,11 @@
   padding-inline-end: 8.5rem;
 }
 
+/* A links menu, unlike a single link, carries a dropdown arrow beside its icon. */
+:where(.system-entry:has([data-custom-links-menu] [aria-haspopup="menu"])) .system-identity h3 {
+  padding-inline-end: 9.5rem;
+}
+
 .system-os {
   @apply ms-5 mt-0.5;
 }

@@ -4,7 +4,7 @@ import type { System } from "../../lib/systems";
 
 const LINK_ICON =
   "M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1";
-const EXTERNAL_LINK_ICON = "M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14";
+const CHEVRON_DOWN_ICON = "M19 9l-7 7-7-7";
 
 function Icon({ path, className = "w-4 h-4" }: { path: string; className?: string }) {
   return (
@@ -16,10 +16,11 @@ function Icon({ path, className = "w-4 h-4" }: { path: string; className?: strin
 
 const TRIGGER_CLASSES = {
   // Matches the edit button beside it on the system page.
-  header: "px-2 py-2 rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors",
+  header:
+    "flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors",
   // Matches the section shortcuts beside it on a dashboard card.
   compact:
-    "rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-600 dark:hover:text-blue-400 transition-colors",
+    "flex items-center gap-0.5 rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-600 dark:hover:text-blue-400 transition-colors",
 };
 
 const ITEM_CLASS =
@@ -55,6 +56,40 @@ export function CustomLinksMenu({
 
   if (links.length === 0) return null;
 
+  // A single link needs no menu: the button opens it directly. On the system page it
+  // shows the link's name; on a dashboard card it stays an icon, named for the system.
+  if (links.length === 1) {
+    const [link] = links;
+    if (size === "compact") {
+      return (
+        <a
+          href={link.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={link.name}
+          aria-label={`${system.name}: ${link.name}`}
+          className={TRIGGER_CLASSES.compact}
+          data-custom-links-menu
+        >
+          <Icon path={LINK_ICON} />
+        </a>
+      );
+    }
+    return (
+      <a
+        href={link.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={link.description ?? link.url}
+        className={`${TRIGGER_CLASSES.header} min-w-0 max-w-64`}
+        data-custom-links-menu
+      >
+        <Icon path={LINK_ICON} />
+        <span className="truncate">{link.name}</span>
+      </a>
+    );
+  }
+
   const label = size === "compact"
     ? t("components.customLinksMenu.customLinksForName", { name: system.name })
     : t("components.customLinksMenu.customLinks");
@@ -73,6 +108,8 @@ export function CustomLinksMenu({
         aria-expanded={open}
       >
         <Icon path={LINK_ICON} />
+        {size === "header" && <span aria-hidden="true">{t("components.customLinksMenu.links")}</span>}
+        <Icon path={CHEVRON_DOWN_ICON} className={size === "header" ? "w-4 h-4" : "w-3 h-3"} />
       </button>
       {open && (
         <div
@@ -94,7 +131,6 @@ export function CustomLinksMenu({
               title={link.description ?? link.url}
               className={ITEM_CLASS}
             >
-              <Icon path={EXTERNAL_LINK_ICON} />
               <span className="truncate">{link.name}</span>
             </a>
           ))}

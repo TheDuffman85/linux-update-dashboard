@@ -46,6 +46,7 @@
   "components.credentialForm.privateKeyPassword": "निजी कुंजी पासवर्ड",
   "components.customLinksMenu.customLinks": "कस्टम लिंक",
   "components.customLinksMenu.customLinksForName": "{name} के कस्टम लिंक",
+  "components.customLinksMenu.links": "लिंक",
   "components.customLinksMenu.linksForName": "{name} के कस्टम लिंक",
   "components.customLinksMenu.chooseLinksDescription": "चुनें कि यह सिस्टम कौन से लिंक दिखाए। सभी सिस्टम वाले लिंक हमेशा दिखाए जाते हैं; इसे बदलने के लिए कस्टम लिंक पेज पर उनका स्टार हटाएँ।",
   "components.customLinksMenu.reorderHint": "इस सिस्टम पर लिंक का क्रम बदलने के लिए उन्हें खींचें।",
