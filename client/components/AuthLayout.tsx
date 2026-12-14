@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useBranding } from "../lib/branding";
 import { AppLogo } from "./AppLogo";
+import { AppVersion } from "./AppVersion";
 
 export function AuthLayout({ title, description, children }: {
   title: string;
@@ -20,6 +21,11 @@ export function AuthLayout({ title, description, children }: {
           <p className="mt-1 mb-6 text-sm text-slate-600 dark:text-slate-300 break-words">{description}</p>
           {children}
         </div>
+        {__APP_VERSION__ ? (
+          <div className="mt-4 text-center text-[11px] text-slate-400">
+            <AppVersion />
+          </div>
+        ) : null}
       </div>
     </main>
   );

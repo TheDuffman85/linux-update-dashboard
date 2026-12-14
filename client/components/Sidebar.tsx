@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { NavLink, useLocation } from "react-router";
 import { useAuth } from "../context/AuthContext";
 import { AppLogo } from "./AppLogo";
+import { AppVersion } from "./AppVersion";
 import { useI18n } from "../lib/i18n";
 import { useBranding } from "../lib/branding";
 import { useCustomLinksEnabled } from "../lib/custom-links";
@@ -151,27 +152,9 @@ export function Sidebar({ open, onToggle, collapsed, onToggleCollapsed }: {
           </div>
         </div>
 
-        <div className={`flex flex-wrap justify-between items-center gap-1 px-4 pb-4 text-[11px] text-slate-400 ${collapsed ? "md:hidden" : ""}`}>
+        <div className={`flex flex-wrap ${__APP_VERSION__ ? "justify-center" : "justify-between"} items-center gap-1 px-4 pb-4 text-[11px] text-slate-400 ${collapsed ? "md:hidden" : ""}`}>
           {__APP_VERSION__ ? (
-            <>
-              {hasRepoUrl ? (
-                <a
-                  href={
-                    __APP_BRANCH__ === "dev"
-                      ? `${__APP_REPO_URL__}/commit/${__APP_COMMIT_HASH__}`
-                      : `${__APP_REPO_URL__}/releases/tag/${__APP_VERSION__.replace(/^dev-/, "")}`
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-blue-300 transition-colors"
-                >
-                  {__APP_BRANCH__ === "dev" ? __APP_VERSION__ : `v${__APP_VERSION__}`}
-                </a>
-              ) : (
-                <span>{__APP_BRANCH__ === "dev" ? __APP_VERSION__ : `v${__APP_VERSION__}`}</span>
-              )}
-              <div>{__APP_BUILD_DATE__}</div>
-            </>
+            <AppVersion />
           ) : (
             <>
               <span>{t("components.sidebar.development")}</span>
