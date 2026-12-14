@@ -266,8 +266,7 @@ export function DashboardSystemGroups({
   const searchActive = search.trim().length > 0;
   const editMode = canEdit && requestedEditMode && !searchActive;
   const [gridView, setGridView] = useStoredFlag(GRID_VIEW_STORAGE_KEY);
-  // Editing always uses the draggable grid, without changing the saved view.
-  const layoutClass = editMode || gridView ? "systems-grid" : "systems-list";
+  const layoutClass = gridView ? "systems-grid" : "systems-list";
   const [localGroups, setLocalGroups] = useState<DashboardGroup[]>(groups);
   const [localUngroupedSortOrder, setLocalUngroupedSortOrder] =
     useState(ungroupedSortOrder);

@@ -1558,7 +1558,7 @@ describe("Dashboard", () => {
     }
   });
 
-  test("uses Edit mode and exposes system ordering and badge controls while editing", () => {
+  function makeGroupedDashboardProps() {
     const systems = [
       {
         id: 1,
@@ -1575,7 +1575,7 @@ describe("Dashboard", () => {
         osLifecycleStatus: "supported",
       },
     ] as System[];
-    const commonProps = {
+    return {
       systems,
       groups: [
         {
@@ -1601,7 +1601,28 @@ describe("Dashboard", () => {
       onError: vi.fn(),
       renderSystem: (system: System) => <span>{system.name}</span>,
     };
+  }
 
+  test.each(["list", "grid"])("keeps the %s layout in edit mode", (view) => {
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => key === "ludash.dashboard.grid-view" ? String(view === "grid") : null,
+      },
+    });
+    try {
+      const props = makeGroupedDashboardProps();
+      for (const editMode of [false, true]) {
+        const html = renderToStaticMarkup(<DashboardSystemGroups {...props} editMode={editMode} />);
+        expect(html).toContain(`class="systems-${view}"`);
+        if (editMode) expect(html).toContain('data-dashboard-system-id="1" draggable="true"');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("uses Edit mode and exposes system ordering and badge controls while editing", () => {
+    const commonProps = makeGroupedDashboardProps();
     const viewHtml = renderToStaticMarkup(
       <DashboardSystemGroups {...commonProps} editMode={false} />,
     );
