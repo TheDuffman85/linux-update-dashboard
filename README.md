@@ -563,6 +563,8 @@ Filter the dashboard with `is:restart`, open a system, and review the affected s
 
 The **Skip list** excludes potentially disruptive services such as networking, login sessions, container runtimes, and cluster managers from counts and preselection. Patterns accept `*` and `?` with an optional `.service` suffix. The system page also flags PID 1 and processes outside services.
 
+The activity history shows the scan as a step of each check, and of each upgrade, autoremove, or repair, whose follow-up check runs it, next to the system info and package-manager detection those checks run. The scan is the **Service restart detection** script on the **Scripts** page; copy it to change how services are found, as described in [Service restart detection](SCRIPTS.md#service-restart-detection).
+
 Non-root SSH users need the scan rule from **Sudoers setup**. Without it, each refresh can trigger a logged sudo refusal.
 
 ```sudoers

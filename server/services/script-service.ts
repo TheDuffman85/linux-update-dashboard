@@ -44,6 +44,10 @@ import { getRestartServiceCommand } from "../ssh/service-restart";
 import { isValidServiceName } from "../../shared/service-restart";
 import { findPrivilegeEscalation } from "../../shared/privilege-escalation";
 import {
+  NEEDRESTART_SCAN_LABEL,
+  NEEDRESTART_SCAN_SCRIPT,
+  SERVICE_RESTART_SCAN_LABEL,
+  SERVICE_RESTART_SCAN_SCRIPT,
   SYSTEM_INFO_CMD,
   parseSystemInfo,
   resolveRebootDismissal,
@@ -63,6 +67,7 @@ import {
 } from "../../shared/output-rules";
 import { shellQuote } from "../utils/shell";
 import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
+import { OperationCancelledError } from "./active-operation-store";
 
 export type { OutputRule } from "../../shared/output-rules";
 
@@ -78,6 +83,8 @@ export type ScriptOperation =
   | "full_upgrade_all"
   | "upgrade_selected"
   | "system_info"
+  | "service_restart_scan"
+  | "needrestart_scan"
   | "reboot"
   | "restart_services"
   | "pre_upgrade"
@@ -272,6 +279,8 @@ const OPERATION_PROFILE_ORDER: ScriptOperation[] = [
   "full_upgrade_all",
   "upgrade_selected",
   "system_info",
+  "service_restart_scan",
+  "needrestart_scan",
   "reboot",
   "restart_services",
   "pre_upgrade",
@@ -284,6 +293,8 @@ const UPGRADE_HOOK_OPERATIONS = new Set<ScriptOperation>(["pre_upgrade", "post_u
 /** Operations that apply to the whole system rather than one package manager. */
 const SYSTEM_SCRIPT_OPERATIONS = new Set<ScriptOperation>([
   "system_info",
+  "service_restart_scan",
+  "needrestart_scan",
   "reboot",
   "restart_services",
   "custom_action",
@@ -292,6 +303,8 @@ const SYSTEM_SCRIPT_OPERATIONS = new Set<ScriptOperation>([
 
 type SystemScriptOperation =
   | "system_info"
+  | "service_restart_scan"
+  | "needrestart_scan"
   | "reboot"
   | "restart_services"
   | "pre_upgrade"
@@ -449,6 +462,30 @@ export const SCRIPT_OPERATION_PROFILES: Record<ScriptOperation, ScriptOperationP
     exitCodeBehavior: "A non-zero exit code marks system-info collection as failed.",
     relevantPlaceholders: ["{{sudo:COMMAND}}"],
     defaultStepBadge: "system fields",
+  },
+  service_restart_scan: {
+    operation: "service_restart_scan",
+    label: "Service restart detection",
+    allowedTypes: ["system"],
+    purpose: "Finds services that still run replaced binaries or libraries. It runs before system info, only on systems with service restart detection turned on.",
+    stepBehavior: "Steps run in order as separate commands, and their output is read together. With a sudo password, use one sudo call per step.",
+    outputConsumer: "The built-in parser reads the ===RESTART_SERVICES=== section into the system page's service list. The result is stored in activity history.",
+    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
+    exitCodeBehavior: "Exit codes are ignored. Without a ===RESTART_SERVICES=== section, the previous list is kept and marked out of date.",
+    relevantPlaceholders: ["{{sudo:COMMAND}}"],
+    defaultStepBadge: "service list",
+  },
+  needrestart_scan: {
+    operation: "needrestart_scan",
+    label: "needrestart detection",
+    allowedTypes: ["system"],
+    purpose: "Asks needrestart which services need a restart, including interpreted daemons. It runs after service restart detection, only on systems where needrestart is turned on.",
+    stepBehavior: "Steps run in order as separate commands, and their output is read together. With a sudo password, use one sudo call per step.",
+    outputConsumer: "The built-in parser reads the ===NEEDRESTART=== section and adds its services to the service list. The result is stored in activity history.",
+    parserBehavior: "No parser configuration is used. The section holds STATUS=ok|partial|not_started|missing|failed, needrestart's NEEDRESTART-KSTA, KCUR, KEXP, UCSTA, UCCUR, and UCEXP lines, and one service name per line.",
+    exitCodeBehavior: "Exit codes are ignored. Without a ===NEEDRESTART=== section, needrestart counts as failed and the list keeps only what service restart detection found.",
+    relevantPlaceholders: ["{{sudo:COMMAND}}"],
+    defaultStepBadge: "service list",
   },
   reboot: {
     operation: "reboot",
@@ -1546,6 +1583,20 @@ export function getBuiltinScripts(): ScriptDefinition[] {
       { systemInfoConfig: { mode: "builtin" } },
     ),
     builtinScript(
+      "service_restart_scan",
+      null,
+      SERVICE_RESTART_SCAN_LABEL,
+      "Finds services that still run replaced binaries or libraries through /proc, with systemd or OpenRC.",
+      [{ label: SERVICE_RESTART_SCAN_LABEL, command: SERVICE_RESTART_SCAN_SCRIPT }],
+    ),
+    builtinScript(
+      "needrestart_scan",
+      null,
+      NEEDRESTART_SCAN_LABEL,
+      "Runs needrestart in batch mode, which only reports, to find services and kernel or microcode updates that need a restart or reboot.",
+      [{ label: NEEDRESTART_SCAN_LABEL, command: NEEDRESTART_SCAN_SCRIPT }],
+    ),
+    builtinScript(
       "reboot",
       null,
       "Reboot system",
@@ -1730,7 +1781,7 @@ function validateScriptInput(input: Partial<ScriptDefinition>): string | null {
     return "system scripts cannot have pkgManager";
   }
   if (input.type === "system" && !SYSTEM_SCRIPT_OPERATIONS.has(input.operation)) {
-    return "system scripts must use system_info, reboot, restart_services, pre_upgrade, post_upgrade, or custom_action";
+    return "system scripts must use system_info, service_restart_scan, needrestart_scan, reboot, restart_services, pre_upgrade, post_upgrade, or custom_action";
   }
   if (input.isDefault !== undefined && typeof input.isDefault !== "boolean") {
     return "isDefault must be a boolean";
@@ -3057,6 +3108,32 @@ export function resolveRuntimeSteps(args: {
   }));
 }
 
+/** A command run on the way to another result, such as detection or system info, for an activity entry. */
+export interface ReportedStep {
+  label: string;
+  command: string;
+  /** Set for a step that belongs to one package manager. */
+  pkgManager?: string;
+  /** A summary of what the command found. */
+  output: string | null;
+  /** The problem, for warnings and failures. */
+  error: string | null;
+  status: "success" | "warning" | "failed" | "cancelled";
+  startedAt: string;
+  completedAt: string;
+}
+
+/** Receives such commands as they start and end. */
+export interface StepReporter {
+  started?(step: Pick<ReportedStep, "label" | "command" | "pkgManager" | "startedAt">): void;
+  finished(step: ReportedStep): void;
+}
+
+/** The timestamp format of activity steps. */
+export function activityTimestamp(): string {
+  return new Date().toISOString().replace("T", " ").replace("Z", "");
+}
+
 export interface PackageManagerDetection {
   detected: string[];
   /** Managers whose detection could not run or finish; their answer is unknown. */
@@ -3075,6 +3152,8 @@ export async function detectPackageManagersWithScripts(
   conn: Client,
   previous: readonly string[] = [],
   serializedConfigs?: string | null,
+  reporter?: StepReporter,
+  signal?: AbortSignal | null,
 ): Promise<PackageManagerDetection> {
   const detected: string[] = [];
   const unanswered: string[] = [];
@@ -3085,6 +3164,7 @@ export async function detectPackageManagersWithScripts(
   const configs = parsePackageManagerConfigs(savedConfigs, definitions);
   const candidates = [...BUILTIN_MANAGER_ORDER, ...listCustomPackageManagers().map((manager) => manager.name)];
   for (const name of candidates) {
+    if (signal?.aborted) throw new OperationCancelledError();
     const steps = resolveRuntimeSteps({
       systemId,
       operation: "detect",
@@ -3092,12 +3172,44 @@ export async function detectPackageManagersWithScripts(
       pkgManagerConfig: getManagerConfig(configs, name),
     });
     if (!steps.length) continue;
-    const { stdout, exitCode } = await sshManager.runCommand(conn, steps[0].command, 10);
+    const started = {
+      label: steps[0].label || `Detect ${MANAGER_LABELS[name] ?? name}`,
+      command: steps[0].command,
+      pkgManager: name,
+      startedAt: activityTimestamp(),
+    };
+    reporter?.started?.(started);
+    let result;
+    try {
+      result = await sshManager.runCommand(conn, started.command, 10, undefined, undefined, signal);
+      if (signal?.aborted) throw new OperationCancelledError();
+    } catch (error) {
+      const failure = signal?.aborted ? new OperationCancelledError() : error;
+      reporter?.finished({
+        ...started,
+        output: null,
+        error: failure instanceof Error ? failure.message : String(failure),
+        status: failure instanceof OperationCancelledError ? "cancelled" : "failed",
+        completedAt: activityTimestamp(),
+      });
+      throw failure;
+    }
+    const { stdout, exitCode } = result;
     const found = exitCode === 0 && stdout.includes("found");
     if (exitCode === -1) unanswered.push(name);
-    if (found || (exitCode === -1 && previous.includes(name))) {
+    const kept = !found && exitCode === -1 && previous.includes(name);
+    if (found || kept) {
       detected.push(name);
     }
+    reporter?.finished({
+      ...started,
+      output: found ? "Found" : exitCode === -1 ? null : "Not found",
+      error: exitCode === -1
+        ? `Detection could not run or finish; ${kept ? "the manager is kept" : "the manager stays undetected"} until the next check.`
+        : null,
+      status: exitCode === -1 ? "warning" : "success",
+      completedAt: activityTimestamp(),
+    });
   }
   if (detected.includes("dnf") && detected.includes("yum")) {
     detected.splice(detected.indexOf("yum"), 1);

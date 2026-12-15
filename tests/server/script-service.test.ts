@@ -313,7 +313,7 @@ describe("script service", () => {
       type: "system",
       operation: "detect",
       steps: [{ label: "Detect", command: "true" }],
-    })).toThrow(/system_info, reboot, restart_services, pre_upgrade, post_upgrade, or custom_action/);
+    })).toThrow(/system_info, service_restart_scan, needrestart_scan, reboot, restart_services, pre_upgrade, post_upgrade, or custom_action/);
 
     expect(() => createScript({
       name: "Too many steps",

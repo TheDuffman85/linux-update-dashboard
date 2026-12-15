@@ -1,3 +1,5 @@
+import { holdSystemSecrets } from "./secret-registry";
+
 export interface ActiveOperation {
   type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "group_pre_upgrade" | "group_post_upgrade" | "custom_action";
   startedAt: string;
@@ -15,6 +17,8 @@ export interface ActiveOperation {
 interface ActiveOperationRecord {
   operation: ActiveOperation;
   abortController: AbortController;
+  /** Keeps the passwords the operation sends remembered, to mask its output, until it ends. */
+  releaseSecrets: () => void;
 }
 
 const activeOperations = new Map<number, ActiveOperationRecord>();
@@ -46,10 +50,13 @@ export function setActiveOperation(systemId: number, operation: ActiveOperation)
   activeOperations.set(systemId, {
     operation,
     abortController: new AbortController(),
+    // An operation that replaces another continues its hold.
+    releaseSecrets: existing?.releaseSecrets ?? holdSystemSecrets(systemId),
   });
 }
 
 export function clearActiveOperation(systemId: number): void {
+  activeOperations.get(systemId)?.releaseSecrets();
   activeOperations.delete(systemId);
 }
 

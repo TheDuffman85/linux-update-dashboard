@@ -2,15 +2,16 @@
 
 Use **Scripts** to inspect the SSH commands the [dashboard](README.md) runs, customize how it manages packages, and add your own maintenance tasks.
 
-[Sudoers setup](#sudoers-setup) · [Upgrade scripts](#pre--and-post-upgrade-scripts) · [Group scripts](#group-scripts) · [Custom actions](#custom-actions) · [Output rules](#output-rules) · [Secrets](#secret-config-entries)
+[Sudoers setup](#sudoers-setup) · [Service restart detection](#service-restart-detection) · [Upgrade scripts](#pre--and-post-upgrade-scripts) · [Group scripts](#group-scripts) · [Custom actions](#custom-actions) · [Output rules](#output-rules) · [Secrets](#secret-config-entries)
 
 Use the list and grid buttons beside the search field to switch between rows and cards. Your browser remembers the Scripts view separately from the dashboard. Cards show all steps and commands. In list view, expand a row to see its steps. You can copy individual commands in either view. Search includes step labels and commands even when the rows are collapsed.
 
 Importable custom package-manager bundles live in [`examples/`](examples/), including a [Docker Compose example](examples/docker-compose-package-manager.json). The Docker Compose example treats services as packages: checks pull images into the local Docker cache and compare them with running containers, while upgrade operations recreate all or selected services. Configure its project path after importing it; the SSH user must be allowed to run Docker. Import the bundle under additional package-manager keys to manage multiple Compose projects on the same system.
 
-- Built-in scripts for APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, system-info, reboot, and restart services are read-only and can be copied. Update checks and installed-package lists for built-in package managers keep the built-in parser, even after you edit the commands of a copy, so the edited commands must print the same format.
+- Built-in scripts for APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, system-info, service restart detection, needrestart detection, reboot, and restart services are read-only and can be copied. Update checks and installed-package lists for built-in package managers keep the built-in parser, even after you edit the commands of a copy, so the edited commands must print the same format.
 - Custom scripts can define shell steps, operation type, parser settings, installed-package inventory parsing, and system-info section mapping.
-- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/package_info`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, `system/reboot`, or `system/restart_services`. A system without an override uses **Standard**: the script set as default, else the built-in script, else the oldest custom script for that operation. The system's **Scripts** dialog names the script Standard uses. Setting a new default does not change systems with an override; the Scripts page lists them and can switch them to Standard.
+- Each check's activity entry lists what it ran to prepare before the update checks: service restart detection and needrestart detection where they are turned on, system info, and package-manager detection when it runs. The check after an upgrade, autoremove, or repair writes no entry of its own; these steps are added to that operation's entry instead, or, when an upgrade ran for several package managers, to its last entry. System info and the restart scans show a summary of what they found, or the raw output when nothing could be read from it.
+- Per-system overrides can replace individual operations such as `apt/check_updates`, `apt/package_info`, `apt/repair_issue`, `apt/autoremove`, `apt/upgrade_all`, `system/reboot`, `system/service_restart_scan`, `system/needrestart_scan`, or `system/restart_services`. A system without an override uses **Standard**: the script set as default, else the built-in script, else the oldest custom script for that operation. The system's **Scripts** dialog names the script Standard uses. Setting a new default does not change systems with an override; the Scripts page lists them and can switch them to Standard.
 - Custom package managers can define display labels, parser regexes, optional config entries, and import/export bundles. A system stores a config entry only when it is set to something other than the entry's default, so changing a default reaches every system that has not set its own value. **Reset to default** in the system's **Package managers** dialog removes a value of its own.
 
 ## Custom package managers
@@ -50,6 +51,34 @@ sudo visudo -cf /etc/sudoers.d/linux-update-dashboard-updater
 ```
 
 Package maintenance remains privileged because package scripts run as root. The goal is to limit the dashboard account to the required maintenance commands.
+
+## Service restart detection
+
+On systems with [service restart detection](README.md#service-restarts) turned on, each refresh runs the **Service restart detection** script, then the **needrestart detection** script if **Also ask needrestart** is on, and then system info. Both appear as steps in the activity entry of the check, with a summary of what they found. Their steps run in order as separate commands, and their output is read together, so a custom script can print its section across several steps. Exit codes are ignored; only the printed section counts.
+
+Service restart detection prints this section, with tabs between the fields of a process line:
+
+```text
+===RESTART_SERVICES===
+INIT=systemd
+STATUS=ok
+SERVICE<TAB>nginx.service<TAB>812<TAB>nginx<TAB>/usr/lib/x86_64-linux-gnu/libssl.so.3
+MANAGER<TAB>-<TAB>1<TAB>systemd
+SESSION<TAB>-<TAB>2051<TAB>bash
+PROCESS<TAB>-<TAB>3307<TAB>qemu-system-x86
+```
+
+- `INIT` is `systemd`, `openrc`, or `other`; the built-in restart script supports only the first two.
+- `STATUS` is `ok`, `partial` (only the SSH user's processes), `denied` (sudo refused), or `unsupported`; anything but `ok` shows a warning on the system page.
+- `SERVICE` lines name the unit, PID, command name, and any replaced files. `MANAGER` marks PID 1, `SESSION` a process in a user session, and `PROCESS` one outside a service.
+
+Without the section, the previous list is kept and marked out of date, which blocks restarts until a scan succeeds.
+
+If a result matches a credential, the dashboard hides that result and warns that the scan is incomplete. Other services remain available. When a kernel or microcode version is hidden, the reboot warning still appears.
+
+needrestart detection prints `===NEEDRESTART===`, then `STATUS=` (`ok`, `partial`, `not_started`, `missing`, or `failed`), needrestart's `NEEDRESTART-KSTA`, `KCUR`, `KEXP`, `UCSTA`, `UCCUR`, and `UCEXP` lines, and one service name per line. Its services are added to the list and marked as reported only by needrestart. Without the section, needrestart counts as failed and the list keeps what service restart detection found.
+
+Sudoers setup takes the scan rules from the scripts a system uses, so a custom script's sudo calls get their own rules.
 
 ## Pre- and post-upgrade scripts
 
@@ -145,7 +174,7 @@ Where rules apply:
 |---|---|
 | Check updates, installed packages, issue repair, pre- and post-upgrade scripts, custom actions | Each step on its own. Rules can be limited to a step by its label. |
 | Upgrade all, full upgrade, selected-package upgrades, autoremove | The steps run as one command that stops at the first failed step, so rules see the combined output and the final exit code. |
-| Detection, package details, system info, reboot, service restarts | No rules. |
+| Detection, package details, system info, service restart and needrestart detection, reboot, service restarts | No rules. |
 
 What each result does:
 

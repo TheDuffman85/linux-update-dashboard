@@ -23,6 +23,7 @@ import { invalidatePackageInfoCache } from "./package-info-service";
 import * as packageIssueService from "./package-manager-issue-service";
 import * as systemService from "./system-service";
 import * as outputStream from "./output-stream";
+import { cleanSystemOutput, systemOutputCleaner } from "./output-masking";
 import { logger } from "../logger";
 import { sanitizeOutput, sanitizeCommand } from "../utils/sanitize";
 import { clipOutput } from "../utils/clip-output";
@@ -145,6 +146,8 @@ export type UpgradeHookProgress =
       phase: "post_upgrade";
       upgradeResult: OperationResult;
       completion?: { recheck: boolean };
+      /** The upgrade's last activity entry, which a resumed recheck adds its steps to. */
+      historyId?: number;
     });
 
 function withDefaultUpgradeModeOverride(
@@ -344,6 +347,8 @@ interface ReconnectionResult {
   /** The host never came back, so the remote command may still be running. */
   timedOut?: boolean;
   persistentInfo?: PersistentCommandInfo;
+  /** What the check that inferred the result after a reboot ran to prepare, such as system info. */
+  recheckSteps?: ActivityStep[];
 }
 
 export type ActivityStepStatus = "success" | "warning" | "failed" | "started" | "cancelled";
@@ -398,26 +403,47 @@ function setActiveOperationPersistentInfo(
   });
 }
 
+/**
+ * Prepares text for an activity entry: `clean` sanitizes it and masks the sudo
+ * password (see sanitizeAndMask), then it is clipped. Masking before clipping
+ * keeps a cut from leaving part of the password.
+ */
+function storedText(text: string, clean: (text: string) => string, limit: number): string {
+  return clipOutput(clean(text), limit);
+}
+
+/** Output for an activity entry of the system, shortened to the stored length. */
+function clipForHistory(systemId: number, text: string, limit: number): string {
+  return storedText(text, systemOutputCleaner(systemId), limit);
+}
+
 /** Shortens an error to the stored length, keeping its end. */
-function clipError(value: string | null | undefined): string | undefined {
-  return value == null ? undefined : clipOutput(value, STEP_ERROR_LIMIT);
+function clipErrorForHistory(systemId: number, value: string | null | undefined): string | undefined {
+  return value == null ? undefined : clipForHistory(systemId, value, STEP_ERROR_LIMIT);
 }
 
-function trimSanitizedOutput(value: string | null | undefined, limit: number): string | null {
+function trimSanitizedOutput(
+  value: string | null | undefined,
+  limit: number,
+  mask: (text: string) => string,
+): string | null {
   if (!value) return null;
-  const sanitized = clipOutput(sanitizeOutput(value), limit);
-  return sanitized || null;
+  return storedText(value, mask, limit) || null;
 }
 
-function serializeActivitySteps(steps: ActivityStep[] | undefined): string | null {
+function serializeActivitySteps(
+  steps: ActivityStep[] | undefined,
+  /** Sanitizes the text and masks the sudo password. */
+  mask: (text: string) => string,
+): string | null {
   if (!steps?.length) return null;
   return JSON.stringify(
     steps.map((step) => ({
       label: step.label ?? null,
       pkgManager: step.pkgManager,
       command: sanitizeCommand(step.command),
-      output: trimSanitizedOutput(step.output, STEP_OUTPUT_LIMIT),
-      error: trimSanitizedOutput(step.error, STEP_ERROR_LIMIT),
+      output: trimSanitizedOutput(step.output, STEP_OUTPUT_LIMIT, mask),
+      error: trimSanitizedOutput(step.error, STEP_ERROR_LIMIT, mask),
       status: step.status,
       startedAt: step.startedAt ?? null,
       completedAt: step.completedAt ?? null,
@@ -443,6 +469,99 @@ function createSingleStepHistory(step: ActivityStep): ActivityStep[] {
 }
 
 type PublishMessage = (message: outputStream.WsMessage) => void;
+
+/** Keep arrival order for output rules. A credential can span two chunks of
+ * one stream with a chunk of the other stream in between. Clean each stream
+ * independently before showing or storing such output. */
+function captureCommandOutput(
+  systemId: number,
+  publish: PublishMessage = (message) => outputStream.publish(systemId, message),
+) {
+  const streams = { stdout: "", stderr: "" };
+  let raw = "";
+  return {
+    onData(chunk: string, stream: "stdout" | "stderr") {
+      raw += chunk;
+      streams[stream] += chunk;
+      publish({ type: "output", data: chunk, stream });
+    },
+    get raw() { return raw; },
+    forDisplay(fallback: string) {
+      if (!raw) return fallback;
+      if (!streams.stdout || !streams.stderr) return raw;
+      const clean = systemOutputCleaner(systemId);
+      const stdout = clean(streams.stdout);
+      const stderr = clean(streams.stderr);
+      // Retain original ordering when neither stream needed redaction.
+      return stdout === streams.stdout && stderr === streams.stderr ? raw : stdout + stderr;
+    },
+  };
+}
+
+/** Adds the commands that prepare a check, such as system info, the service restart scans, and detection, to an activity entry. */
+function systemInfoStepRecorder(
+  steps: ActivityStep[],
+  publish: PublishMessage,
+  /** Also receives the steps, for an operation whose own entry should show them. */
+  extra?: ActivityStep[],
+): systemService.SystemInfoStepReporter {
+  return {
+    started: (step) => {
+      publish({ type: "started", command: step.command, pkgManager: step.pkgManager ?? "system", startedAt: step.startedAt });
+      publish({ type: "phase", phase: step.label });
+    },
+    finished: (step) => {
+      // The live view counts a step as a success once the next one starts, so
+      // a problem must be published for it to match the stored entry.
+      if (step.status === "failed" && step.error) publish({ type: "error", message: step.error });
+      else if (step.status === "warning" && step.error) publish({ type: "warning", message: step.error });
+      // The operation publishes cancellation once when it ends.
+      const activityStep = createActivityStep({ ...step, pkgManager: step.pkgManager ?? "system" });
+      steps.push(activityStep);
+      extra?.push(activityStep);
+    },
+  };
+}
+
+/**
+ * Runs the silent check that follows an operation and adds what it ran to
+ * prepare to the operation's entry, also when the check is cancelled: what ran
+ * before the cancellation still ran.
+ */
+async function recheckIntoEntry(systemId: number, historyId: number | null | undefined): Promise<void> {
+  const recheckSteps: ActivityStep[] = [];
+  try {
+    await checkUpdatesUnlocked(systemId, true, { recheckSteps });
+  } finally {
+    appendActivitySteps(historyId, recheckSteps);
+  }
+}
+
+/** Adds steps to a finished activity entry, such as those of the check that followed it. */
+function appendActivitySteps(historyId: number | null | undefined, steps: ActivityStep[]): void {
+  if (historyId == null || steps.length === 0) return;
+  const db = getDb();
+  const row = db.select({ steps: updateHistory.steps, systemId: updateHistory.systemId }).from(updateHistory)
+    .where(eq(updateHistory.id, historyId)).get();
+  // Pruned meanwhile.
+  if (!row) return;
+  const existing = parseJsonArray(row.steps);
+  const added = JSON.parse(serializeActivitySteps(steps, systemOutputCleaner(row.systemId)) ?? "[]") as unknown[];
+  db.update(updateHistory)
+    .set({ steps: JSON.stringify([...existing, ...added]), completedAt: getCurrentTimestamp() })
+    .where(eq(updateHistory.id, historyId))
+    .run();
+}
+
+function parseJsonArray(value: string | null): unknown[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 /** Reports a rule whose pattern ran out of time, live and in the server log. */
 function slowRuleReporter(systemId: number, publish: PublishMessage): (ruleNumber: number) => void {
@@ -548,6 +667,7 @@ function classifyMaintenanceCommand(args: {
   stderr: string;
   exitCode: number;
   combinedOutput: string;
+  ruleOutput: string;
   /** The result was guessed from the update count after a reboot, so there is no real exit status. */
   inferred: boolean;
   reconnectionUsed: boolean;
@@ -555,7 +675,7 @@ function classifyMaintenanceCommand(args: {
   const { systemId, pmName, stdout, stderr, combinedOutput } = args;
   const outcome = resolveCommandOutcome(
     args.steps,
-    { exitCode: args.exitCode, inferred: args.inferred, output: combinedOutput },
+    { exitCode: args.exitCode, inferred: args.inferred, output: args.ruleOutput },
     () => formatUpgradeFailureOutput(pmName, stdout, stderr, combinedOutput),
     slowRuleReporter(systemId, (message) => outputStream.publish(systemId, message)),
   );
@@ -874,6 +994,17 @@ async function attemptReconnection(
         const CHECK_RETRIES = 3;
         const CHECK_RETRY_DELAY_MS = 10_000;
         let checkSucceeded = false;
+        let recheckSteps: ActivityStep[] = [];
+
+        // Cancelling the check is no lost connection to retry: the upgrade's
+        // entry keeps what the check ran until then.
+        const cancelledRecheck = (): ReconnectionResult => ({
+          exitCode: EXIT_CANCELLED,
+          stdout: "",
+          stderr: "Operation cancelled",
+          serverRebooted: true,
+          recheckSteps,
+        });
 
         for (let i = 0; i < CHECK_RETRIES; i++) {
           if (i > 0) {
@@ -882,9 +1013,17 @@ async function attemptReconnection(
               data: `Update check failed, retrying in ${CHECK_RETRY_DELAY_MS / 1000}s...\n`,
               stream: "stderr",
             });
-            await new Promise((r) => setTimeout(r, CHECK_RETRY_DELAY_MS));
+            await waitForRetry(CHECK_RETRY_DELAY_MS, signal);
           }
-          await checkUpdatesUnlocked(systemId, true);
+          if (signal?.aborted) return cancelledRecheck();
+          recheckSteps = [];
+          try {
+            await checkUpdatesUnlocked(systemId, true, { recheckSteps });
+          } catch (error) {
+            if (isOperationCancelledError(error)) return cancelledRecheck();
+            throw error;
+          }
+          if (signal?.aborted) return cancelledRecheck();
           // checkUpdatesUnlocked sets isReachable=1 on success, -1 on failure
           const updated = systemService.getSystem(systemId);
           if (updated?.isReachable === 1) {
@@ -903,6 +1042,8 @@ async function attemptReconnection(
             stdout: "",
             stderr: "Could not verify upgrade result after reconnection",
             serverRebooted: true,
+            // The last attempt's steps show why it failed.
+            recheckSteps,
           };
         }
 
@@ -928,6 +1069,7 @@ async function attemptReconnection(
           stdout: message,
           stderr: success ? "" : message,
           serverRebooted: true,
+          recheckSteps,
         };
       }
 
@@ -1020,7 +1162,7 @@ function logHistory(
     startedAt?: string;
     completedAt?: string;
   }
-): void {
+): number {
   const db = getDb();
   const now = getCurrentTimestamp();
   const inferredStartedAt =
@@ -1031,8 +1173,9 @@ function logHistory(
   const completedAt =
     opts?.completedAt ??
     (status === "success" || status === "failed" || status === "warning" || status === "cancelled" ? now : null);
+  const mask = systemOutputCleaner(systemId);
 
-  db.insert(updateHistory)
+  const id = db.insert(updateHistory)
     .values({
       systemId,
       action,
@@ -1041,15 +1184,17 @@ function logHistory(
       packageCount: opts?.packageCount ?? null,
       packages: opts?.packages ?? null,
       command: opts?.command ? sanitizeCommand(opts.command) : null,
-      steps: serializeActivitySteps(opts?.steps),
-      output: opts?.output ? sanitizeOutput(opts.output) : null,
-      error: opts?.error ? sanitizeOutput(opts.error) : null,
+      steps: serializeActivitySteps(opts?.steps, mask),
+      output: opts?.output ? mask(opts.output) : null,
+      error: opts?.error ? mask(opts.error) : null,
       startedAt: inferredStartedAt,
       completedAt,
     })
-    .run();
+    .returning({ id: updateHistory.id })
+    .get().id;
 
   pruneHistoryForSystem(systemId);
+  return id;
 }
 
 /** Record a repository source edit; the unified diff is kept as its output. */
@@ -1130,14 +1275,17 @@ function finishEntry(
 ): void {
   const db = getDb();
   const now = getCurrentTimestamp();
+  const row = db.select({ systemId: updateHistory.systemId }).from(updateHistory)
+    .where(eq(updateHistory.id, id)).get();
+  const mask = row ? systemOutputCleaner(row.systemId) : sanitizeOutput;
   db.update(updateHistory)
     .set({
       status,
       packageCount: opts?.packageCount ?? null,
       packages: opts?.packages ?? null,
-      steps: serializeActivitySteps(opts?.steps),
-      output: opts?.output ? sanitizeOutput(opts.output) : null,
-      error: opts?.error ? sanitizeOutput(opts.error) : null,
+      steps: serializeActivitySteps(opts?.steps, mask),
+      output: opts?.output ? mask(opts.output) : null,
+      error: opts?.error ? mask(opts.error) : null,
       completedAt: now,
     })
     .where(eq(updateHistory.id, id))
@@ -1155,7 +1303,11 @@ export function finishPendingHistoryEntry(id: number, status: "failed" | "cancel
 
 async function checkUpdatesUnlocked(
   systemId: number,
-  silent = false
+  silent = false,
+  options?: {
+    /** Receives system info, the service restart scans, and detection, for a silent check whose caller records them. */
+    recheckSteps?: ActivityStep[];
+  },
 ): Promise<ParsedUpdate[]> {
   const pub = silent
     ? (_msg: outputStream.WsMessage) => {}
@@ -1177,6 +1329,8 @@ async function checkUpdatesUnlocked(
 
   let conn;
   let pkgManagers: string[] = [];
+  // Whether system info, a service restart scan, or detection failed or warned.
+  let preparationProblem = false;
   try {
     throwIfActiveOperationCancelled(systemId);
     publishSshConnectionStep(
@@ -1194,6 +1348,8 @@ async function checkUpdatesUnlocked(
       sshManager,
       conn,
       system,
+      systemInfoStepRecorder(allSteps, pub, options?.recheckSteps),
+      signal,
     );
     if (rebootRequired) {
       await processRebootRequiredResult(rebootRequired).catch((error) =>
@@ -1206,7 +1362,13 @@ async function checkUpdatesUnlocked(
     // changed. An empty list counts too: a detection that failed or found nothing must
     // not leave the system without any for good.
     if (systemService.needsPkgManagerDetection(system)) {
-      await systemService.detectAndStorePkgManager(systemId, sshManager, conn);
+      await systemService.detectAndStorePkgManager(
+        systemId,
+        sshManager,
+        conn,
+        systemInfoStepRecorder(allSteps, pub, options?.recheckSteps),
+        signal,
+      );
       throwIfActiveOperationCancelled(systemId);
       // Re-read system to get updated detected list
       const updated = systemService.getSystem(systemId);
@@ -1217,8 +1379,18 @@ async function checkUpdatesUnlocked(
       pkgManagers = systemService.getActivePkgManagers(system);
     }
 
+    preparationProblem = allSteps.some((step) => step.status === "failed" || step.status === "warning");
+
     if (!pkgManagers.length) {
       installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, []);
+      // System info and the scans still ran, so the entry keeps them.
+      if (!silent) {
+        logHistory(systemId, "check", system.pkgManager || "unknown", preparationProblem ? "warning" : "success", {
+          steps: allSteps,
+          output: "No package manager is active, so no updates were checked.",
+        });
+      }
+      pub({ type: "done", success: true, warning: preparationProblem, completedAt: getCurrentTimestamp() });
       return [];
     }
 
@@ -1249,7 +1421,7 @@ async function checkUpdatesUnlocked(
 
         for (let i = 0; i < commands.length; i++) {
           const label = steps[i]?.label ?? `Step ${i + 1}`;
-          let streamedOutput = "";
+          const capture = captureCommandOutput(systemId, pub);
           const stepStartedAt = getCurrentTimestamp();
           pub({ type: "started", command: commands[i], pkgManager: pmName, startedAt: stepStartedAt });
           pub({ type: "phase", phase: label });
@@ -1258,15 +1430,12 @@ async function checkUpdatesUnlocked(
             commands[i],
             undefined,
             sudoPassword,
-            (chunk, stream) => {
-              streamedOutput += chunk;
-              pub({ type: "output", data: chunk, stream });
-            },
+            capture.onData,
             signal,
             { secretInput }
           );
           const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = streamedOutput || `${result.stdout}${result.stderr}`;
+          const combinedOutput = capture.forDisplay(result.stdout + result.stderr);
           checkOutput += combinedOutput;
           if (isCancelledResult(result.exitCode)) {
             allSteps.push(
@@ -1295,7 +1464,7 @@ async function checkUpdatesUnlocked(
           }, { commandResults }) ?? null;
           // A matching output rule replaces the exit-code and parser judgement of this
           // step. The parser still reads the output as usual.
-          const ruleMatch = matchStepOutputRules(steps[i], i, result.exitCode, combinedOutput, slowRuleReporter(systemId, pub));
+          const ruleMatch = matchStepOutputRules(steps[i], i, result.exitCode, capture.raw || combinedOutput, slowRuleReporter(systemId, pub));
           let checkErrorMessage: string | null;
           let checkWarningMessage: string | null;
           if (ruleMatch?.outcome === "failed") {
@@ -1394,7 +1563,7 @@ async function checkUpdatesUnlocked(
         logger.warn("System update check failed", {
           systemId,
           pkgManager: pmName,
-          error: sanitizeOutput(errorText),
+          error: cleanSystemOutput(systemId, errorText),
         });
         pub({ type: "error", message: errorText });
       }
@@ -1521,7 +1690,7 @@ async function checkUpdatesUnlocked(
         logger.warn("Installed package collection failed", {
           systemId,
           pkgManager: pmName,
-          error: sanitizeOutput(errorText),
+          error: cleanSystemOutput(systemId, errorText),
         });
         pub({ type: "warning", message: `Installed package inventory: ${errorText}` });
       }
@@ -1530,12 +1699,12 @@ async function checkUpdatesUnlocked(
     if (isOperationCancelledError(e)) {
       const message = e.message || "Operation cancelled";
       pub({ type: "warning", message });
-      pub({ type: "done", success: false, completedAt: getCurrentTimestamp() });
+      pub({ type: "done", success: false, stepStatus: "cancelled", completedAt: getCurrentTimestamp() });
       if (!silent) {
         logHistory(systemId, "check", pkgManagers.join(",") || system.pkgManager || "unknown", "cancelled", {
           command: allCommands.join(" && "),
           steps: allSteps,
-          output: clipOutput(checkOutput, STEP_OUTPUT_LIMIT) || undefined,
+          output: clipForHistory(systemId, checkOutput, STEP_OUTPUT_LIMIT) || undefined,
           error: message,
         });
       }
@@ -1543,12 +1712,14 @@ async function checkUpdatesUnlocked(
     }
     logger.warn("System SSH connection failed during update check", {
       systemId,
-      error: sanitizeOutput(String(e)),
+      error: cleanSystemOutput(systemId, String(e)),
     });
     systemService.markUnreachable(systemId);
     pub({ type: "done", success: false, completedAt: getCurrentTimestamp() });
     if (!silent) {
       logHistory(systemId, "check", system.pkgManager || "unknown", "failed", {
+        // What ran before the failure, such as a system info step that could not run.
+        steps: allSteps,
         error: String(e),
       });
     }
@@ -1581,9 +1752,11 @@ async function checkUpdatesUnlocked(
       ? hiddenUpdateService.getVisibleUpdateSummary(systemId)
       : { updateCount: 0, securityCount: 0, keptBackCount: 0 };
 
+  // A failed preparation step, such as a service restart scan, is a warning
+  // like it is when no package manager is active: the updates are still known.
   const historyStatus =
     checkErrors.length === 0
-      ? "success"
+      ? preparationProblem ? "warning" : "success"
       : successfulChecks > 0
         ? "warning"
         : "failed";
@@ -1603,8 +1776,8 @@ async function checkUpdatesUnlocked(
         packageCount: visibleSummary.updateCount,
         command: allCommands.join(" && "),
         steps: allSteps,
-        output: clipOutput(checkOutput, STEP_OUTPUT_LIMIT) || undefined,
-        error: clipError(combinedErrors),
+        output: clipForHistory(systemId, checkOutput, STEP_OUTPUT_LIMIT) || undefined,
+        error: clipErrorForHistory(systemId, combinedErrors),
       }
     );
     pub({
@@ -1674,6 +1847,7 @@ export async function solvePackageManagerIssue(
       const repairWarnings: string[] = [];
       let repairOutput = "";
       let conn;
+      let repairHistoryId: number | undefined;
       try {
         throwIfActiveOperationCancelled(systemId);
         publishSshConnectionStep(
@@ -1696,21 +1870,18 @@ export async function solvePackageManagerIssue(
             startedAt: stepStartedAt,
           });
           outputStream.publish(systemId, { type: "phase", phase: label });
-          let streamedOutput = "";
+          const capture = captureCommandOutput(systemId);
           const result = await sshManager.runCommand(
             conn,
             cmd,
             undefined,
             sudoPassword,
-            (chunk, stream) => {
-              streamedOutput += chunk;
-              outputStream.publish(systemId, { type: "output", data: chunk, stream });
-            },
+            capture.onData,
             signal,
             { secretInput },
           );
           const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = streamedOutput || `${result.stdout}${result.stderr}`;
+          const combinedOutput = capture.forDisplay(result.stdout + result.stderr);
           repairOutput += combinedOutput;
 
           if (isCancelledResult(result.exitCode)) {
@@ -1728,7 +1899,7 @@ export async function solvePackageManagerIssue(
             logHistory(systemId, "package_manager_repair", issue.pkgManager, "cancelled", {
               command: allCommands.join(" && "),
               steps: activitySteps,
-              output: clipOutput(repairOutput, STEP_OUTPUT_LIMIT),
+              output: clipForHistory(systemId, repairOutput, STEP_OUTPUT_LIMIT),
               error: message,
             });
             outputStream.publish(systemId, { type: "warning", message });
@@ -1740,7 +1911,7 @@ export async function solvePackageManagerIssue(
             step,
             stepIndex,
             result.exitCode,
-            combinedOutput,
+            capture.raw || combinedOutput,
             slowRuleReporter(systemId, (message) => outputStream.publish(systemId, message)),
           );
           const failed = ruleMatch ? ruleMatch.outcome === "failed" : result.exitCode !== 0;
@@ -1764,7 +1935,7 @@ export async function solvePackageManagerIssue(
             logHistory(systemId, "package_manager_repair", issue.pkgManager, "failed", {
               command: allCommands.join(" && "),
               steps: activitySteps,
-              output: clipOutput(repairOutput, STEP_OUTPUT_LIMIT),
+              output: clipForHistory(systemId, repairOutput, STEP_OUTPUT_LIMIT),
               error: errorText,
             });
             outputStream.publish(systemId, { type: "error", message: errorText });
@@ -1791,11 +1962,11 @@ export async function solvePackageManagerIssue(
           }));
         }
 
-        logHistory(systemId, "package_manager_repair", issue.pkgManager, repairWarnings.length ? "warning" : "success", {
+        repairHistoryId = logHistory(systemId, "package_manager_repair", issue.pkgManager, repairWarnings.length ? "warning" : "success", {
           command: allCommands.join(" && "),
           steps: activitySteps,
-          output: clipOutput(repairOutput, STEP_OUTPUT_LIMIT),
-          ...(repairWarnings.length ? { error: clipOutput(repairWarnings.join("\n\n"), STEP_ERROR_LIMIT) } : {}),
+          output: clipForHistory(systemId, repairOutput, STEP_OUTPUT_LIMIT),
+          ...(repairWarnings.length ? { error: clipForHistory(systemId, repairWarnings.join("\n\n"), STEP_ERROR_LIMIT) } : {}),
         });
       } finally {
         if (conn) sshManager.disconnect(conn);
@@ -1803,7 +1974,7 @@ export async function solvePackageManagerIssue(
 
       setActiveOperationPhase(systemId, "rechecking");
       outputStream.publish(systemId, { type: "phase", phase: "Refreshing updates" });
-      await checkUpdatesUnlocked(systemId, true);
+      await recheckIntoEntry(systemId, repairHistoryId);
       const refreshedIssue = packageIssueService.getPackageManagerIssue(systemId, issueId);
       const repaired = !refreshedIssue || refreshedIssue.active !== 1;
       // Warnings from output rules stay visible when the repair itself worked.
@@ -1823,6 +1994,15 @@ export async function solvePackageManagerIssue(
       };
     } catch (error) {
       if (isOperationCancelledError(error)) {
+        // Such as during the check after the repair: the live view ends too,
+        // with what it held back sent.
+        outputStream.publish(systemId, { type: "warning", message: error.message });
+        outputStream.publish(systemId, {
+          type: "done",
+          success: false,
+          stepStatus: "cancelled",
+          completedAt: getCurrentTimestamp(),
+        });
         return { success: false, output: error.message, cancelled: true };
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -1878,6 +2058,8 @@ interface UpgradeHookSession {
   preWarning: string | null;
   resumeHook?: UpgradeHookProgress;
   onHookProgress?: (progress: UpgradeHookProgress) => void;
+  /** The upgrade's last activity entry, which shows what the recheck ran to prepare. */
+  lastHistoryId?: number;
 }
 
 /** Plain words stay as they are, so the commands of existing scripts do not change. */
@@ -1991,10 +2173,9 @@ async function runSystemScriptSteps(
 
   const activitySteps: ActivityStep[] = [];
   let remoteStarted = startIndex > 0;
-  let current: { label: string; command: string; startedAt: string; output: string } | null = null;
+  let current: { label: string; command: string; startedAt: string; capture: ReturnType<typeof captureCommandOutput>; fallback: string } | null = null;
   const onData = (chunk: string, stream: "stdout" | "stderr") => {
-    if (current) current.output += chunk;
-    outputStream.publish(systemId, { type: "output", data: chunk, stream });
+    current?.capture.onData(chunk, stream);
   };
   const recordCurrentStep = (status: UpgradeHookStatus, error: string | null) => {
     if (!current) return;
@@ -2002,7 +2183,7 @@ async function runSystemScriptSteps(
       label: current.label,
       pkgManager: "system",
       command: current.command,
-      output: current.output || null,
+      output: current.capture.forDisplay(current.fallback) || null,
       error,
       status,
       startedAt: current.startedAt,
@@ -2020,7 +2201,7 @@ async function runSystemScriptSteps(
     finishEntry(histId, status, {
       packages: historyPackages,
       steps: activitySteps,
-      output: clipOutput(activitySteps.map((step) => step.output ?? "").join(""), STEP_OUTPUT_LIMIT),
+      output: clipForHistory(systemId, activitySteps.map((step) => step.output ?? "").join(""), STEP_OUTPUT_LIMIT),
       error: error ?? undefined,
     });
     if (status === "cancelled") outputStream.publish(systemId, { type: "warning", message });
@@ -2042,7 +2223,7 @@ async function runSystemScriptSteps(
       const refusal = interrupted ? null : refuseStepStart?.();
       if (refusal) return finish("failed", refusal, null);
       const startedAt = getCurrentTimestamp();
-      current = { ...step, startedAt, output: "" };
+      current = { ...step, startedAt, capture: captureCommandOutput(systemId), fallback: "" };
       outputStream.publish(systemId, { type: "started", command: step.command, pkgManager: "system", startedAt });
       outputStream.publish(systemId, { type: "phase", phase: step.label });
 
@@ -2094,6 +2275,7 @@ async function runSystemScriptSteps(
         exitCode = reconnected.exitCode;
       }
 
+      current.fallback = stdout;
       if (isCancelledResult(exitCode)) return finish("cancelled", `${label} cancelled`, null);
 
       const stepLabel = step.label.slice(label.length + 2);
@@ -2101,13 +2283,12 @@ async function runSystemScriptSteps(
         steps[index],
         index,
         exitCode,
-        current?.output || `${stdout}${stderr}`,
+        current.capture.raw || `${stdout}${stderr}`,
         slowRuleReporter(systemId, (message) => outputStream.publish(systemId, message)),
       );
       const failed = ruleMatch ? ruleMatch.outcome === "failed" : exitCode !== 0;
       if (failed) {
-        if (current && !current.output) current.output = stdout;
-        const detail = sanitizeOutput(stderr || "").trim();
+        const detail = cleanSystemOutput(systemId, stderr || "").trim();
         const exitMessage = `${label} failed at "${stepLabel}" with exit code ${exitCode}${detail ? `: ${detail.slice(0, 500)}` : ""}`;
         const message = ruleMatch?.message
           ? `${label} failed at "${stepLabel}": ${ruleMatch.message}`
@@ -2117,7 +2298,6 @@ async function runSystemScriptSteps(
         return finish("failed", message, exitCode);
       }
 
-      if (current && !current.output) current.output = stdout;
       const warning = ruleMatch?.outcome === "warning"
         ? `${label} step "${stepLabel}": ${outputRuleWarningMessage(ruleMatch, exitCode)}`
         : null;
@@ -2176,7 +2356,8 @@ async function runPreUpgradeHook(
       stepIndex,
       persistentInfo,
       wasPostPending: session.wasPostPending,
-      ...(warnings.length ? { warnings } : {}),
+      // Stored to resume after a restart: masked like any stored output.
+      ...(warnings.length ? { warnings: warnings.map(systemOutputCleaner(systemId)) } : {}),
     });
   };
   if (!interrupted) reportProgress(0, null);
@@ -2244,14 +2425,17 @@ async function runPostUpgradeHook(
   renewActiveOperationSignal(systemId);
   const interrupted = session.resumeHook?.phase === "post_upgrade" ? session.resumeHook : undefined;
   const reportProgress = (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[] = []) => {
+    const mask = systemOutputCleaner(systemId);
     session.onHookProgress?.({
       phase: "post_upgrade",
       steps: session.postSteps,
       stepIndex,
       persistentInfo,
-      upgradeResult: { ...result, output: clipOutput(sanitizeOutput(result.output), STEP_ERROR_LIMIT) },
+      // Stored to resume after a restart: prepared like any stored output.
+      upgradeResult: { ...result, output: storedText(result.output, mask, STEP_ERROR_LIMIT) },
       completion,
-      ...(warnings.length ? { warnings } : {}),
+      ...(session.lastHistoryId !== undefined ? { historyId: session.lastHistoryId } : {}),
+      ...(warnings.length ? { warnings: warnings.map(mask) } : {}),
     });
   };
   if (!interrupted) reportProgress(0, null);
@@ -2302,7 +2486,7 @@ async function finalizeUpgrade(
       setActiveOperationPhase(systemId, "rechecking");
       await requestNotificationRuntimeSystemSync(systemId);
       outputStream.publish(systemId, { type: "phase", phase: "rechecking" });
-      await checkUpdatesUnlocked(systemId, true);
+      await recheckIntoEntry(systemId, session.lastHistoryId);
     }
     syncSystemNotificationHash(systemId);
   }
@@ -2633,6 +2817,7 @@ async function runUpgradeAll(
       const hooks = createUpgradeHookSession(systemId, operation, options);
       hooks.postSteps = options.resumeHook.steps;
       hooks.preStagePassed = true;
+      hooks.lastHistoryId = options.resumeHook.historyId;
       return await finalizeUpgrade(hooks, options.resumeHook.upgradeResult, options.resumeHook.completion);
     }
     const pkgManagerConfigs = withDefaultUpgradeModeOverride(
@@ -2726,6 +2911,7 @@ async function runUpgradeAll(
               ? options.queuedHistoryId
               : insertStartedEntry(systemId, operation, pmName, cmd, stepStartedAt);
         unfinishedHistoryId = histId;
+        hooks.lastHistoryId = histId;
         if (isResumeStep || histId === options?.queuedHistoryId) {
           markEntryStarted(histId, pmName, cmd, stepStartedAt);
         }
@@ -2741,12 +2927,9 @@ async function runUpgradeAll(
           preUpgradeUpdateCount: preCount,
         });
         outputStream.publish(systemId, { type: "started", command: cmd, pkgManager: pmName, startedAt: stepStartedAt });
-        let streamedOutput = "";
+        const capture = captureCommandOutput(systemId);
 
-        const onDataCb = (chunk: string, stream: "stdout" | "stderr") => {
-          streamedOutput += chunk;
-          outputStream.publish(systemId, { type: "output", data: chunk, stream });
-        };
+        const onDataCb = capture.onData;
 
         const result = isResumeStep
           ? await attemptReconnection(
@@ -2779,6 +2962,8 @@ async function runUpgradeAll(
 
         let { stdout, stderr, exitCode } = result;
         let inferred = "serverRebooted" in result && result.serverRebooted === true;
+        // A resumed upgrade's result comes from reconnecting, which may have rechecked.
+        let reconnectionRecheckSteps = isResumeStep ? (result as ReconnectionResult).recheckSteps ?? [] : [];
         if ("timedOut" in result && result.timedOut) {
           hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
         }
@@ -2801,14 +2986,16 @@ async function runUpgradeAll(
           stderr = reconResult.stderr;
           exitCode = reconResult.exitCode;
           inferred = reconResult.serverRebooted;
+          reconnectionRecheckSteps = reconResult.recheckSteps ?? [];
           reconnectionUsed = true;
         }
 
         if (isCancelledResult(exitCode)) {
           const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = streamedOutput || stdout || stderr;
+          const combinedOutput = capture.forDisplay(stdout || stderr);
           finishEntry(histId, "cancelled", {
-            steps: createSingleStepHistory({
+            // With what a check after a reboot ran before it was cancelled.
+            steps: [...createSingleStepHistory({
               label: null,
               pkgManager: pmName,
               command: cmd,
@@ -2817,8 +3004,8 @@ async function runUpgradeAll(
               status: "cancelled",
               startedAt: stepStartedAt,
               completedAt: stepCompletedAt,
-            }),
-            output: clipOutput(stdout, STEP_OUTPUT_LIMIT),
+            }), ...reconnectionRecheckSteps],
+            output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
             error: "Operation cancelled",
           });
           outputStream.publish(systemId, { type: "warning", message: "Operation cancelled" });
@@ -2830,7 +3017,7 @@ async function runUpgradeAll(
         }
 
         const stepCompletedAt = getCurrentTimestamp();
-        const combinedOutput = streamedOutput || stdout || stderr;
+        const combinedOutput = capture.forDisplay(stdout || stderr);
         const outcome = classifyMaintenanceCommand({
           systemId,
           pmName,
@@ -2839,6 +3026,7 @@ async function runUpgradeAll(
           stderr,
           exitCode,
           combinedOutput,
+          ruleOutput: capture.raw || combinedOutput,
           inferred,
           reconnectionUsed,
         });
@@ -2847,18 +3035,21 @@ async function runUpgradeAll(
         allOutputs.push(outcome.output);
 
         finishEntry(histId, outcome.status, {
-          steps: createSingleStepHistory({
-            label: null,
-            pkgManager: pmName,
-            command: cmd,
-            output: combinedOutput,
-            error: outcome.stepError,
-            status: outcome.status,
-            startedAt: stepStartedAt,
-            completedAt: stepCompletedAt,
-          }),
-          output: clipOutput(stdout, STEP_OUTPUT_LIMIT),
-          error: clipError(outcome.stepError),
+          steps: [
+            ...createSingleStepHistory({
+              label: null,
+              pkgManager: pmName,
+              command: cmd,
+              output: combinedOutput,
+              error: outcome.stepError,
+              status: outcome.status,
+              startedAt: stepStartedAt,
+              completedAt: stepCompletedAt,
+            }),
+            ...reconnectionRecheckSteps,
+          ],
+          output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
+          error: clipErrorForHistory(systemId, outcome.stepError),
         });
         unfinishedHistoryId = undefined;
 
@@ -2998,6 +3189,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
       const signal = getCancellationSignal(systemId);
       const sudoPassword = systemService.getSudoPassword(system as Record<string, unknown>);
       let conn;
+      let lastHistoryId: number | undefined;
 
       try {
         throwIfActiveOperationCancelled(systemId);
@@ -3024,8 +3216,9 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
           allCommands.push(cmd);
           const stepStartedAt = getCurrentTimestamp();
           const histId = insertStartedEntry(systemId, "autoremove", pmName, cmd, stepStartedAt);
+          lastHistoryId = histId;
           outputStream.publish(systemId, { type: "started", command: cmd, pkgManager: pmName, startedAt: stepStartedAt });
-          let streamedOutput = "";
+          const capture = captureCommandOutput(systemId);
           let result;
           try {
             result = await sshManager.runPersistentCommand(
@@ -3033,10 +3226,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
               cmd,
               3600,
               sudoPassword,
-              (chunk, stream) => {
-                streamedOutput += chunk;
-                outputStream.publish(systemId, { type: "output", data: chunk, stream });
-              },
+              capture.onData,
               {
                 signal,
                 secretInput,
@@ -3048,7 +3238,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
             result = { stdout: "", stderr: String(error), exitCode: -1 };
           }
           const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = streamedOutput || result.stdout || result.stderr;
+          const combinedOutput = capture.forDisplay(result.stdout || result.stderr);
 
           if (isCancelledResult(result.exitCode)) {
             finishEntry(histId, "cancelled", {
@@ -3062,7 +3252,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
                 startedAt: stepStartedAt,
                 completedAt: stepCompletedAt,
               }),
-              output: clipOutput(result.stdout, STEP_OUTPUT_LIMIT),
+              output: clipForHistory(systemId, result.stdout, STEP_OUTPUT_LIMIT),
               error: "Operation cancelled",
             });
             outputStream.publish(systemId, { type: "warning", message: "Operation cancelled" });
@@ -3086,7 +3276,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
                 startedAt: stepStartedAt,
                 completedAt: stepCompletedAt,
               }),
-              output: clipOutput(result.stdout, STEP_OUTPUT_LIMIT),
+              output: clipForHistory(systemId, result.stdout, STEP_OUTPUT_LIMIT),
               error: warning,
             });
             outputStream.publish(systemId, { type: "warning", message: warning });
@@ -3101,6 +3291,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
             stderr: result.stderr,
             exitCode: result.exitCode,
             combinedOutput,
+            ruleOutput: capture.raw || combinedOutput,
             inferred: false,
             reconnectionUsed: false,
           });
@@ -3118,8 +3309,8 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
               startedAt: stepStartedAt,
               completedAt: stepCompletedAt,
             }),
-            output: clipOutput(result.stdout, STEP_OUTPUT_LIMIT),
-            error: clipError(outcome.stepError),
+            output: clipForHistory(systemId, result.stdout, STEP_OUTPUT_LIMIT),
+            error: clipErrorForHistory(systemId, outcome.stepError),
           });
         }
 
@@ -3131,7 +3322,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
           setActiveOperationPhase(systemId, "rechecking");
           await requestNotificationRuntimeSystemSync(systemId);
           outputStream.publish(systemId, { type: "phase", phase: "rechecking" });
-          await checkUpdatesUnlocked(systemId, true);
+          await recheckIntoEntry(systemId, lastHistoryId);
           syncSystemNotificationHash(systemId);
         }
 
@@ -3259,6 +3450,7 @@ export async function applyUpgradePackages(
 
           const stepStartedAt = getCurrentTimestamp();
           const histId = insertStartedEntry(systemId, "upgrade_package", pmName, cmd, stepStartedAt);
+          hooks.lastHistoryId = histId;
           outputStream.publish(systemId, {
             type: "started",
             command: cmd,
@@ -3266,11 +3458,8 @@ export async function applyUpgradePackages(
             startedAt: stepStartedAt,
           });
 
-          let streamedOutput = "";
-          const onDataCb = (chunk: string, stream: "stdout" | "stderr") => {
-            streamedOutput += chunk;
-            outputStream.publish(systemId, { type: "output", data: chunk, stream });
-          };
+          const capture = captureCommandOutput(systemId);
+          const onDataCb = capture.onData;
 
           const result = await sshManager.runPersistentCommand(
             conn!,
@@ -3287,6 +3476,7 @@ export async function applyUpgradePackages(
 
           let { stdout, stderr, exitCode } = result;
           let inferred = false;
+          let reconnectionRecheckSteps: ActivityStep[] = [];
 
           if (exitCode === EXIT_MONITORING_LOST && result.persistentInfo) {
             try { sshManager.disconnect(conn!); } catch {}
@@ -3305,16 +3495,17 @@ export async function applyUpgradePackages(
             stderr = reconResult.stderr;
             exitCode = reconResult.exitCode;
             inferred = reconResult.serverRebooted;
+            reconnectionRecheckSteps = reconResult.recheckSteps ?? [];
             reconnectionUsed = true;
           }
 
           if (isCancelledResult(exitCode)) {
             const stepCompletedAt = getCurrentTimestamp();
-            const combinedOutput = streamedOutput || stdout || stderr;
+            const combinedOutput = capture.forDisplay(stdout || stderr);
             finishEntry(histId, "cancelled", {
               packageCount: selected.packageNames.length,
               packages: selectedPackagesJson,
-              steps: createSingleStepHistory({
+              steps: [...createSingleStepHistory({
                 label: null,
                 pkgManager: pmName,
                 command: cmd,
@@ -3323,8 +3514,8 @@ export async function applyUpgradePackages(
                 status: "cancelled",
                 startedAt: stepStartedAt,
                 completedAt: stepCompletedAt,
-              }),
-              output: clipOutput(stdout, STEP_OUTPUT_LIMIT),
+              }), ...reconnectionRecheckSteps],
+              output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
               error: "Operation cancelled",
             });
             outputStream.publish(systemId, { type: "warning", message: "Operation cancelled" });
@@ -3336,7 +3527,7 @@ export async function applyUpgradePackages(
           }
 
           const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = streamedOutput || stdout || stderr;
+          const combinedOutput = capture.forDisplay(stdout || stderr);
           const outcome = classifyMaintenanceCommand({
             systemId,
             pmName,
@@ -3345,6 +3536,7 @@ export async function applyUpgradePackages(
             stderr,
             exitCode,
             combinedOutput,
+            ruleOutput: capture.raw || combinedOutput,
             inferred,
             reconnectionUsed,
           });
@@ -3353,18 +3545,21 @@ export async function applyUpgradePackages(
           finishEntry(histId, outcome.status, {
             packageCount: selected.packageNames.length,
             packages: selectedPackagesJson,
-            steps: createSingleStepHistory({
-              label: null,
-              pkgManager: pmName,
-              command: cmd,
-              output: combinedOutput,
-              error: outcome.stepError,
-              status: outcome.status,
-              startedAt: stepStartedAt,
-              completedAt: stepCompletedAt,
-            }),
-            output: clipOutput(stdout, STEP_OUTPUT_LIMIT),
-            error: clipError(outcome.stepError),
+            steps: [
+              ...createSingleStepHistory({
+                label: null,
+                pkgManager: pmName,
+                command: cmd,
+                output: combinedOutput,
+                error: outcome.stepError,
+                status: outcome.status,
+                startedAt: stepStartedAt,
+                completedAt: stepCompletedAt,
+              }),
+              ...reconnectionRecheckSteps,
+            ],
+            output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
+            error: clipErrorForHistory(systemId, outcome.stepError),
           });
           allOutputs.push(outcome.output);
 
@@ -3509,13 +3704,10 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
           outputStream.publish(systemId, { type: "started", command: cmd, pkgManager: "system", startedAt: stepStartedAt });
           if (label) outputStream.publish(systemId, { type: "phase", phase: label });
 
-          let streamedOutput = "";
-          const result = await sshManager.runCommand(conn, cmd, 30, sudoPassword, (chunk, stream) => {
-            streamedOutput += chunk;
-            outputStream.publish(systemId, { type: "output", data: chunk, stream });
-          }, signal);
+          const capture = captureCommandOutput(systemId);
+          const result = await sshManager.runCommand(conn, cmd, 30, sudoPassword, capture.onData, signal);
           const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = streamedOutput || result.stdout || result.stderr;
+          const combinedOutput = capture.forDisplay(result.stdout || result.stderr);
 
           if (isCancelledResult(result.exitCode)) {
             const message = "Operation cancelled";
@@ -3755,8 +3947,8 @@ function isCommandTimeout(stderr: string): boolean {
 const RESTART_FAILURE_REASON_MAX_LENGTH = 200;
 
 /** First meaningful line of a failed restart, so the summary says why it failed. */
-function restartFailureReason(output: string, exitCode: number): string {
-  const line = sanitizeOutput(output)
+function restartFailureReason(systemId: number, output: string, exitCode: number): string {
+  const line = systemOutputCleaner(systemId)(output)
     .split(/\r?\n/)
     .map((entry) => entry.trim())
     .find((entry) => entry.length > 0 && !/^Sorry, try again\.?$/.test(entry));
@@ -3866,6 +4058,9 @@ async function runServiceRestarts(
   const activitySteps: ActivityStep[] = [];
   const historyStartedAt = getCurrentTimestamp();
   let histId: number | null = null;
+  // Set once system info ran after the restarts: the live view's last step is
+  // then its own, and each failed restart was already shown on its step.
+  let systemInfoRan = false;
 
   const finish = (
     status: RestartServicesResult["status"],
@@ -3881,9 +4076,20 @@ async function runServiceRestarts(
         ...(status === "success" ? { output: message } : { error: message }),
       });
     }
-    if (status === "failed") publish({ type: "error", message });
-    else if (status !== "success") publish({ type: "warning", message });
-    publish({ type: "done", success: status === "success", completedAt: getCurrentTimestamp() });
+    const lastStep = activitySteps.at(-1);
+    const summaryOnOwnStep = systemInfoRan && status !== "cancelled";
+    if (summaryOnOwnStep && lastStep?.status === "cancelled") {
+      publish({ type: "warning", message: lastStep.error ?? "Operation cancelled" });
+    } else if (!summaryOnOwnStep) {
+      if (status === "failed") publish({ type: "error", message });
+      else if (status !== "success") publish({ type: "warning", message });
+    }
+    publish({
+      type: "done",
+      success: status === "success",
+      ...(summaryOnOwnStep && lastStep ? { stepStatus: lastStep.status } : {}),
+      completedAt: getCurrentTimestamp(),
+    });
     return { success: status === "success", status, message, restarted, failed };
   };
 
@@ -3917,7 +4123,7 @@ async function runServiceRestarts(
     try {
       conn = await sshManager.connect(system as Record<string, unknown>, { systemId });
     } catch (error) {
-      const message = `Restart failed: ${sanitizeOutput(String(error))}`;
+      const message = `Restart failed: ${cleanSystemOutput(systemId, String(error))}`;
       activitySteps.push(createActivityStep({
         label: SSH_CONNECT_STEP_LABEL,
         pkgManager: "system",
@@ -3961,12 +4167,9 @@ async function runServiceRestarts(
         const stepStartedAt = getCurrentTimestamp();
         publish({ type: "started", command: step.command, pkgManager: "system", startedAt: stepStartedAt });
         publish({ type: "phase", phase: label });
-        let streamedOutput = "";
-        const result = await sshManager.runCommand(conn, step.command, RESTART_SERVICE_TIMEOUT_SECONDS, sudoPassword, (chunk, stream) => {
-          streamedOutput += chunk;
-          publish({ type: "output", data: chunk, stream });
-        }, signal);
-        const output = streamedOutput || result.stdout || result.stderr;
+        const capture = captureCommandOutput(systemId);
+        const result = await sshManager.runCommand(conn, step.command, RESTART_SERVICE_TIMEOUT_SECONDS, sudoPassword, capture.onData, signal);
+        const output = capture.forDisplay(result.stdout || result.stderr);
         if (isCancelledResult(result.exitCode)) {
           activitySteps.push(createActivityStep({
             label,
@@ -3992,9 +4195,12 @@ async function runServiceRestarts(
           completedAt: getCurrentTimestamp(),
         }));
         if (!ok) {
+          // Shown on this step now; the next step would otherwise show it as a success.
+          publish({ type: "error", message: activitySteps.at(-1)?.error ?? `exited with code ${result.exitCode}` });
           unitFailed = true;
           failureReasons.set(unit, restartFailureReason(
-            [result.stderr, streamedOutput, result.stdout].filter(Boolean).join("\n"),
+            systemId,
+            [result.stderr, output, result.stdout].filter(Boolean).join("\n"),
             result.exitCode,
           ));
           // -1 is also returned for a timeout, which only fails this service;
@@ -4008,8 +4214,16 @@ async function runServiceRestarts(
     }
 
     if (!connectionLost && !targetChanged) {
+      systemInfoRan = true;
       try {
-        await systemService.updateSystemInfo(systemId, sshManager, conn, system);
+        await systemService.updateSystemInfo(
+          systemId,
+          sshManager,
+          conn,
+          system,
+          systemInfoStepRecorder(activitySteps, publish),
+          getCancellationSignal(systemId),
+        );
       } catch (error) {
         logger.warn("Could not refresh system info after restarting services", {
           systemId,
@@ -4031,7 +4245,7 @@ async function runServiceRestarts(
     if (isOperationCancelledError(error)) {
       return finish("cancelled", error.message);
     }
-    const message = `Restart failed: ${sanitizeOutput(String(error))}`;
+    const message = `Restart failed: ${cleanSystemOutput(systemId, String(error))}`;
     return finish("failed", message);
   } finally {
     if (conn) {

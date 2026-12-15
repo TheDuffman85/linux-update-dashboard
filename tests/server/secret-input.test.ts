@@ -1,9 +1,10 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { randomBytes } from "crypto";
 import { EventEmitter } from "events";
 import { inspect } from "util";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import {
+  EXIT_MONITORING_LOST,
   buildPersistentSetupCommand,
   initSSHManager,
 } from "../../server/ssh/connection";
@@ -103,6 +104,12 @@ describe("secret redaction", () => {
     expect(out).toBe("ends with ghp_");
   });
 
+  test("redacts short values when asked to, such as a sudo password", () => {
+    expect(redactSecretValues("pw: abc", ["abc"], { minLength: 1 })).toBe("pw: ***");
+    const redactor = new StreamRedactor(["abc"], { minLength: 1 });
+    expect(redactor.push("pw: a") + redactor.push("bc\n") + redactor.flush()).toBe("pw: ***\n");
+  });
+
   test("does not redact very short values", () => {
     expect(redactSecretValues("a b c", ["b"])).toBe("a b c");
   });
@@ -159,6 +166,18 @@ describe("SSHConnectionManager.runCommand with secrets", () => {
     expect(streamed.join("")).toContain("***");
   });
 
+  test("returns the sudo password unmasked, so parsers read what the host printed", async () => {
+    initEncryptor(randomBytes(32).toString("base64"));
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    const { conn, setOutput } = fakeExec();
+    // A password such as "security" must not change how an update is classified.
+    setOutput([["stdout", "Inst openssl [3.0.1] (3.0.2 Debian-Security:12/stable-security [amd64])\n"]]);
+
+    const result = await manager.runCommand(conn as any, "apt-get -s upgrade", 1, "security");
+
+    expect(result.stdout).toContain("stable-security");
+  });
+
   test("keeps the existing behavior without secrets", async () => {
     initEncryptor(randomBytes(32).toString("base64"));
     const manager = initSSHManager(1, 1, 1, getEncryptor());
@@ -171,6 +190,155 @@ describe("SSHConnectionManager.runCommand with secrets", () => {
     expect(calls[0].command).not.toContain("read -r");
     expect(calls[0].stdin).toBeUndefined();
   });
+});
+
+describe("a persistent command whose monitor loses its connection mid-secret", () => {
+  const LAUNCH_LINE = "LUDASH_BG PID=123 LOG=/tmp/mask.log EXIT=/tmp/mask.exit SCRIPT=/tmp/mask.sh\n";
+  const INFO = { pid: 123, logFile: "/tmp/mask.log", exitFile: "/tmp/mask.exit", scriptFile: "/tmp/mask.sh" };
+
+  /** Answers setup with the launch line; the tail monitor prints `chunks`, then ends or loses the connection. */
+  function tailConn(chunks: string[], lose: boolean) {
+    const conn = new EventEmitter() as EventEmitter & { exec: unknown };
+    conn.exec = (command: string, callback: (error: Error | null, stream: unknown) => void) => {
+      const stream = new EventEmitter() as EventEmitter & { stderr: EventEmitter; close: () => void; end: () => void };
+      stream.stderr = new EventEmitter();
+      stream.close = () => {};
+      stream.end = () => {};
+      callback(null, stream);
+      if (command.includes("mktemp")) {
+        queueMicrotask(() => {
+          stream.emit("data", Buffer.from(LAUNCH_LINE));
+          stream.emit("close", 0);
+        });
+        return;
+      }
+      queueMicrotask(() => {
+        for (const chunk of chunks) stream.emit("data", Buffer.from(chunk));
+        if (lose) conn.emit("close");
+        else stream.emit("close");
+      });
+    };
+    return conn;
+  }
+
+  function mockChecks(manager: ReturnType<typeof initSSHManager>, state: { finished: boolean; failLogRead?: boolean }) {
+    vi.spyOn(manager, "runCommand").mockImplementation(async (_conn, command) => {
+      if (command.includes("LUDASH_BG") || command.includes("mktemp")) return { stdout: LAUNCH_LINE, stderr: "", exitCode: 0 };
+      if (command.includes(INFO.logFile) && command.startsWith("test -f")) return { stdout: "exists\n", stderr: "", exitCode: 0 };
+      if (command.includes(INFO.exitFile) && command.startsWith("test -f")) {
+        return { stdout: state.finished ? "exists\n" : "gone\n", stderr: "", exitCode: 0 };
+      }
+      if (command.startsWith("[ -d")) return { stdout: "alive\n", stderr: "", exitCode: 0 };
+      if (command.startsWith("cat ") && command.includes(INFO.exitFile)) return { stdout: "0", stderr: "", exitCode: 0 };
+      if (command.startsWith("cat ") && command.includes(INFO.logFile)) {
+        if (state.failLogRead) return { stdout: "", stderr: "SSH connection closed", exitCode: -1 };
+        return { stdout: `token: ${TOKEN}\ndone\n`, stderr: "", exitCode: 0 };
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+  }
+
+  test("keeps a pending secret and the remote files if reading the completed log fails", async () => {
+    initEncryptor(randomBytes(32).toString("base64"));
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    const state = { finished: true, failLogRead: true };
+    mockChecks(manager, state);
+    const options = { secretInput: new SecretInput([{ envVar: "DEBGET_TOKEN", value: TOKEN }]) };
+    const streamed: string[] = [];
+    const onData = (chunk: string) => streamed.push(chunk);
+    const lost = await manager.runPersistentCommand(
+      tailConn([`token: ${TOKEN.slice(0, -1)}`], true) as any, "deb-get upgrade", 10, undefined, onData, options,
+    );
+    const resume = () => manager.resumePersistentCommand(
+      tailConn([], false) as any, lost.persistentInfo!, 10, onData, options,
+    );
+
+    expect(await resume()).toMatchObject({ exitCode: EXIT_MONITORING_LOST, stdout: "token: " });
+    expect(streamed.join("")).toBe("token: ");
+    expect(vi.mocked(manager.runCommand).mock.calls.some(([, command]) => command.startsWith("rm "))).toBe(false);
+
+    state.failLogRead = false;
+    expect(await resume()).toMatchObject({ exitCode: 0, stdout: "token: ***\ndone\n" });
+    expect(streamed.join("")).toBe("token: ***\ndone\n");
+  });
+
+  test.each([
+    ["is still running", false],
+    ["has finished", true],
+  ])("never shows the secret whole when the command %s on reconnect", async (_name, finished) => {
+    initEncryptor(randomBytes(32).toString("base64"));
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    mockChecks(manager, { finished });
+    const secretInput = new SecretInput([{ envVar: "DEBGET_TOKEN", value: TOKEN }]);
+    const streamed: string[] = [];
+    const onData = (chunk: string) => streamed.push(chunk);
+    const firstHalf = `token: ${TOKEN.slice(0, 10)}`;
+
+    const lost = await manager.runPersistentCommand(
+      tailConn([firstHalf], true) as any,
+      "deb-get upgrade",
+      10,
+      undefined,
+      onData,
+      { secretInput },
+    );
+    const resumed = await manager.resumePersistentCommand(
+      tailConn([`${TOKEN.slice(10)}\ndone\n`], false) as any,
+      lost.persistentInfo!,
+      10,
+      onData,
+      { secretInput },
+    );
+
+    expect(lost.exitCode).not.toBe(0);
+    expect(resumed.exitCode).toBe(0);
+    expect(streamed.join("")).toBe("token: ***\ndone\n");
+    expect(resumed.stdout).toBe("token: ***\ndone\n");
+  });
+});
+
+test("never shows a secret whole when the monitor ends but the result cannot be read", async () => {
+  const LAUNCH_LINE = "LUDASH_BG PID=123 LOG=/tmp/exit.log EXIT=/tmp/exit.exit SCRIPT=/tmp/exit.sh\n";
+  initEncryptor(randomBytes(32).toString("base64"));
+  const manager = initSSHManager(1, 1, 1, getEncryptor());
+  let exitReads = 0;
+  vi.spyOn(manager, "runCommand").mockImplementation(async (_conn, command) => {
+    if (command.startsWith("test -f")) return { stdout: "exists\n", stderr: "", exitCode: 0 };
+    if (command.startsWith("cat ") && command.includes("/tmp/exit.exit")) {
+      // The connection drops right after the monitor ended.
+      exitReads += 1;
+      return exitReads === 1
+        ? { stdout: "", stderr: "SSH connection closed", exitCode: -1 }
+        : { stdout: "0", stderr: "", exitCode: 0 };
+    }
+    if (command.startsWith("cat ") && command.includes("/tmp/exit.log")) {
+      return { stdout: `token: ${TOKEN}\n`, stderr: "", exitCode: 0 };
+    }
+    return { stdout: "", stderr: "", exitCode: 0 };
+  });
+  const conn = new EventEmitter() as EventEmitter & { exec: unknown };
+  conn.exec = (command: string, callback: (error: Error | null, stream: unknown) => void) => {
+    const stream = new EventEmitter() as EventEmitter & { stderr: EventEmitter; close: () => void; end: () => void };
+    stream.stderr = new EventEmitter();
+    stream.close = () => {};
+    stream.end = () => {};
+    callback(null, stream);
+    queueMicrotask(() => {
+      // Setup prints the launch line; the monitor reads part of the secret and ends normally.
+      stream.emit("data", Buffer.from(command.includes("mktemp") ? LAUNCH_LINE : `token: ${TOKEN.slice(0, 10)}`));
+      stream.emit("close", 0);
+    });
+  };
+  const secretInput = new SecretInput([{ envVar: "DEBGET_TOKEN", value: TOKEN }]);
+  const streamed: string[] = [];
+  const onData = (chunk: string) => streamed.push(chunk);
+
+  const lost = await manager.runPersistentCommand(conn as any, "deb-get upgrade", 10, undefined, onData, { secretInput });
+  const resumed = await manager.resumePersistentCommand(new EventEmitter() as any, lost.persistentInfo!, 10, onData, { secretInput });
+
+  expect(lost.exitCode).toBe(EXIT_MONITORING_LOST);
+  expect(resumed.exitCode).toBe(0);
+  expect(streamed.join("")).toBe("token: ***\n");
 });
 
 describe("buildPersistentSetupCommand with secrets", () => {

@@ -210,6 +210,9 @@ export interface HistoryOutcome {
   steps: StepOutcome[];
 }
 
+/** Steps a check runs to prepare, which these outcome tests leave out. */
+const PREPARATION_STEP_LABELS = new Set(["Collect system information"]);
+
 export function history(systemId: number, action: string): HistoryOutcome[] {
   return getDb()
     .select()
@@ -220,7 +223,9 @@ export function history(systemId: number, action: string): HistoryOutcome[] {
     .map((row) => ({
       status: row.status,
       error: row.error ?? null,
-      steps: (JSON.parse(row.steps || "[]") as Array<Record<string, unknown>>).map((step) => ({
+      steps: (JSON.parse(row.steps || "[]") as Array<Record<string, unknown>>)
+        .filter((step) => !(step.pkgManager === "system" && PREPARATION_STEP_LABELS.has(step.label as string)))
+        .map((step) => ({
         label: (step.label as string | null) ?? null,
         status: step.status as string,
         error: (step.error as string | null) ?? null,

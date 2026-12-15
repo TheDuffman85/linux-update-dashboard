@@ -5,6 +5,8 @@ import * as hiddenUpdateService from "../services/hidden-update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
 import * as scriptService from "../services/script-service";
 import * as systemService from "../services/system-service";
+import { maskSystemsValue } from "../services/output-masking";
+import { holdSystemSecrets } from "../services/secret-registry";
 import { validatePackageName } from "../ssh/parsers/types";
 import { logger } from "../logger";
 import { asObject, parseId } from "../utils/request-input";
@@ -19,17 +21,27 @@ interface Job {
 
 const jobs = new Map<string, Job>();
 
-function startJob(fn: () => Promise<unknown>): string {
+/**
+ * Runs `fn` as a job of the given systems. Its result, or the error it failed
+ * with, can quote command output, so their sudo passwords are masked in it.
+ */
+function startJob(systemIds: number[], fn: () => Promise<unknown>): string {
   const id = crypto.randomUUID();
   jobs.set(id, { status: "running" });
+  // Held until the result is masked, which happens after the operation ended:
+  // the password it sent stays masked even if the credentials changed meanwhile.
+  const releaseSecrets = systemIds.map((systemId) => holdSystemSecrets(systemId));
   fn()
     .then((result) => {
-      jobs.set(id, { status: "done", result });
+      jobs.set(id, { status: "done", result: maskSystemsValue(systemIds, result) });
       setTimeout(() => jobs.delete(id), 300_000);
     })
     .catch((err) => {
-      jobs.set(id, { status: "failed", result: { error: String(err) } });
+      jobs.set(id, { status: "failed", result: maskSystemsValue(systemIds, { error: String(err) }) });
       setTimeout(() => jobs.delete(id), 300_000);
+    })
+    .finally(() => {
+      for (const release of releaseSecrets) release();
     });
   return id;
 }
@@ -54,7 +66,7 @@ function rejectReadOnly(c: Context, systemId: number) {
 updates.post("/systems/:id/check", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     try {
       await updateService.checkUpdates(id);
       const latestCheck = updateService.getLatestCompletedCheck(id);
@@ -91,7 +103,7 @@ updates.post("/systems/:id/package-issues/:issueId/solve", async (c) => {
   }
   const readOnly = rejectReadOnly(c, id);
   if (readOnly) return readOnly;
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.solvePackageManagerIssue(id, issueId);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
@@ -163,7 +175,7 @@ updates.post("/systems/:id/upgrade", async (c) => {
   ) {
     return c.json({ error: "defaultUpgradeModeOverride must be 'standard' or 'aggressive'" }, 400);
   }
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.applyUpgradeAll(id, {
       defaultUpgradeModeOverride,
     });
@@ -184,7 +196,7 @@ updates.post("/systems/:id/post-upgrade-script/run", async (c) => {
   if (updateService.getActiveOperation(id) || upgradeBatchService.getQueuedOrRunningOperation(id)) {
     return c.json({ error: "An operation is already queued or running on this system" }, 409);
   }
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.runPendingPostUpgradeScript(id);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
@@ -232,7 +244,7 @@ updates.post("/systems/dashboard-groups/:id/post-upgrade-script/run", async (c) 
     updateService.getActiveOperation(targetId) || upgradeBatchService.getQueuedOrRunningOperation(targetId))) {
     return c.json({ error: "An operation is already queued or running on a system that runs the script" }, 409);
   }
-  const jobId = startJob(async () => {
+  const jobId = startJob(targetIds, async () => {
     try {
       const result = await upgradeBatchService.runPendingGroupPostUpgradeScript(id, { confirmedLostWork });
       return {
@@ -261,7 +273,7 @@ updates.post("/systems/:id/custom-actions/:actionId/run", async (c) => {
   if (updateService.getActiveOperation(id) || upgradeBatchService.getQueuedOrRunningOperation(id)) {
     return c.json({ error: "An operation is already queued or running on this system" }, 409);
   }
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.runCustomAction(id, scriptId);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
@@ -280,7 +292,7 @@ updates.post("/systems/:id/autoremove", async (c) => {
   if (updateService.getAutoremoveSupport(id).supportedManagers.length === 0) {
     return c.json({ error: "Autoremove is not supported for this system" }, 400);
   }
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.applyAutoremove(id);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
@@ -299,7 +311,7 @@ updates.post("/systems/:id/full-upgrade", async (c) => {
   if (!updateService.supportsFullUpgrade(id)) {
     return c.json({ error: "Full upgrade is not supported for this system" }, 400);
   }
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.applyFullUpgradeAll(id);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
@@ -326,7 +338,7 @@ updates.post("/systems/:id/upgrade/:packageName", async (c) => {
   } catch (error) {
     return c.json({ error: String(error instanceof Error ? error.message : error) }, 400);
   }
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.applyUpgradePackage(id, packageName);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
@@ -363,7 +375,7 @@ updates.post("/systems/:id/upgrade-packages", async (c) => {
     return c.json({ error: String(error instanceof Error ? error.message : error) }, 400);
   }
 
-  const jobId = startJob(async () => {
+  const jobId = startJob([id], async () => {
     const result = await updateService.applyUpgradePackages(id, normalizedPackageNames);
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",

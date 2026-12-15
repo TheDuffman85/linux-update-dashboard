@@ -129,7 +129,7 @@ describe("OS lifecycle presentation", () => {
 });
 
 describe("ServiceRestartWarningBanner", () => {
-  const render = (problem: "denied" | "partial" | "unsupported") => renderToStaticMarkup(createElement(ServiceRestartWarningBanner, {
+  const render = (problem: "denied" | "partial" | "unsupported" | "filtered") => renderToStaticMarkup(createElement(ServiceRestartWarningBanner, {
     problem,
     systemName: "pve",
     onOpenSudoers: () => {},
@@ -156,6 +156,13 @@ describe("ServiceRestartWarningBanner", () => {
     expect(unsupported).toContain("Service restart check not available");
     expect(unsupported).not.toContain("Sudoers Setup");
     expect(unsupported).toContain("Dismiss");
+  });
+
+  test("explains an incomplete scan when results match credentials", () => {
+    const filtered = render("filtered");
+    expect(filtered).toContain("Service restart check incomplete");
+    expect(filtered).toContain("on pve matched a credential");
+    expect(filtered).not.toContain("Sudoers Setup");
   });
 
   test("names the kernel and microcode updates needrestart says need a reboot", () => {
@@ -193,6 +200,7 @@ describe("ServiceRestartWarningBanner", () => {
       serviceRestartInfo: { ...info, status: "partial" },
     })).toBe("partial");
     expect(getServiceRestartWarning({ ...system, serviceRestartInfo: { ...info, status: "unsupported" } })).toBe("unsupported");
+    expect(getServiceRestartWarning({ ...system, serviceRestartInfo: { ...info, status: "filtered" } })).toBe("filtered");
     expect(getServiceRestartWarning({ ...system, serviceRestartInfo: { ...info, status: "ok" } })).toBeNull();
     expect(getServiceRestartWarning({ ...system, serviceRestartEnabled: 0 })).toBeNull();
     expect(getServiceRestartWarning({ ...system, serviceRestartInfo: null })).toBeNull();

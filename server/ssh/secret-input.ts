@@ -85,18 +85,33 @@ export class SecretInput {
   }
 }
 
-function redactableValues(values: string[]): string[] {
-  return [...new Set(values.filter((value) => value.length >= MIN_REDACTED_SECRET_LENGTH))]
+export interface RedactionOptions {
+  /**
+   * Shorter values are not masked. Defaults to MIN_REDACTED_SECRET_LENGTH; a
+   * sudo password, which has no minimum length, is masked whatever its length.
+   */
+  minLength?: number;
+  /** What a value is replaced with; `***` by default. */
+  replacement?: (value: string) => string;
+}
+
+function redactableValues(values: string[], options?: RedactionOptions): string[] {
+  const minLength = Math.max(1, options?.minLength ?? MIN_REDACTED_SECRET_LENGTH);
+  return [...new Set(values.filter((value) => value.length >= minLength))]
     // Longest first so a value that contains another is masked whole.
     .sort((a, b) => b.length - a.length);
 }
 
-export function redactSecretValues(text: string, values: string[]): string {
+function redactPrepared(text: string, values: string[], replacement?: (value: string) => string): string {
   let result = text;
-  for (const value of redactableValues(values)) {
-    result = result.split(value).join(REDACTION);
+  for (const value of values) {
+    result = result.split(value).join(replacement ? replacement(value) : REDACTION);
   }
   return result;
+}
+
+export function redactSecretValues(text: string, values: string[], options?: RedactionOptions): string {
+  return redactPrepared(text, redactableValues(values, options), options?.replacement);
 }
 
 /**
@@ -106,20 +121,28 @@ export function redactSecretValues(text: string, values: string[]): string {
  */
 export class StreamRedactor {
   readonly #values: string[];
+  readonly #replacement: ((value: string) => string) | undefined;
   #pending = "";
 
-  constructor(values: string[]) {
-    this.#values = redactableValues(values);
+  constructor(values: string[], options?: RedactionOptions) {
+    this.#values = redactableValues(values, options);
+    this.#replacement = options?.replacement;
   }
 
   push(chunk: string): string {
     if (this.#values.length === 0) return chunk;
-    const text = redactSecretValues(this.#pending + chunk, this.#values);
+    const text = redactPrepared(this.#pending + chunk, this.#values, this.#replacement);
     const hold = this.#holdbackLength(text);
     this.#pending = text.slice(text.length - hold);
     return text.slice(0, text.length - hold);
   }
 
+  /**
+   * Returns what is held back. Emit it only once the stream has ended: a
+   * stream that only paused, such as a monitor that lost its connection, should
+   * hand it to the redactor that continues the stream, or the two halves of a
+   * secret would be emitted unmasked.
+   */
   flush(): string {
     const rest = this.#pending;
     this.#pending = "";
