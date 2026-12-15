@@ -58,13 +58,12 @@ export function Tabs<T extends string>({
 
   return (
     // The bottom line is an inset shadow rather than a border, so the active tab's underline can
-    // cover it without overflowing the list, which would show a scrollbar. Narrow screens can still
-    // scroll the tabs sideways, without a visible scrollbar.
+    // cover it. On narrow screens the tabs wrap onto more lines, so all of them stay visible.
     <div
       role="tablist"
       aria-label={label}
       onKeyDown={handleKeyDown}
-      className="mb-4 flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="mb-4 flex flex-wrap gap-x-1 shadow-[inset_0_-1px_0_var(--color-border)]"
     >
       {tabs.map((tab) => {
         const selected = tab.id === value;
