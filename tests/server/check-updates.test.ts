@@ -523,6 +523,7 @@ describe("checkUpdates", () => {
     expect(history?.packageCount).toBe(0);
     expect(history?.error).toContain("[apt] sudo: a password is required");
     expect(JSON.parse(history?.steps || "[]")).toMatchObject([
+      { label: "Collect system information", pkgManager: "system", status: "success" },
       {
         label: "Auditing dpkg state",
         pkgManager: "apt",
@@ -585,10 +586,18 @@ describe("checkUpdates", () => {
       .all()
       .at(-1);
 
-    const steps = JSON.parse(history?.steps || "[]");
-    expect(steps).toHaveLength(4);
+    const allSteps = JSON.parse(history?.steps || "[]");
+    expect(allSteps).toHaveLength(5);
     expect(privilegedSudoPasswords).toEqual(["testpass", "testpass"]);
-    expect(history?.startedAt).toBe(steps[0].startedAt);
+    expect(history?.startedAt).toBe(allSteps[0].startedAt);
+    // System info runs first and is recorded with a summary instead of its raw output.
+    expect(allSteps[0]).toMatchObject({
+      label: "Collect system information",
+      pkgManager: "system",
+      status: "success",
+      output: expect.stringContaining("Debian GNU/Linux 12 (bookworm), kernel 6.1.0"),
+    });
+    const steps = allSteps.slice(1);
     expect(history?.completedAt).not.toBe(history?.startedAt);
     expect(steps.map((step: { label: string }) => step.label)).toEqual([
       "Auditing dpkg state",
@@ -669,7 +678,7 @@ describe("checkUpdates", () => {
     expect(history?.status).toBe("failed");
     expect(history?.packageCount).toBe(0);
     expect(history?.error).toContain("[dnf] DNF update check requires manual trust of a new repository signing key.");
-    const steps = JSON.parse(history?.steps || "[]");
+    const steps = JSON.parse(history?.steps || "[]").slice(1);
     expect(steps).toMatchObject([
       {
         label: "Checking for updates",
@@ -727,7 +736,7 @@ describe("checkUpdates", () => {
     expect(history?.status).toBe("failed");
     expect(history?.packageCount).toBe(0);
     expect(history?.error).toContain("[dnf] DNF update check requires manual trust of a new repository signing key.");
-    const steps = JSON.parse(history?.steps || "[]");
+    const steps = JSON.parse(history?.steps || "[]").slice(1);
     expect(steps[0]).toMatchObject({
       label: "Checking for updates",
       pkgManager: "dnf",
@@ -821,6 +830,7 @@ describe("checkUpdates", () => {
 
     const steps = JSON.parse(history?.steps || "[]");
     expect(steps).toMatchObject([
+      { label: "Collect system information", pkgManager: "system", status: "success" },
       {
         label: "Auditing dpkg state",
         pkgManager: "apt",

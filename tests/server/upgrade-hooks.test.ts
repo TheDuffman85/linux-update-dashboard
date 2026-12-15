@@ -412,6 +412,21 @@ describe("pre- and post-upgrade scripts", () => {
     expect(isPending(systemId)).toBe(false);
   });
 
+  test("the stored recovery data of the post script masks the sudo password", async () => {
+    const harness = installSsh();
+    // The seeded credential's password is also the sudo password.
+    harness.respond.upgrade = () => ({ stdout: "read testpass\n", stderr: "sudo: testpass rejected", exitCode: 100 });
+    const systemId = seedSystem();
+    const onHookProgress = vi.fn();
+
+    await applyUpgradeAll(systemId, { onHookProgress });
+
+    const postProgress = onHookProgress.mock.calls.map(([progress]) => progress).filter((progress) => progress.phase === "post_upgrade");
+    expect(postProgress.length).toBeGreaterThan(0);
+    expect(postProgress[0].upgradeResult.output).toContain("***");
+    expect(JSON.stringify(onHookProgress.mock.calls)).not.toContain("testpass");
+  });
+
   test("a failed SSH connection for the upgrade still runs the post script", async () => {
     const harness = installSsh();
     harness.connect = (attempt) => {

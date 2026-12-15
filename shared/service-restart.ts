@@ -7,6 +7,8 @@
 export type ServiceRestartScanStatus =
   /** Every process was scanned (root or allowed sudo). */
   | "ok"
+  /** Some results were withheld because they matched a credential. */
+  | "filtered"
   /** No root or sudo: only the SSH user's own processes could be scanned. */
   | "partial"
   /** sudo refused the scan, usually because the sudoers rule is missing. */
@@ -18,7 +20,7 @@ export type ServiceRestartScanStatus =
 export type ServiceRestartScanProblem = Exclude<ServiceRestartScanStatus, "ok">;
 
 export function isServiceRestartScanProblem(value: unknown): value is ServiceRestartScanProblem {
-  return value === "partial" || value === "denied" || value === "unsupported";
+  return value === "partial" || value === "denied" || value === "unsupported" || value === "filtered";
 }
 
 export type ServiceRestartInitSystem = "systemd" | "openrc" | "other";
@@ -44,6 +46,8 @@ export interface ServiceRestartService {
 export type NeedrestartStatus =
   /** needrestart ran with root rights. */
   | "ok"
+  /** Some results were withheld because they matched a credential. */
+  | "filtered"
   /** No root or sudo: needrestart saw only the SSH user's own processes. */
   | "partial"
   /**
@@ -75,7 +79,7 @@ export interface NeedrestartReboot {
 
 /** needrestart results that leave its part of the check incomplete. */
 export function isNeedrestartProblem(value: unknown): value is Exclude<NeedrestartStatus, "ok"> {
-  return value === "partial" || value === "not_started" || value === "missing" || value === "failed";
+  return value === "partial" || value === "not_started" || value === "missing" || value === "failed" || value === "filtered";
 }
 
 export interface ServiceRestartInfo {

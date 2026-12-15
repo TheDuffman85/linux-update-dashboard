@@ -218,7 +218,7 @@ export const systems = sqliteTable("systems", {
   /** 1 when the notice that offers the scan was dismissed for this system. */
   serviceRestartBannerDismissed: integer("service_restart_banner_dismissed").notNull().default(0),
   /**
-   * The scan problem (partial, denied, or unsupported) whose warning was dismissed.
+   * The scan problem whose warning was dismissed.
    * Cleared once a scan reports anything else, so a new or returning problem warns again.
    */
   serviceRestartWarningDismissed: text("service_restart_warning_dismissed"),

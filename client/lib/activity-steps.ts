@@ -65,6 +65,13 @@ export function deriveLiveActivitySteps(messages: WsMessage[]): ActivityStep[] {
         break;
       }
       case "done":
+        // The last step reports its own outcome, such as a refresh that
+        // succeeded after restarts that failed on their own steps.
+        if (current && message.stepStatus && message.stepStatus !== "started") {
+          if (current.status === "started" || message.stepStatus === "cancelled") current.status = message.stepStatus;
+          current.completedAt = message.completedAt ?? current.completedAt ?? null;
+          break;
+        }
         // An earlier warning on the last step must not mask the operation's failure.
         if (!message.success && current?.status === "warning") {
           current.status = "failed";

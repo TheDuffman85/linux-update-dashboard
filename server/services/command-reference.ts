@@ -10,14 +10,28 @@ import {
   listSystemCustomActions,
   resolveCustomActionSteps,
   resolveGroupUpgradeScript,
-  resolveRuntimeSteps,
+  resolveRuntimeSteps as resolveRuntimeStepsOrThrow,
   type ScriptOperation,
   type ScriptStep,
 } from "./script-service";
 import * as systemService from "./system-service";
 import { listSudoEnvKeepEntries, type SudoEnvKeepEntry } from "./package-manager-secret-service";
 import { DEB_GET_SHOW_COMMAND } from "../ssh/parsers/deb-get";
-import { NEEDRESTART_SCAN_SCRIPT, SERVICE_RESTART_SCAN_SCRIPT } from "../ssh/system-info";
+
+/**
+ * A script that cannot be resolved, such as one with an unknown placeholder,
+ * lists no commands instead of failing the whole reference: the system page
+ * reads it. Running the script reports the error instead.
+ */
+function resolveRuntimeSteps(
+  args: Parameters<typeof resolveRuntimeStepsOrThrow>[0],
+): ReturnType<typeof resolveRuntimeStepsOrThrow> {
+  try {
+    return resolveRuntimeStepsOrThrow(args);
+  } catch {
+    return [];
+  }
+}
 
 export type PotentialCommandCategory =
   | "detection"
@@ -332,23 +346,33 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
   // The scan and restarts are opt-in, so their commands are listed only once enabled.
   const serviceRestartEnabled = system.serviceRestartEnabled === 1;
   if (serviceRestartEnabled) {
-    exact.push({
-      id: "service-restart-scan",
-      category: "system_info",
-      label: "Find services that need a restart",
-      purpose: "Lists processes that still use replaced binaries or libraries, before system info is collected",
-      pkgManager: null,
-      command: SERVICE_RESTART_SCAN_SCRIPT,
-    });
-    if (system.serviceRestartNeedrestart === 1) {
+    const scanSteps = systemId > 0
+      ? resolveRuntimeSteps({ systemId, operation: "service_restart_scan" })
+      : getBuiltinSteps("service_restart_scan", null);
+    for (const [index, step] of scanSteps.entries()) {
       exact.push({
-        id: "service-restart-needrestart",
+        id: index === 0 ? "service-restart-scan" : `service-restart-scan:${index}`,
         category: "system_info",
-        label: "Ask needrestart which services need a restart",
-        purpose: "Runs needrestart in batch mode, which only reports, and advanced mode, which lists services even where easy mode is configured; it also checks interpreted daemons such as Python, and whether a kernel or CPU microcode update needs a reboot",
+        label: step.label,
+        purpose: "Lists processes that still use replaced binaries or libraries, before system info is collected",
         pkgManager: null,
-        command: NEEDRESTART_SCAN_SCRIPT,
+        command: step.command,
       });
+    }
+    if (system.serviceRestartNeedrestart === 1) {
+      const needrestartSteps = systemId > 0
+        ? resolveRuntimeSteps({ systemId, operation: "needrestart_scan" })
+        : getBuiltinSteps("needrestart_scan", null);
+      for (const [index, step] of needrestartSteps.entries()) {
+        exact.push({
+          id: index === 0 ? "service-restart-needrestart" : `service-restart-needrestart:${index}`,
+          category: "system_info",
+          label: step.label,
+          purpose: "Runs needrestart in batch mode, which only reports, and advanced mode, which lists services even where easy mode is configured; it also checks interpreted daemons such as Python, and whether a kernel or CPU microcode update needs a reboot",
+          pkgManager: null,
+          command: step.command,
+        });
+      }
     }
   }
 
@@ -714,7 +738,13 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
     }
 
     for (const action of listSystemCustomActions(systemId)) {
-      for (const [index, step] of resolveCustomActionSteps(action).entries()) {
+      let actionSteps: ReturnType<typeof resolveCustomActionSteps>;
+      try {
+        actionSteps = resolveCustomActionSteps(action);
+      } catch {
+        continue;
+      }
+      for (const [index, step] of actionSteps.entries()) {
         exact.push({
           id: `${action.id}:${index}`,
           category: "custom_action",

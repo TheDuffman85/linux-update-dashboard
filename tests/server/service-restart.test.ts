@@ -7,7 +7,7 @@ import { join } from "path";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { systems, updateHistory } from "../../server/db/schema";
+import { customScripts, systems, updateHistory } from "../../server/db/schema";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import { initSSHManager } from "../../server/ssh/connection";
 import {
@@ -36,7 +36,9 @@ import {
 } from "../../server/services/script-service";
 import { buildSudoersPreview } from "../../server/services/sudoers-preview";
 import * as systemService from "../../server/services/system-service";
-import { RestartServicesRequestError, restartServices } from "../../server/services/update-service";
+import * as outputStream from "../../server/services/output-stream";
+import { deriveLiveActivitySteps } from "../../client/lib/activity-steps";
+import { RestartServicesRequestError, checkUpdates, restartServices } from "../../server/services/update-service";
 import systemsRoutes from "../../server/routes/systems";
 import { createCredential } from "../../server/services/credential-service";
 import { isNeedrestartProblem, type ServiceRestartInfo } from "../../shared/service-restart";
@@ -559,6 +561,8 @@ describe("restartServices", () => {
       "Connect over SSH",
       "Restart service: nginx.service",
       "Restart service: php-fpm.service",
+      "Find services that need a restart",
+      "Collect system information",
     ]);
   });
 
@@ -949,6 +953,132 @@ describe("restartServices", () => {
     expect(system?.serviceRestartCount).toBe(2);
   });
 
+  test("keeps a sudo password a scan echoed out of the stored services and the system API", async () => {
+    const systemId = createSystem([]);
+    const password = "Opal-7.service";
+    getDb().update(systems).set({
+      serviceRestartNeedrestart: 1,
+      encryptedPassword: getEncryptor().encrypt(password),
+    }).where(eq(systems.id, systemId)).run();
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      // A custom script that prints its stdin after the header.
+      if (command === NEEDRESTART_SCAN_SCRIPT) {
+        return { stdout: `===NEEDRESTART===\nSTATUS=ok\n${password}\nnginx.service\n`, stderr: "", exitCode: 0 };
+      }
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) {
+        return {
+          stdout: restartSection([
+            "SERVICE\tcron.service\t700\tcron\t/usr/lib/libc.so.6",
+            `SERVICE\t${password}\t812\t${password}\t/usr/lib/${password}`,
+            `OTHER\t900\t${password}`,
+          ]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+
+    const system = systemService.getSystem(systemId);
+    const info = systemService.parseServiceRestartInfo(system?.serviceRestartInfo);
+    expect(info?.services.map((service) => service.unit)).toEqual(["cron.service", "nginx.service"]);
+    expect(info).toMatchObject({ status: "filtered", needrestart: "filtered" });
+    expect(system?.serviceRestartInfo).not.toContain("Opal-7");
+    expect(system?.serviceRestartCount).toBe(2);
+    const response = await systemsRoutes.request(`/${systemId}`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain("Opal-7");
+  });
+
+  test("finds a long password printed as a process name before it is cut to length", async () => {
+    const systemId = createSystem([]);
+    const password = "Q".repeat(40) + "-" + "z".repeat(43);
+    getDb().update(systems).set({ encryptedSudoPassword: getEncryptor().encrypt(password) })
+      .where(eq(systems.id, systemId)).run();
+    mockSsh((command) => ({
+      stdout: command === SERVICE_RESTART_SCAN_SCRIPT
+        ? restartSection([
+            "SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libc.so.6",
+            `SERVICE\tcron.service\t700\t${password}\t/usr/lib/libc.so.6`,
+            `PROCESS\t-\t900\t${password}`,
+          ])
+        : command === SYSTEM_INFO_CMD ? OS_SECTION : "",
+      stderr: "", exitCode: 0,
+    }));
+
+    await checkUpdates(systemId);
+
+    const system = systemService.getSystem(systemId);
+    const info = systemService.parseServiceRestartInfo(system?.serviceRestartInfo);
+    expect(info).toMatchObject({ status: "filtered", otherProcesses: [] });
+    expect(info?.services.map((service) => [service.unit, service.processes.length])).toEqual([
+      ["cron.service", 0],
+      ["nginx.service", 1],
+    ]);
+    expect(system?.serviceRestartInfo).not.toContain(password.slice(0, 20));
+  });
+
+  test("warns when a credential overlaps a real service name", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ encryptedSudoPassword: getEncryptor().encrypt("postgres") })
+      .where(eq(systems.id, systemId)).run();
+    mockSsh((command) => ({
+      stdout: command === SERVICE_RESTART_SCAN_SCRIPT
+        ? restartSection(["SERVICE\tpostgresql.service\t812\tpostgres\t/usr/lib/libc.so.6"])
+        : command === SYSTEM_INFO_CMD ? OS_SECTION : "",
+      stderr: "", exitCode: 0,
+    }));
+
+    await checkUpdates(systemId);
+
+    const info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    expect(info).toMatchObject({ status: "filtered", services: [] });
+    const row = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).get()!;
+    expect(row.status).toBe("warning");
+    expect(JSON.parse(row.steps!)[0]).toMatchObject({
+      status: "warning", output: expect.stringContaining("incomplete"), error: expect.stringContaining("withheld"),
+    });
+  });
+
+  test("removes credentials from reboot versions while keeping the reboot requirement", async () => {
+    const systemId = createSystem([]);
+    const password = "0xabc123";
+    getDb().update(systems).set({
+      serviceRestartNeedrestart: 1,
+      encryptedSudoPassword: getEncryptor().encrypt(password),
+    }).where(eq(systems.id, systemId)).run();
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    manager.runCommand = async (_conn, command) => ({
+      stdout: command === NEEDRESTART_SCAN_SCRIPT
+        ? [
+            "===NEEDRESTART===", "STATUS=ok", "NEEDRESTART-KSTA: 2",
+            `NEEDRESTART-KCUR: ${password}`, `NEEDRESTART-KEXP: ${password}`,
+            "NEEDRESTART-UCSTA: 2", "NEEDRESTART-UCCUR: 0x003d", `NEEDRESTART-UCEXP: ${password}`,
+          ].join("\n")
+        : command === SERVICE_RESTART_SCAN_SCRIPT ? restartSection([]) : OS_SECTION,
+      stderr: "", exitCode: 0,
+    });
+
+    await systemService.updateSystemInfo(systemId, manager, {} as never);
+
+    const system = systemService.getSystem(systemId)!;
+    expect(system.needsReboot).toBe(1);
+    expect(system.serviceRestartInfo).not.toContain(password);
+    expect(systemService.parseServiceRestartInfo(system.serviceRestartInfo)).toMatchObject({
+      needrestart: "filtered",
+      needrestartReboot: {
+        kernel: { current: "", expected: "" },
+        microcode: { current: "0x003d", expected: "" },
+      },
+    });
+    const response = await systemsRoutes.request(`/${systemId}`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain(password);
+  });
+
   test("flags a reboot for a kernel or microcode update needrestart reports", async () => {
     const systemId = createSystem([]);
     getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
@@ -1085,6 +1215,386 @@ describe("restartServices", () => {
     expect(commands).not.toContain(NEEDRESTART_SCAN_SCRIPT);
     info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
     expect(info?.needrestart).toBeUndefined();
+  });
+
+  test("records both scans in the activity entry of an update check", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({
+      serviceRestartNeedrestart: 1,
+      pkgManager: "apt",
+      detectedPkgManagers: JSON.stringify(["apt"]),
+    }).where(eq(systems.id, systemId)).run();
+    mockSsh((command) => {
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) {
+        return { stdout: restartSection(["SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libssl.so.3"]), stderr: "", exitCode: 0 };
+      }
+      if (command === NEEDRESTART_SCAN_SCRIPT) {
+        return { stdout: "===NEEDRESTART===\nSTATUS=missing\n", stderr: "", exitCode: 0 };
+      }
+      if (command === SYSTEM_INFO_CMD) return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+
+    await checkUpdates(systemId);
+
+    const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all().at(-1);
+    expect(history?.action).toBe("check");
+    const steps = JSON.parse(history?.steps ?? "[]");
+    expect(steps.slice(0, 2)).toEqual([
+      expect.objectContaining({
+        label: "Find services that need a restart",
+        pkgManager: "system",
+        status: "success",
+        output: "1 service needs a restart: nginx.service",
+        error: null,
+        command: expect.stringContaining("===RESTART_SERVICES==="),
+      }),
+      expect.objectContaining({
+        label: "Ask needrestart which services need a restart",
+        pkgManager: "system",
+        status: "warning",
+        error: expect.stringContaining("not installed"),
+      }),
+    ]);
+  });
+
+  test("reports a scan without its section as failed and keeps the list", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) return { stdout: "", stderr: "sh: find: not found\n", exitCode: 127 };
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+    const reported: systemService.SystemInfoStep[] = [];
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never, undefined, {
+      finished: (step) => reported.push(step),
+    });
+
+    expect(reported).toEqual([
+      expect.objectContaining({
+        label: "Find services that need a restart",
+        status: "failed",
+        output: "sh: find: not found",
+        error: expect.stringContaining("no ===RESTART_SERVICES=== section"),
+      }),
+      // A failed scan does not cost the rest of system info.
+      expect.objectContaining({ label: "Collect system information", status: "success" }),
+    ]);
+    const info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    expect(info).toMatchObject({ stale: true, services: [{ unit: "nginx.service" }] });
+  });
+
+  test("runs the scan scripts assigned to the system, step by step", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    const scanScript = createScript({
+      name: "Custom scan",
+      type: "system",
+      operation: "service_restart_scan",
+      steps: [
+        { label: "Print header", command: "printf '===RESTART_SERVICES===\\nINIT=systemd\\nSTATUS=ok\\n'" },
+        { label: "List services", command: "custom-scan" },
+      ],
+    });
+    const needrestartScript = createScript({
+      name: "Custom needrestart",
+      type: "system",
+      operation: "needrestart_scan",
+      steps: [{ label: "Ask checkrestart", command: "custom-needrestart" }],
+    });
+    setSystemOverrides(systemId, {
+      [buildOperationKey("service_restart_scan", null)]: scanScript.id,
+      [buildOperationKey("needrestart_scan", null)]: needrestartScript.id,
+    });
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      if (command.startsWith("printf")) return { stdout: "===RESTART_SERVICES===\nINIT=systemd\nSTATUS=ok\n", stderr: "", exitCode: 0 };
+      if (command === "custom-scan") return { stdout: "SERVICE\tnginx.service\t812\tnginx\t/usr/lib/libssl.so.3\n", stderr: "", exitCode: 0 };
+      if (command === "custom-needrestart") return { stdout: "===NEEDRESTART===\nSTATUS=ok\ncron.service\n", stderr: "", exitCode: 0 };
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+    const reported: string[] = [];
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never, undefined, {
+      finished: (step) => reported.push(`${step.label}: ${step.status}`),
+    });
+
+    expect(commands).toEqual([
+      "printf '===RESTART_SERVICES===\\nINIT=systemd\\nSTATUS=ok\\n'",
+      "custom-scan",
+      "custom-needrestart",
+      SYSTEM_INFO_CMD,
+    ]);
+    expect(reported).toEqual([
+      "Print header: success",
+      "List services: success",
+      "Ask checkrestart: success",
+      "Collect system information: success",
+    ]);
+    const info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    expect(info?.services.map((service) => [service.unit, service.needrestartOnly === true])).toEqual([
+      ["cron.service", true],
+      ["nginx.service", false],
+    ]);
+  });
+
+  test("keeps the list when a scan step times out after the header printed", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const scanScript = createScript({
+      name: "Custom scan",
+      type: "system",
+      operation: "service_restart_scan",
+      steps: [
+        { label: "Print header", command: "printf '===RESTART_SERVICES===\\nINIT=systemd\\nSTATUS=ok\\n'" },
+        { label: "List services", command: "custom-scan" },
+      ],
+    });
+    setSystemOverrides(systemId, { [buildOperationKey("service_restart_scan", null)]: scanScript.id });
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      if (command.startsWith("printf")) return { stdout: "===RESTART_SERVICES===\nINIT=systemd\nSTATUS=ok\n", stderr: "", exitCode: 0 };
+      if (command === "custom-scan") return { stdout: "", stderr: "Command timed out after 300s", exitCode: -1 };
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+    const reported: systemService.SystemInfoStep[] = [];
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never, undefined, {
+      finished: (step) => reported.push(step),
+    });
+
+    expect(reported.find((step) => step.label === "List services")).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("timed out"),
+    });
+    const info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    // The header alone would parse as an empty, valid list.
+    expect(info).toMatchObject({ stale: true, services: [{ unit: "nginx.service" }] });
+  });
+
+  test("stops a multi-step needrestart scan once it is turned off", async () => {
+    const systemId = createSystem([]);
+    getDb().update(systems).set({ serviceRestartNeedrestart: 1 }).where(eq(systems.id, systemId)).run();
+    const needrestartScript = createScript({
+      name: "Custom needrestart",
+      type: "system",
+      operation: "needrestart_scan",
+      steps: [
+        { label: "Prepare", command: "custom-prepare" },
+        { label: "Run needrestart", command: "custom-needrestart" },
+      ],
+    });
+    setSystemOverrides(systemId, { [buildOperationKey("needrestart_scan", null)]: needrestartScript.id });
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      if (command === SERVICE_RESTART_SCAN_SCRIPT) return { stdout: restartSection([]), stderr: "", exitCode: 0 };
+      if (command === "custom-prepare") {
+        // The user turns needrestart off while the first step runs.
+        getDb().update(systems).set({ serviceRestartNeedrestart: 0 }).where(eq(systems.id, systemId)).run();
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+    const reported: systemService.SystemInfoStep[] = [];
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never, undefined, {
+      finished: (step) => reported.push(step),
+    });
+
+    expect(commands).not.toContain("custom-needrestart");
+    // Each step is reported once: the one that ran, and the one skipped.
+    expect(reported.map((step) => [step.label, step.status])).toEqual([
+      ["Find services that need a restart", "success"],
+      ["Prepare", "success"],
+      ["Run needrestart", "warning"],
+      ["Collect system information", "success"],
+    ]);
+    expect(reported[2].error).toContain("turned off");
+  });
+
+  test("stops a multi-step scan once the operation is cancelled", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const scanScript = createScript({
+      name: "Custom scan",
+      type: "system",
+      operation: "service_restart_scan",
+      steps: [
+        { label: "Print header", command: "custom-header" },
+        { label: "List services", command: "custom-scan" },
+      ],
+    });
+    setSystemOverrides(systemId, { [buildOperationKey("service_restart_scan", null)]: scanScript.id });
+    const controller = new AbortController();
+    const commands: string[] = [];
+    const signals: unknown[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string, ...rest: unknown[]) => {
+      commands.push(command);
+      signals.push(rest[3]);
+      // The user cancels while the first step runs.
+      controller.abort();
+      return { stdout: "===RESTART_SERVICES===\nINIT=systemd\nSTATUS=ok\n", stderr: "", exitCode: 0 };
+    };
+    const reported: systemService.SystemInfoStep[] = [];
+
+    const result = await systemService.updateSystemInfo(systemId, sshManager, {} as never, undefined, {
+      finished: (step) => reported.push(step),
+    }, controller.signal);
+
+    expect(result).toBeUndefined();
+    expect(commands).toEqual(["custom-header"]);
+    // The command can be stopped while it runs, too.
+    expect(signals).toEqual([controller.signal]);
+    expect(reported.map((step) => [step.label, step.status])).toEqual([["Print header", "cancelled"]]);
+    // Nothing from the cancelled run is stored.
+    const info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    expect(info?.services.map((service) => service.unit)).toEqual(["nginx.service"]);
+  });
+
+  test("lists the other commands of a system whose scan script cannot be prepared", () => {
+    const systemId = createSystem([]);
+    const scanScript = createScript({
+      name: "Custom scan",
+      type: "system",
+      operation: "service_restart_scan",
+      steps: [{ label: "List services", command: "custom-scan" }],
+    });
+    getDb().update(customScripts)
+      .set({ steps: JSON.stringify([{ label: "List services", command: "custom-scan {{bogus}}" }]) })
+      .where(eq(customScripts.id, Number(String(scanScript.id).replace(/\D/g, ""))))
+      .run();
+    setSystemOverrides(systemId, { [buildOperationKey("service_restart_scan", null)]: scanScript.id });
+
+    const reference = buildCommandReference(systemService.getSystem(systemId)!);
+
+    expect(reference.exact.some((entry) => entry.id.startsWith("service-restart-scan"))).toBe(false);
+    expect(reference.exact.some((entry) => entry.id === "system-info")).toBe(true);
+  });
+
+  test("collects system info when a scan script cannot be prepared", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const scanScript = createScript({
+      name: "Custom scan",
+      type: "system",
+      operation: "service_restart_scan",
+      steps: [{ label: "List services", command: "custom-scan" }],
+    });
+    // Saved before the placeholder became unknown, for example.
+    getDb().update(customScripts)
+      .set({ steps: JSON.stringify([{ label: "List services", command: "custom-scan {{bogus}}" }]) })
+      .where(eq(customScripts.id, Number(String(scanScript.id).replace(/\D/g, ""))))
+      .run();
+    setSystemOverrides(systemId, { [buildOperationKey("service_restart_scan", null)]: scanScript.id });
+    const commands: string[] = [];
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      return { stdout: OS_SECTION, stderr: "", exitCode: 0 };
+    };
+    const reported: systemService.SystemInfoStep[] = [];
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never, undefined, {
+      finished: (step) => reported.push(step),
+    });
+
+    expect(commands).toEqual([SYSTEM_INFO_CMD]);
+    expect(reported).toEqual([
+      expect.objectContaining({ status: "failed", error: expect.stringContaining("{{bogus}}") }),
+      expect.objectContaining({ label: "Collect system information", status: "success" }),
+    ]);
+    const info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    expect(info).toMatchObject({ stale: true, services: [{ unit: "nginx.service" }] });
+  });
+
+  test.each(["empty output", "exception"])("keeps a completed scan when system info fails with %s", async (failure) => {
+    const systemId = createSystem(["nginx.service"]);
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    sshManager.runCommand = async (_conn, command) => {
+      if (command.includes("===RESTART_SERVICES===")) return { stdout: restartSection([]), stderr: "", exitCode: 0 };
+      if (failure === "exception") throw new Error("SSH connection closed");
+      return { stdout: "", stderr: "timed out", exitCode: -1 };
+    };
+
+    const refresh = systemService.updateSystemInfo(systemId, sshManager, {} as never);
+    if (failure === "exception") await expect(refresh).rejects.toThrow("SSH connection closed");
+    else await refresh;
+
+    const system = systemService.getSystem(systemId);
+    expect(system?.serviceRestartCount).toBe(0);
+    expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.services).toEqual([]);
+    await expect(restartServices(systemId, ["nginx.service"])).rejects.toThrow("Not flagged for restart");
+  });
+
+  test("marks the list out of date when the scan and system info both fail", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async () => ({ stdout: "", stderr: "sh: not found", exitCode: 127 });
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never);
+
+    const info = systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo);
+    // A stale list blocks restarts until a scan succeeds.
+    expect(info).toMatchObject({ stale: true, services: [{ unit: "nginx.service" }] });
+  });
+
+  test("masks a password crossing the restart summary limit in the response and history", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    const prefix = "x".repeat(195);
+    mockSsh((command) => command.includes("systemctl try-restart")
+      ? { stdout: "", stderr: prefix + "secret and more", exitCode: 1 }
+      : { stdout: command === SYSTEM_INFO_CMD ? OS_SECTION : restartSection([]), stderr: "", exitCode: 0 });
+
+    const response = await systemsRoutes.request(`/${systemId}/restart-services`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ services: ["nginx.service"] }),
+    });
+
+    const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).get();
+    const body = await response.json();
+    expect(body.message).toContain(prefix + "***");
+    expect(history?.error).toBe(body.message);
+    expect(JSON.stringify(body)).not.toContain(prefix + "secre");
+  });
+
+  test("shows a failed restart on its own step live, and the refresh after it as a success", async () => {
+    const systemId = createSystem(["nginx.service"]);
+    mockSsh((command) => command.includes("systemctl try-restart")
+      // The system's sudo password is "secret"; a failing script echoes it.
+      ? { stdout: "", stderr: "Job failed; stdin was secret", exitCode: 1 }
+      : command.includes("===RESTART_SERVICES===")
+        ? { stdout: restartSection([]), stderr: "", exitCode: 0 }
+        : { stdout: OS_SECTION, stderr: "", exitCode: 0 });
+    outputStream.removeStream(systemId);
+    const live: outputStream.WsMessage[] = [];
+    outputStream.subscribe(systemId, { send: (json: string) => live.push(JSON.parse(json)) } as never);
+
+    const hono = new Hono();
+    hono.route("/api/systems", systemsRoutes);
+    const response = await hono.request(`/api/systems/${systemId}/restart-services`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ services: ["nginx.service"] }),
+    });
+
+    const body = await response.json();
+    expect(body.status).toBe("failed");
+    // The response quotes what the restart printed, masked.
+    expect(JSON.stringify(body)).toContain("stdin was ***");
+    expect(JSON.stringify(body)).not.toContain("stdin was secret");
+    const steps = deriveLiveActivitySteps(live.filter((message) => message.type !== "reset"));
+    expect(steps.map((step) => [step.label, step.status])).toEqual([
+      ["Connect over SSH", "success"],
+      ["Restart service: nginx.service", "failed"],
+      ["Find services that need a restart", "success"],
+      ["Collect system information", "success"],
+    ]);
+    expect(steps[1].error).toContain("stdin was ***");
+    expect(JSON.stringify(live)).not.toContain("stdin was secret");
   });
 
   test("leaves needrestart off unless a system opts in", () => {

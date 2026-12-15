@@ -24,6 +24,8 @@ const SCRIPT_OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   full_upgrade_all: "pages.scripts.operation.fullUpgrade",
   upgrade_selected: "pages.scripts.operation.upgradeSelected",
   system_info: "pages.scripts.operation.systemInfo",
+  service_restart_scan: "pages.scripts.operation.serviceRestartScan",
+  needrestart_scan: "pages.scripts.operation.needrestartScan",
   reboot: "pages.scripts.operation.reboot",
   restart_services: "pages.scripts.operation.restartServices",
   pre_upgrade: "pages.scripts.operation.preUpgrade",
@@ -42,7 +44,7 @@ const PACKAGE_SCRIPT_OPERATIONS: ScriptOperation[] = [
   "full_upgrade_all",
   "upgrade_selected",
 ];
-const SYSTEM_SCRIPT_OPERATIONS: ScriptOperation[] = ["system_info", "reboot", "restart_services", "pre_upgrade", "post_upgrade"];
+const SYSTEM_SCRIPT_OPERATIONS: ScriptOperation[] = ["system_info", "service_restart_scan", "needrestart_scan", "reboot", "restart_services", "pre_upgrade", "post_upgrade"];
 
 /**
  * The overrides that turn `before` into `after`: each changed key, with null for one

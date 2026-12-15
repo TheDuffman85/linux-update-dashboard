@@ -1231,6 +1231,10 @@ export function ServiceRestartDetectionBanner({
 }
 
 const SERVICE_RESTART_WARNING_KEYS: Record<ServiceRestartScanProblem, { title: string; description: string }> = {
+  filtered: {
+    title: "pages.systemDetail.serviceRestartWarning.partialTitle",
+    description: "pages.systemDetail.serviceRestartWarning.filteredDescription",
+  },
   denied: {
     title: "pages.systemDetail.serviceRestartWarning.deniedTitle",
     description: "pages.systemDetail.serviceRestartWarning.deniedDescription",

@@ -5,6 +5,10 @@ import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
 import { getEncryptor } from "../security";
 import { logger } from "../logger";
 import { resolveSystemCredential } from "./credential-service";
+import { forgetSystemSecrets, rememberSystemSecret } from "./secret-registry";
+import { MIN_REDACTED_SECRET_LENGTH } from "../ssh/secret-input";
+import { sanitizeAndMask } from "../utils/sanitize";
+import { OperationCancelledError } from "./active-operation-store";
 import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import { copySystemCustomLinks } from "./custom-link-service";
@@ -26,8 +30,11 @@ import {
   listPackageManagerDefinitions,
   parseSystemInfoWithScript,
   removeSystemOverridesForPackageManagers,
+  activityTimestamp,
   resolveRuntimeSteps,
   resolveScript,
+  type ReportedStep,
+  type StepReporter,
 } from "./script-service";
 import { getDistroEolWarningDays, isDistroEolDetectionEnabled } from "./settings-service";
 import {
@@ -44,8 +51,9 @@ import {
   normalizeDashboardGroupColor,
 } from "../../shared/dashboard-group-colors";
 import {
-  NEEDRESTART_SCAN_SCRIPT,
-  SERVICE_RESTART_SCAN_SCRIPT,
+  NEEDRESTART_SCAN_LABEL,
+  SERVICE_RESTART_SCAN_LABEL,
+  type NeedrestartScan,
   mergeNeedrestartScan,
   parseNeedrestartScan,
   parseServiceRestartScan,
@@ -1488,6 +1496,8 @@ export function deleteSystem(systemId: number): void {
     );
   }
   db.delete(systems).where(eq(systems.id, systemId)).run();
+  // A system added later may get its id.
+  forgetSystemSecrets(systemId);
 }
 
 /** The system's own skip list, or null when it uses the defaults. */
@@ -1830,12 +1840,267 @@ export function updateSystemUpgradeAllExclusion(systemId: number, excluded: bool
     .run();
 }
 
+/** A command that system info collection ran, for the caller's activity entry. */
+export type SystemInfoStep = ReportedStep;
+/** Reports the commands of system info collection that belong in activity history. */
+export type SystemInfoStepReporter = StepReporter;
+
+function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
+const SERVICE_RESTART_SCAN_PROBLEMS: Record<ServiceRestartScanProblem, string> = {
+  filtered: "Some scan results matched a credential and were withheld. The service list may be incomplete.",
+  partial: "Without root or sudo, only the SSH user's own processes were scanned.",
+  denied: "sudo refused the scan. Check its rule in Sudoers setup.",
+  unsupported: "The host lacks what the scan needs, such as /bin/grep or find.",
+};
+
+const NEEDRESTART_PROBLEMS: Record<Exclude<NeedrestartScan["status"], "ok">, string> = {
+  filtered: "Some needrestart results matched a credential and were withheld. The list may be incomplete.",
+  partial: "needrestart ran without root and saw only the SSH user's own processes.",
+  not_started: "needrestart did not start: sudo refused it, or it failed while starting. Check its rule in Sudoers setup.",
+  missing: "needrestart is not installed at /usr/sbin/needrestart.",
+  failed: "needrestart returned no results.",
+};
+
+function describeServiceRestartScan(info: ServiceRestartInfo): string {
+  const lines = [
+    info.services.length === 0
+      ? info.status === "ok" ? "No services need a restart." : "The incomplete scan listed no services."
+      : `${plural(info.services.length, "service")} ${info.services.length === 1 ? "needs" : "need"} a restart: ${info.services.map((service) => service.unit).join(", ")}`,
+  ];
+  if (info.managerNeedsReexec) lines.push("The service manager (PID 1) still uses replaced files.");
+  if (info.otherProcesses.length > 0) {
+    lines.push(`${plural(info.otherProcesses.length, "process", "processes")} outside a service still use replaced files.`);
+  }
+  if (info.sessionProcessCount > 0) {
+    lines.push(`${plural(info.sessionProcessCount, "process", "processes")} in user sessions still use replaced files.`);
+  }
+  return lines.join("\n");
+}
+
+const SYSTEM_INFO_LABEL = "Collect system information";
+
+function describeSystemInfo(info: { osName: string; kernel: string; uptime: string }, needsReboot: boolean): string {
+  const lines = [[info.osName, info.kernel && `kernel ${info.kernel}`, info.uptime].filter(Boolean).join(", ") || "Collected"];
+  if (needsReboot) lines.push("A reboot is needed.");
+  return lines.join("\n");
+}
+
+function describeNeedrestartScan(scan: NeedrestartScan): string {
+  const lines = [
+    scan.services.length === 0
+      ? scan.status === "ok" ? "needrestart reported no services." : "The incomplete needrestart scan listed no services."
+      : `needrestart reported ${plural(scan.services.length, "service")}: ${scan.services.join(", ")}`,
+  ];
+  if (scan.reboot?.kernel) lines.push("The running kernel is outdated; a reboot is needed.");
+  if (scan.reboot?.microcode) lines.push("The loaded CPU microcode is outdated; a reboot is needed.");
+  return lines.join("\n");
+}
+
+interface ScanScriptRun {
+  /** The stdout of every step, read together by the scan's parser. */
+  stdout: string;
+  /** The system information parser reads both streams without redaction. */
+  rawOutput: string;
+  /** Cleaned stdout and stderr, shown when the parser found nothing. */
+  output: string | null;
+  /** Why the script did not finish: no steps, a step that could not run, or a setting turned off meanwhile. */
+  error: string | null;
+  /** What a step that could not run threw. */
+  thrown?: unknown;
+  /** The operation was cancelled, so the script stopped. */
+  cancelled: boolean;
+  /** Reports the last step with the result of the whole script. */
+  finish(result: Pick<SystemInfoStep, "output" | "error" | "status">): void;
+}
+
+/**
+ * Runs the steps of a script whose output is read as a whole, such as a
+ * service restart scan or system info, in order. Every step but the
+ * last is reported as it ends; the caller reports the last one once it has read
+ * the output. Null when the system was pointed at another machine meanwhile.
+ */
+async function runScanScript(args: {
+  sshManager: SSHConnectionManager;
+  conn: Client;
+  sudoPassword: string | undefined;
+  /** The script's steps, or why they could not be resolved, such as an unknown placeholder. */
+  steps: ResolvedScanSteps;
+  fallbackLabel: string;
+  missingScriptError: string;
+  targetUnchanged: () => boolean;
+  /**
+   * Read before every step: a scan that runs as root must stop once its
+   * setting is turned off, not only when it is off before the first step.
+   */
+  stillEnabled?: { check: () => boolean; error: string };
+  /** The operation's cancellation: it stops the command that runs, and no further step starts. */
+  signal?: AbortSignal | null;
+  reporter?: SystemInfoStepReporter;
+}): Promise<ScanScriptRun | null> {
+  const { sshManager, conn, sudoPassword, reporter } = args;
+  const clean = (text: string) => sanitizeAndMask(text, sudoPassword ? [sudoPassword] : []).trim();
+  const steps = "error" in args.steps ? [] : args.steps;
+  let stdout = "";
+  let output = "";
+  let error: string | null = "error" in args.steps
+    ? args.steps.error
+    : steps.length === 0 ? args.missingScriptError : null;
+  let thrown: unknown;
+  let cancelled = false;
+  let started = false;
+  let last: { label: string; command: string; startedAt: string } = {
+    label: args.fallbackLabel,
+    command: "",
+    startedAt: activityTimestamp(),
+  };
+  for (const [index, step] of steps.entries()) {
+    if (!args.targetUnchanged()) return null;
+    const skipped = args.signal?.aborted
+      ? "cancelled"
+      : args.stillEnabled && !args.stillEnabled.check() ? "disabled" : null;
+    last = { label: step.label || args.fallbackLabel, command: step.command, startedAt: activityTimestamp() };
+    if (skipped) {
+      // The outcome belongs to this step, which did not start; the one before
+      // it was already reported as finished.
+      started = false;
+      if (skipped === "cancelled") cancelled = true;
+      else error = args.stillEnabled!.error;
+      break;
+    }
+    reporter?.started?.(last);
+    started = true;
+    try {
+      const result = await sshManager.runCommand(conn, step.command, undefined, sudoPassword, undefined, args.signal);
+      stdout += `${result.stdout}\n`;
+      output += `${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}\n`;
+      if (args.signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      // -1 is not the script's own exit code: the command timed out or the
+      // connection dropped. What earlier steps printed may still parse, so the
+      // run must not count as finished.
+      if (result.exitCode === -1) {
+        error = `The step could not finish: ${clean(result.stderr) || "the SSH command failed"}.`;
+        break;
+      }
+    } catch (caught) {
+      error = `The step could not run: ${caught instanceof Error ? caught.message : String(caught)}`;
+      thrown = caught;
+      break;
+    }
+    if (index < steps.length - 1) {
+      reporter?.finished({ ...last, output: null, error: null, status: "success", completedAt: activityTimestamp() });
+    }
+  }
+  return {
+    stdout,
+    rawOutput: output,
+    get output() { return clean(output) || null; },
+    error,
+    ...(thrown !== undefined ? { thrown } : {}),
+    cancelled,
+    finish: (result) => {
+      // A script that ran no step, such as one that could not be prepared,
+      // still shows its outcome live, not on the step before it.
+      if (!started) reporter?.started?.(last);
+      reporter?.finished({ ...last, ...result, completedAt: activityTimestamp() });
+    },
+  };
+}
+
+/**
+ * True when `value` holds a password the scan was sent. A custom script that
+ * echoes its stdin prints the password as a line of its own, which the parser
+ * would take for a service name. A short password must equal the value, so it
+ * does not hide every service whose name happens to contain it.
+ */
+function holdsSecret(value: string, secrets: string[]): boolean {
+  if (!value) return false;
+  return secrets.some((secret) => {
+    const trimmed = secret.trim();
+    return value === secret || value === trimmed ||
+      (secret.length >= MIN_REDACTED_SECRET_LENGTH && value.includes(secret)) ||
+      (trimmed.length >= MIN_REDACTED_SECRET_LENGTH && value.includes(trimmed));
+  });
+}
+
+/** Drops what holds a password from a parsed scan, so it is neither stored nor returned by the API. */
+function withoutSecretEntries(scan: ServiceRestartInfo, secrets: string[]): ServiceRestartInfo {
+  if (secrets.length === 0) return scan;
+  let filtered = false;
+  const keep = (value: string) => {
+    if (!holdsSecret(value, secrets)) return true;
+    filtered = true;
+    return false;
+  };
+  const processes = (list: ServiceRestartInfo["otherProcesses"]) => list.filter((process) => keep(process.comm));
+  const services = scan.services.filter((service) => keep(service.unit)).map((service) => ({
+    ...service,
+    processes: processes(service.processes),
+    files: service.files.filter(keep),
+  }));
+  const otherProcesses = processes(scan.otherProcesses);
+  return {
+    ...scan,
+    services,
+    otherProcesses,
+    status: filtered && scan.status === "ok" ? "filtered" : scan.status,
+  };
+}
+
+function needrestartWithoutSecrets(scan: NeedrestartScan | null, secrets: string[]): NeedrestartScan | null {
+  if (!scan || secrets.length === 0) return scan;
+  const services = scan.services.filter((service) => !holdsSecret(service, secrets));
+  let filtered = services.length !== scan.services.length;
+  // Keep the reboot requirement even when a version must be shown as unknown.
+  const reboot = scan.reboot && { ...scan.reboot };
+  if (reboot) {
+    for (const kind of ["kernel", "microcode"] as const) {
+      const item = reboot[kind];
+      if (!item) continue;
+      const current = holdsSecret(item.current, secrets) ? "" : item.current;
+      const expected = holdsSecret(item.expected, secrets) ? "" : item.expected;
+      if (current !== item.current || expected !== item.expected) filtered = true;
+      reboot[kind] = { current, expected };
+    }
+  }
+  return { ...scan, services, reboot, status: filtered && scan.status === "ok" ? "filtered" : scan.status };
+}
+
+/** Ends a script that the operation's cancellation stopped; nothing it read is stored. */
+function reportCancelled(run: ScanScriptRun): undefined {
+  run.finish({ output: run.output, error: "Operation cancelled", status: "cancelled" });
+  return undefined;
+}
+
+type ResolvedScanSteps = Array<{ label: string; command: string }> | { error: string };
+
+/**
+ * Resolves a scan's steps. A template error, such as an unknown placeholder in
+ * a custom script, fails only that scan, not the rest of system info.
+ */
+function resolveScanSteps(systemId: number, operation: "service_restart_scan" | "needrestart_scan"): ResolvedScanSteps {
+  try {
+    return resolveRuntimeSteps({ systemId, operation });
+  } catch (error) {
+    return { error: `The script could not be prepared: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 export async function updateSystemInfo(
   systemId: number,
   sshManager: SSHConnectionManager,
   conn: Client,
   /** The system record `conn` was opened with; defaults to the current record. */
   connectedSystem?: ConnectionTargetFields & Record<string, unknown>,
+  /** Receives the service restart scans, which the activity entry should show. */
+  reporter?: SystemInfoStepReporter,
+  /** The operation's cancellation. A cancelled run stops and stores nothing. */
+  signal?: AbortSignal | null,
 ): Promise<{ systemId: number; systemName: string; packages: string[] } | undefined> {
   const previous = getSystem(systemId);
   if (!previous) return undefined;
@@ -1857,47 +2122,122 @@ export async function updateSystemInfo(
   const steps = resolveRuntimeSteps({ systemId, operation: "system_info" });
   // The password of the machine `conn` reaches, not of whatever the row says now.
   const sudoPassword = getSudoPassword(connectedTarget);
+  // The scans are sent it on stdin, so none of what they report may hold it.
+  const scanSecrets = sudoPassword ? [sudoPassword] : [];
   // Opt-in: on hosts without the sudoers rule, each refused scan is logged and
   // may be mailed to root. A scan section printed by a copied system-info
   // script is ignored, so the setting alone decides what the page shows.
   const scanEnabled = previous.serviceRestartEnabled === 1;
   let scanned: ServiceRestartInfo | null = null;
   if (scanEnabled) {
-    try {
-      const result = await sshManager.runCommand(conn, SERVICE_RESTART_SCAN_SCRIPT, undefined, sudoPassword);
-      scanned = parseServiceRestartScan(result.stdout);
-    } catch {
-      // A failed scan must not cost the rest of system info; the list below is
-      // kept and marked out of date, which blocks restarts until a scan succeeds.
-    }
+    const scan = await runScanScript({
+      sshManager,
+      conn,
+      sudoPassword,
+      steps: resolveScanSteps(systemId, "service_restart_scan"),
+      fallbackLabel: SERVICE_RESTART_SCAN_LABEL,
+      missingScriptError: "No service restart detection script is configured.",
+      targetUnchanged,
+      signal,
+      stillEnabled: {
+        check: () => getSystem(systemId)?.serviceRestartEnabled === 1,
+        error: "Service restart detection was turned off during the scan, so its remaining steps were skipped.",
+      },
+      reporter,
+    });
+    if (!scan) return undefined;
+    if (scan.cancelled) return reportCancelled(scan);
+    // A failed scan must not cost the rest of system info; the list below is
+    // kept and marked out of date, which blocks restarts until a scan succeeds.
+    // Lines are checked before the parser cleans and shortens their fields, so
+    // a password that only fits in part, such as a long one printed as a
+    // process name, is still found.
+    const parsedScan = scan.error === null
+      ? parseServiceRestartScan(scan.stdout, { holdsSecret: (value) => holdsSecret(value, scanSecrets) })
+      : null;
+    scanned = parsedScan && withoutSecretEntries(parsedScan, scanSecrets);
+    scan.finish(scanned
+      ? {
+          output: describeServiceRestartScan(scanned),
+          error: scanned.status === "ok" ? null : SERVICE_RESTART_SCAN_PROBLEMS[scanned.status],
+          status: scanned.status === "ok" ? "success" : "warning",
+        }
+      : {
+          // The output shows what a custom script printed instead of the section.
+          output: scan.output,
+          error: `${scan.error ?? "The scan printed no ===RESTART_SERVICES=== section."} The previous list is kept and marked out of date.`,
+          status: "failed",
+        });
+    // Marked now, not with system info below: system info can still fail, and
+    // a list it would then leave unmarked could still be restarted.
+    if (!scanned) markServiceRestartScanStale(systemId, [], connectedTarget);
     // needrestart adds what /proc cannot show, such as changed Python scripts.
     // Its failure only notes the gap: the scan above stands on its own.
     // Read the setting again: it may have been turned off during the scan, and
     // needrestart runs as root, so a stale setting must not launch it.
     const latest = scanned ? getSystem(systemId) : undefined;
     if (scanned && latest?.serviceRestartEnabled === 1 && latest.serviceRestartNeedrestart === 1) {
-      if (!targetUnchanged()) return undefined;
-      let needrestart: ReturnType<typeof parseNeedrestartScan> = null;
-      try {
-        const result = await sshManager.runCommand(conn, NEEDRESTART_SCAN_SCRIPT, undefined, sudoPassword);
-        needrestart = parseNeedrestartScan(result.stdout);
-      } catch {
-        // Reported as failed below.
-      }
+      const needrestartRun = await runScanScript({
+        sshManager,
+        conn,
+        sudoPassword,
+        steps: resolveScanSteps(systemId, "needrestart_scan"),
+        fallbackLabel: NEEDRESTART_SCAN_LABEL,
+        missingScriptError: "No needrestart detection script is configured.",
+        targetUnchanged,
+        signal,
+        stillEnabled: {
+          check: () => {
+            const current = getSystem(systemId);
+            return current?.serviceRestartEnabled === 1 && current.serviceRestartNeedrestart === 1;
+          },
+          error: "needrestart detection was turned off during the scan, so its remaining steps were skipped.",
+        },
+        reporter,
+      });
+      if (!needrestartRun) return undefined;
+      if (needrestartRun.cancelled) return reportCancelled(needrestartRun);
+      const needrestart = needrestartWithoutSecrets(
+        needrestartRun.error === null ? parseNeedrestartScan(needrestartRun.stdout) : null,
+        scanSecrets,
+      );
       scanned = mergeNeedrestartScan(scanned, needrestart);
+      // Its problems only note a gap in the list, so none fails the step.
+      const found = needrestart && (needrestart.status === "ok" || needrestart.status === "partial" || needrestart.status === "filtered");
+      needrestartRun.finish({
+        output: found ? describeNeedrestartScan(needrestart) : needrestartRun.output,
+        error: needrestart
+          ? needrestart.status === "ok" ? null : NEEDRESTART_PROBLEMS[needrestart.status]
+          : needrestartRun.error ?? `The script printed no ===NEEDRESTART=== section. ${NEEDRESTART_PROBLEMS.failed}`,
+        status: needrestart?.status === "ok" ? "success" : "warning",
+      });
     }
   }
-  let stdout = "";
-  for (const step of steps) {
-    if (!targetUnchanged()) return undefined;
-    const result = await sshManager.runCommand(conn, step.command, undefined, sudoPassword);
-    stdout += `${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}\n`;
-  }
+  const systemInfoRun = await runScanScript({
+    sshManager,
+    conn,
+    sudoPassword,
+    steps,
+    fallbackLabel: SYSTEM_INFO_LABEL,
+    missingScriptError: "No system info script is configured.",
+    targetUnchanged,
+    signal,
+    reporter,
+  });
+  if (!systemInfoRun) return undefined;
+  if (systemInfoRun.cancelled) return reportCancelled(systemInfoRun);
+  // The parser reads stderr too, as it always has.
+  const stdout = systemInfoRun.rawOutput;
   // Re-read now: the system may have been edited during the scan. No await
   // follows before the write below, so another edit cannot slip in between.
   const current = getSystem(systemId);
   // The entry now points at another machine; this output describes the old one.
   if (!current || connectionTargetKey(current) !== expectedTarget || proxyJumpChainKey(current) !== expectedChain) {
+    systemInfoRun.finish({
+      output: null,
+      error: "The system now points at another host, so this output was discarded.",
+      status: "warning",
+    });
     return undefined;
   }
   const skipPatterns = resolveServiceSkipPatterns(
@@ -1927,8 +2267,43 @@ export async function updateSystemInfo(
   // Only a needrestart run from this refresh counts, and only while the
   // settings still ask for it: what is stored below is what counts.
   const needrestartReboot = !!scanned && !!serviceRestart?.needrestartReboot;
-  const parsed = parseSystemInfoWithScript(stdout, script, previous, needrestartReboot);
-  if (!parsed) return undefined;
+  const restartFields = {
+    serviceRestartInfo: serviceRestart ? JSON.stringify(serviceRestart) : null,
+    serviceRestartCount: listRestartableServices(serviceRestart, skipPatterns).length,
+    serviceRestartWarningDismissed: warningDismissed,
+  };
+  let failure = systemInfoRun.thrown;
+  let parsed = null;
+  if (failure === undefined) {
+    try {
+      parsed = parseSystemInfoWithScript(stdout, script, previous, needrestartReboot);
+    } catch (error) {
+      failure = error;
+    }
+  }
+  if (!parsed) {
+    // A completed scan supersedes the old list even when the separate
+    // system-info command failed. Leave the host and reboot details alone.
+    if (scanned && serviceRestart) {
+      getDb().update(systems).set(restartFields).where(eq(systems.id, systemId)).run();
+    }
+    systemInfoRun.finish({
+      output: systemInfoRun.output,
+      error: systemInfoRun.error ?? (failure !== undefined
+        ? String(failure)
+        : "The output held no system details, such as an ===OS=== section, so they were not updated."),
+      status: "failed",
+    });
+    if (failure !== undefined) throw failure;
+    return undefined;
+  }
+  // A step that timed out or lost the connection may still leave enough to
+  // parse, as before; the step shows that the details may be incomplete.
+  systemInfoRun.finish({
+    output: describeSystemInfo(parsed.info, parsed.needsReboot),
+    error: systemInfoRun.error,
+    status: systemInfoRun.error ? "warning" : "success",
+  });
 
   const { info } = parsed;
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
@@ -1950,9 +2325,7 @@ export async function updateSystemInfo(
       disk: info.disk,
       bootId: info.bootId || previous?.bootId || null,
       needsReboot: parsed.needsReboot ? 1 : 0,
-      serviceRestartInfo: serviceRestart ? JSON.stringify(serviceRestart) : null,
-      serviceRestartCount: listRestartableServices(serviceRestart, skipPatterns).length,
-      serviceRestartWarningDismissed: warningDismissed,
+      ...restartFields,
       rebootDismissedBootId: parsed.dismissalExpired
         ? null
         : previous?.rebootDismissedBootId ?? null,
@@ -1987,7 +2360,10 @@ export async function updateSystemInfo(
 export async function detectAndStorePkgManager(
   systemId: number,
   sshManager: SSHConnectionManager,
-  conn: Client
+  conn: Client,
+  /** Receives each manager's detection, which the activity entry should show. */
+  reporter?: StepReporter,
+  signal?: AbortSignal | null,
 ): Promise<string[]> {
   const db = getDb();
   const system = getSystem(systemId);
@@ -1997,7 +2373,10 @@ export async function detectAndStorePkgManager(
   const previous = detectedBefore.length === 0 && system?.pkgManager ? [system.pkgManager] : detectedBefore;
   // Taken before detection runs, so a detection script changed meanwhile keeps the mark.
   const revision = currentDetectionRevision(system);
-  const { detected, unanswered } = await detectPackageManagersWithScripts(systemId, sshManager, conn, previous, system?.pkgManagerConfigs);
+  const { detected, unanswered } = await detectPackageManagersWithScripts(
+    systemId, sshManager, conn, previous, system?.pkgManagerConfigs, reporter, signal,
+  );
+  if (signal?.aborted) throw new OperationCancelledError();
 
   db.update(systems)
     .set({
@@ -2089,6 +2468,14 @@ export function getActivePkgManagers(system: {
  * Uses the dedicated sudo password if set, otherwise falls back to the SSH password.
  */
 export function getSudoPassword(system: Record<string, unknown>): string | undefined {
+  const password = readSudoPassword(system);
+  // Output is masked with every password read to be sent, so a command keeps
+  // its password masked even if the credentials change while it runs.
+  if (password && typeof system.id === "number") rememberSystemSecret(system.id, password);
+  return password;
+}
+
+function readSudoPassword(system: Record<string, unknown>): string | undefined {
   const encryptor = getEncryptor();
   if (system.encryptedSudoPassword) {
     return encryptor.decrypt(system.encryptedSudoPassword as string);

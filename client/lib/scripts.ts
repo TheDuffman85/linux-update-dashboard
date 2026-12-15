@@ -17,6 +17,8 @@ export type ScriptOperation =
   | "full_upgrade_all"
   | "upgrade_selected"
   | "system_info"
+  | "service_restart_scan"
+  | "needrestart_scan"
   | "reboot"
   | "restart_services"
   | "pre_upgrade"
@@ -134,7 +136,7 @@ export interface CustomPackageManagerBundle {
     name: string;
     description: string | null;
     type: "package_manager";
-    operation: Exclude<ScriptOperation, "system_info" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade" | "custom_action">;
+    operation: Exclude<ScriptOperation, "system_info" | "service_restart_scan" | "needrestart_scan" | "reboot" | "restart_services" | "pre_upgrade" | "post_upgrade" | "custom_action">;
     pkgManager: string;
     isDefault: boolean;
     steps: ScriptStep[];

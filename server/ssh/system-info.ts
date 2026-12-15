@@ -74,6 +74,9 @@ export const SERVICE_RESTART_CLASSIFIER_AWK = `
     }
   }`;
 
+/** Activity step label of SERVICE_RESTART_SCAN_SCRIPT. */
+export const SERVICE_RESTART_SCAN_LABEL = "Find services that need a restart";
+
 /**
  * Scans for services that still run replaced files. It runs as its own command
  * before system info, and only on systems that enabled the scan: on hosts
@@ -124,6 +127,9 @@ printf '%s\\n' "$ludash_restart_scan" | awk -v self="$$" -v proc=/proc '${SERVIC
  * keeps it to one exact sudoers rule.
  */
 export const NEEDRESTART_COMMAND = "/usr/sbin/needrestart -b -m a";
+
+/** Activity step label of NEEDRESTART_SCAN_SCRIPT. */
+export const NEEDRESTART_SCAN_LABEL = "Ask needrestart which services need a restart";
 
 /**
  * Runs needrestart, when installed, on systems that opted in. It checks what
@@ -724,14 +730,24 @@ function sanitizeFilePath(value: string): string | null {
   return /[\x00-\x1f\x7f]/.test(trimmed) ? null : trimmed;
 }
 
+export interface ServiceRestartParseOptions {
+  /**
+   * True for a value that holds a secret, such as the sudo password a custom
+   * script echoed. What holds one is dropped before its fields are cleaned or
+   * cut to length, which could leave part of the secret unnoticed, and the
+   * scan is marked `filtered`.
+   */
+  holdsSecret?: (value: string) => boolean;
+}
+
 /** Parses the output of SERVICE_RESTART_SCAN_SCRIPT; null when it printed no scan section. */
-export function parseServiceRestartScan(stdout: string): ServiceRestartInfo | null {
+export function parseServiceRestartScan(stdout: string, options?: ServiceRestartParseOptions): ServiceRestartInfo | null {
   const marker = stdout.indexOf("===RESTART_SERVICES===");
   if (marker < 0) return null;
   const rest = stdout.slice(marker + "===RESTART_SERVICES===".length);
   // The scan prints one section; anything after another marker is not part of it.
   const end = rest.search(/^===[A-Z_]+===$/m);
-  return parseServiceRestartSection(end < 0 ? rest : rest.slice(0, end));
+  return parseServiceRestartSection(end < 0 ? rest : rest.slice(0, end), options);
 }
 
 export interface NeedrestartScan {
@@ -870,7 +886,7 @@ export function mergeNeedrestartScan(
 }
 
 /** Parses the `===RESTART_SERVICES===` section into bounded, validated data. */
-export function parseServiceRestartSection(section: string): ServiceRestartInfo {
+export function parseServiceRestartSection(section: string, options?: ServiceRestartParseOptions): ServiceRestartInfo {
   const result: ServiceRestartInfo = {
     status: "ok",
     init: "other",
@@ -880,6 +896,7 @@ export function parseServiceRestartSection(section: string): ServiceRestartInfo 
     otherProcesses: [],
   };
   const services = new Map<string, ServiceRestartService>();
+  let filtered = false;
 
   for (const rawLine of section.split("\n")) {
     const line = rawLine.replace(/\r$/, "");
@@ -894,17 +911,31 @@ export function parseServiceRestartSection(section: string): ServiceRestartInfo 
       continue;
     }
 
-    const [kind, unit, pidText, comm = "", ...files] = line.split("\t");
+    const fields = line.split("\t");
+    const [kind, unit, pidText, comm = "", ...rawFiles] = fields;
     const pid = Number.parseInt(pidText ?? "", 10);
     if (!Number.isInteger(pid) || pid <= 0) continue;
-    const process: ServiceRestartProcess = { pid, comm: sanitizeComm(comm) };
+    // Fields of a line that is stored are checked as printed, before they are
+    // cleaned or cut to length. A secret in the unit or PID, or one split
+    // across fields by a tab, drops the line; one in the process name only the
+    // process, and one in a path only the path.
+    const secret = (kind === "SERVICE" || kind === "PROCESS") ? options?.holdsSecret : undefined;
+    if (secret && (secret(unit ?? "") || secret(pidText) ||
+      (secret(line) && !fields.some((field) => secret(field))))) {
+      filtered = true;
+      continue;
+    }
+    const commHidden = !!secret?.(comm);
+    const files = secret ? rawFiles.filter((file) => !secret(file)) : rawFiles;
+    if (commHidden || (kind === "SERVICE" && files.length !== rawFiles.length)) filtered = true;
+    const process: ServiceRestartProcess | null = commHidden ? null : { pid, comm: sanitizeComm(comm) };
 
     if (kind === "MANAGER") {
       result.managerNeedsReexec = true;
     } else if (kind === "SESSION") {
       result.sessionProcessCount += 1;
     } else if (kind === "PROCESS") {
-      if (result.otherProcesses.length < MAX_OTHER_PROCESSES) result.otherProcesses.push(process);
+      if (process && result.otherProcesses.length < MAX_OTHER_PROCESSES) result.otherProcesses.push(process);
     } else if (kind === "SERVICE" && isValidServiceName(unit)) {
       let service = services.get(unit);
       if (!service) {
@@ -912,7 +943,7 @@ export function parseServiceRestartSection(section: string): ServiceRestartInfo 
         service = { unit, processes: [], files: [] };
         services.set(unit, service);
       }
-      if (service.processes.length < MAX_PROCESSES_PER_SERVICE) service.processes.push(process);
+      if (process && service.processes.length < MAX_PROCESSES_PER_SERVICE) service.processes.push(process);
       for (const file of files) {
         const path = sanitizeFilePath(file);
         if (path && service.files.length < MAX_FILES_PER_SERVICE && !service.files.includes(path)) {
@@ -923,5 +954,6 @@ export function parseServiceRestartSection(section: string): ServiceRestartInfo 
   }
 
   result.services = [...services.values()].sort((a, b) => a.unit.localeCompare(b.unit));
+  if (filtered && result.status === "ok") result.status = "filtered";
   return result;
 }

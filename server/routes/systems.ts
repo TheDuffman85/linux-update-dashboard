@@ -3,6 +3,8 @@ import * as systemService from "../services/system-service";
 import * as groupScriptService from "../services/group-script-service";
 import * as cacheService from "../services/cache-service";
 import { buildCommandReference } from "../services/command-reference";
+import { maskSystemsValue } from "../services/output-masking";
+import { withHeldSystemSecrets } from "../services/secret-registry";
 import * as hiddenUpdateService from "../services/hidden-update-service";
 import * as installedPackageService from "../services/installed-package-service";
 import * as packageIssueService from "../services/package-manager-issue-service";
@@ -1360,7 +1362,10 @@ systems.post("/:id/reboot", async (c) => {
   if (systemService.isSystemReadOnly(id)) {
     return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
   }
-  const result = await updateService.rebootSystem(id);
+  // Its message can quote the command's output. Held, so it is masked with the
+  // password the reboot sent even if the credentials changed meanwhile.
+  const result = await withHeldSystemSecrets([id], async () =>
+    maskSystemsValue([id], await updateService.rebootSystem(id)));
   if (result.blocked) {
     return c.json({ error: result.message, success: false, message: result.message, blocked: true }, 409);
   }
@@ -1380,7 +1385,9 @@ systems.post("/:id/restart-services", async (c) => {
   }
   const body = asObject(await c.req.json().catch(() => null));
   try {
-    const result = await updateService.restartServices(id, body?.services);
+    // Its message can quote what a failed restart printed; held as for a reboot.
+    const result = await withHeldSystemSecrets([id], async () =>
+      maskSystemsValue([id], await updateService.restartServices(id, body?.services)));
     if (!result.success && result.status === "failed") {
       return c.json({ ...result, error: result.message }, 500);
     }
@@ -1415,7 +1422,7 @@ systems.post("/:id/dismiss-service-restart-warning", async (c) => {
   if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
   const body = asObject(await c.req.json().catch(() => null));
   if (!isServiceRestartScanProblem(body?.problem)) {
-    return c.json({ error: "problem must be partial, denied, or unsupported" }, 400);
+    return c.json({ error: "problem must be partial, denied, unsupported, or filtered" }, 400);
   }
   systemService.dismissServiceRestartWarning(id, body.problem);
   return c.json({ status: "ok" });

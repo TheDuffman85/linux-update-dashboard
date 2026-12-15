@@ -293,7 +293,12 @@ export class SSHConnectionManager {
   private defaultCmdTimeout: number;
   private encryptor: CredentialEncryptor;
   private chainedConnections = new WeakMap<Client, Client[]>();
-  private persistentOutput = new WeakMap<PersistentCommandInfo, { bytes: number; text: string }>();
+  /**
+   * What monitoring has read of each persistent command. `pending` is the
+   * start of a secret that the redactor still held when monitoring was lost;
+   * the resumed monitor continues from it, so neither half is shown unmasked.
+   */
+  private persistentOutput = new WeakMap<PersistentCommandInfo, { bytes: number; text: string; pending?: string }>();
 
   constructor(
     maxConcurrent: number,
@@ -1054,7 +1059,11 @@ export class SSHConnectionManager {
       0,
       secretInput
     );
-    this.persistentOutput.set(info, { bytes: tailResult.bytesRead, text: tailResult.stdout });
+    this.persistentOutput.set(info, {
+      bytes: tailResult.bytesRead,
+      text: tailResult.stdout,
+      pending: tailResult.pending,
+    });
 
     if (tailResult.cancelled) {
       return this.stopPersistentCommand(conn, info, tailResult.stdout);
@@ -1091,10 +1100,23 @@ export class SSHConnectionManager {
     ).catch(() => {});
 
     return {
-      stdout: tailResult.stdout,
+      stdout: tailResult.stdout + this.releasePending(tailResult.pending, onData),
       stderr: "",
       exitCode,
     };
+  }
+
+  /**
+   * Shows what the redactor held back, once the command has ended and its
+   * result was read: it is the end of the output, not the start of a secret
+   * that a later read could complete.
+   */
+  private releasePending(
+    pending: string,
+    onData: ((chunk: string, stream: "stdout" | "stderr") => void) | undefined,
+  ): string {
+    if (pending) onData?.(pending, "stdout");
+    return pending;
   }
 
   /**
@@ -1174,7 +1196,9 @@ export class SSHConnectionManager {
     signal?: AbortSignal | null,
     outputOffset = 0,
     secretInput: SecretInput | null = null,
-  ): Promise<{ stdout: string; bytesRead: number; monitoringLost: boolean; cancelled: boolean }> {
+    /** What the monitor before this one held back, when its command's result was not read. */
+    carriedPending = "",
+  ): Promise<{ stdout: string; bytesRead: number; monitoringLost: boolean; cancelled: boolean; pending: string }> {
     const redactor = secretInput?.createRedactor() ?? null;
     const stderrRedactor = secretInput?.createRedactor() ?? null;
     return new Promise((resolve) => {
@@ -1182,20 +1206,28 @@ export class SSHConnectionManager {
       let stream: ClientChannel | null = null;
       let stdout = "";
       let bytesRead = 0;
+      // The start of a secret, so the redactor normally holds all of it back.
+      if (carriedPending) {
+        const lead = redactor ? redactor.push(carriedPending) : carriedPending;
+        if (lead) {
+          stdout += lead;
+          onData?.(lead, "stdout");
+        }
+      }
       const finish = (lost: boolean, cancelled = false, discardOutput = false) => {
         if (resolved) return;
-        const rest = redactor?.flush() ?? "";
-        if (rest && !discardOutput) {
-          onData?.(rest, "stdout");
-          stdout += rest;
-        }
+        // What the redactor holds back may be the start of a secret. It is not
+        // shown here: only once the command's result has been read is the
+        // output over. Until then a reconnect may read the rest of the secret,
+        // and the monitor that continues needs this to mask it whole.
+        const pending = redactor?.flush() ?? "";
         const resultStdout = discardOutput ? "" : stdout;
         resolved = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
         conn.removeListener("error", onConnError);
         conn.removeListener("close", onConnClose);
-        resolve({ stdout: resultStdout, bytesRead, monitoringLost: lost, cancelled });
+        resolve({ stdout: resultStdout, bytesRead, monitoringLost: lost, cancelled, pending });
       };
 
       const timer = setTimeout(() => {
@@ -1329,8 +1361,16 @@ export class SSHConnectionManager {
         conn,
         `cat "${info.logFile}" 2>/dev/null`,
         30
+      ).catch(() => null);
+      // The exit file alone does not mean we read the whole log. Keep the
+      // pending prefix and the remote files for another reconnect.
+      if (!logResult || logResult.exitCode !== 0 || Buffer.byteLength(logResult.stdout) < previousOutput.bytes) {
+        return monitoringLost();
+      }
+      // The held-back start of a secret is read again with the rest of it.
+      const remaining = redact(
+        (previousOutput.pending ?? "") + Buffer.from(logResult.stdout).subarray(previousOutput.bytes).toString(),
       );
-      const remaining = redact(Buffer.from(logResult.stdout).subarray(previousOutput.bytes).toString());
       if (remaining) onData?.(remaining, "stdout");
       this.persistentOutput.delete(info);
 
@@ -1367,11 +1407,13 @@ export class SSHConnectionManager {
         options?.signal,
         previousOutput.bytes,
         secretInput,
+        previousOutput.pending,
       );
       const combinedOutput = previousOutput.text + tailResult.stdout;
       this.persistentOutput.set(info, {
         bytes: previousOutput.bytes + tailResult.bytesRead,
         text: combinedOutput,
+        pending: tailResult.pending,
       });
 
       if (tailResult.cancelled) {
@@ -1406,7 +1448,7 @@ export class SSHConnectionManager {
       ).catch(() => {});
 
       return {
-        stdout: combinedOutput,
+        stdout: combinedOutput + this.releasePending(tailResult.pending, onData),
         stderr: "",
         exitCode,
       };

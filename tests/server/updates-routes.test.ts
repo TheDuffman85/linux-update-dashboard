@@ -1,4 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
+import { randomBytes } from "crypto";
+import { eq } from "drizzle-orm";
+import { getEncryptor, initEncryptor } from "../../server/security";
 import { Hono } from "hono";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -175,6 +178,54 @@ describe("updates routes validation", () => {
     } finally {
       closeDatabase();
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["failed", () => vi.spyOn(updateService, "checkUpdates").mockRejectedValue(new Error("sudo: route-pass-7 rejected")), "/check"],
+    ["finished", () => vi.spyOn(updateService, "solvePackageManagerIssue").mockResolvedValue({ success: false, output: "echo route-pass-7" }), "/package-issues/1/solve"],
+  ] as const)("masks the sudo password in a %s job's result", async (_name, mock, path) => {
+    const tempDir = mkdtempSync(join(tmpdir(), "ludash-updates-routes-test-"));
+    initDatabase(join(tempDir, "dashboard.db"));
+    initEncryptor(randomBytes(32).toString("base64"));
+    try {
+      const app = new Hono();
+      app.route("/api", updatesRoutes);
+      const systemId = seedSystemWithVisibleUpdate();
+      getDb().update(systems).set({ encryptedSudoPassword: getEncryptor().encrypt("route-pass-7") })
+        .where(eq(systems.id, systemId)).run();
+      mock();
+
+      const { jobId } = await (await app.request(`/api/systems/${systemId}${path}`, { method: "POST" })).json();
+      await vi.waitFor(async () => {
+        const job = await (await app.request(`/api/jobs/${jobId}`)).json();
+        expect(job.status).not.toBe("running");
+        expect(JSON.stringify(job)).toContain("***");
+        expect(JSON.stringify(job)).not.toContain("route-pass-7");
+      });
+    } finally {
+      vi.restoreAllMocks();
+      closeDatabase();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("sanitizes job output even without a sudo password", async () => {
+    initDatabase(":memory:");
+    try {
+      const systemId = seedSystemWithVisibleUpdate();
+      vi.spyOn(updateService, "applyUpgradeAll").mockResolvedValue({
+        success: true, output: 'TOKEN=private-value\nPASSWORD="two words"',
+      });
+      const started = await updatesRoutes.request(`/systems/${systemId}/upgrade`, { method: "POST" });
+      const { jobId } = await started.json();
+      await vi.waitFor(async () => {
+        const job = await (await updatesRoutes.request(`/jobs/${jobId}`)).json();
+        expect(job.result).toEqual({ status: "success", output: "TOKEN=***\nPASSWORD=***" });
+      });
+    } finally {
+      vi.restoreAllMocks();
+      closeDatabase();
     }
   });
 

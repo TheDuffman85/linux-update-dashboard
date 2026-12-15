@@ -68,6 +68,8 @@ const OPERATION_LABELS: Record<ScriptOperation, string> = {
   full_upgrade_all: "Full upgrade",
   upgrade_selected: "Upgrade selected",
   system_info: "System info",
+  service_restart_scan: "Service restart detection",
+  needrestart_scan: "needrestart detection",
   reboot: "Reboot",
   restart_services: "Restart services",
   pre_upgrade: "Pre-upgrade",
@@ -85,6 +87,8 @@ const OPERATION_LABEL_KEYS: Record<ScriptOperation, string> = {
   full_upgrade_all: "pages.scripts.operation.fullUpgrade",
   upgrade_selected: "pages.scripts.operation.upgradeSelected",
   system_info: "pages.scripts.operation.systemInfo",
+  service_restart_scan: "pages.scripts.operation.serviceRestartScan",
+  needrestart_scan: "pages.scripts.operation.needrestartScan",
   reboot: "pages.scripts.operation.reboot",
   restart_services: "pages.scripts.operation.restartServices",
   pre_upgrade: "pages.scripts.operation.preUpgrade",
@@ -213,6 +217,30 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     defaultStepBadge: "system fields",
   },
   {
+    operation: "service_restart_scan",
+    label: OPERATION_LABELS.service_restart_scan,
+    allowedTypes: ["system"],
+    purpose: "Finds services that still run replaced binaries or libraries. It runs before system info, only on systems with service restart detection turned on.",
+    stepBehavior: "Steps run in order as separate commands, and their output is read together. With a sudo password, use one sudo call per step.",
+    outputConsumer: "The built-in parser reads the ===RESTART_SERVICES=== section into the system page's service list. The result is stored in activity history.",
+    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
+    exitCodeBehavior: "Exit codes are ignored. Without a ===RESTART_SERVICES=== section, the previous list is kept and marked out of date.",
+    relevantPlaceholders: ["{{sudo:COMMAND}}"],
+    defaultStepBadge: "service list",
+  },
+  {
+    operation: "needrestart_scan",
+    label: OPERATION_LABELS.needrestart_scan,
+    allowedTypes: ["system"],
+    purpose: "Asks needrestart which services need a restart, including interpreted daemons. It runs after service restart detection, only on systems where needrestart is turned on.",
+    stepBehavior: "Steps run in order as separate commands, and their output is read together. With a sudo password, use one sudo call per step.",
+    outputConsumer: "The built-in parser reads the ===NEEDRESTART=== section and adds its services to the service list. The result is stored in activity history.",
+    parserBehavior: "No parser configuration is used. The section holds STATUS=ok|partial|not_started|missing|failed, needrestart's NEEDRESTART-KSTA, KCUR, KEXP, UCSTA, UCCUR, and UCEXP lines, and one service name per line.",
+    exitCodeBehavior: "Exit codes are ignored. Without a ===NEEDRESTART=== section, needrestart counts as failed and the list keeps only what service restart detection found.",
+    relevantPlaceholders: ["{{sudo:COMMAND}}"],
+    defaultStepBadge: "service list",
+  },
+  {
     operation: "reboot",
     label: OPERATION_LABELS.reboot,
     allowedTypes: ["system"],
@@ -284,7 +312,7 @@ const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
   "full_upgrade_all",
   "upgrade_selected",
 ];
-const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
+const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "service_restart_scan", "needrestart_scan", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
 const PACKAGE_MANAGER_CONFIG_KEYS: Record<
   string,
   Array<{ key: string; descriptionKey: string; description: string }>
@@ -355,6 +383,7 @@ const STEP_BADGE_LABEL_KEYS: Record<string, string> = {
   "parser input": "pages.scripts.stepBadge.parserInput",
   "reboot command": "pages.scripts.stepBadge.rebootCommand",
   "reboot guard": "pages.scripts.stepBadge.rebootGuard",
+  "service list": "pages.scripts.stepBadge.serviceList",
   "streamed only": "pages.scripts.stepBadge.streamedOnly",
   "system fields": "pages.scripts.stepBadge.systemFields",
 };

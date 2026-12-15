@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { dashboardGroups, systems, updateHistory, upgradeBatchItems, upgradeBatches } from "../db/schema";
-import { sanitizeCommand, sanitizeOutput } from "../utils/sanitize";
+import { sanitizeCommand } from "../utils/sanitize";
 import { clipOutput } from "../utils/clip-output";
 import * as systemService from "./system-service";
 import * as updateService from "./update-service";
@@ -15,6 +15,8 @@ import { getScriptById } from "./script-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import type { PersistentCommandInfo } from "../ssh/connection";
 import { logger } from "../logger";
+import { cleanSystemOutput } from "./output-masking";
+import { withHeldSystemSecrets } from "./secret-registry";
 
 type BatchStatus = "queued" | "running" | "success" | "warning" | "failed" | "cancelled";
 type ItemStatus = "queued" | "running" | "success" | "warning" | "failed" | "cancelled";
@@ -579,6 +581,14 @@ async function runBatchItem(itemId: number): Promise<void> {
   const db = getDb();
   const item = db.select().from(upgradeBatchItems).where(eq(upgradeBatchItems.id, itemId)).get();
   if (!item || isTerminal(item.status)) return;
+  // The item's error is stored after the operation ended, and is masked with
+  // the password the operation sent, even if the credentials changed meanwhile.
+  await withHeldSystemSecrets([item.systemId], () => runHeldBatchItem(item));
+}
+
+async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
+  const db = getDb();
+  const itemId = item.id;
   if (item.kind === "group_pre" || item.kind === "group_post") {
     await runGroupScriptItem(item);
     return;
@@ -673,7 +683,7 @@ async function runBatchItem(itemId: number): Promise<void> {
     db.update(upgradeBatchItems)
       .set({
         status,
-        error: result.success || result.warning ? null : clipOutput(sanitizeOutput(result.output), 2000),
+        error: result.success || result.warning ? null : clipOutput(cleanSystemOutput(item.systemId, result.output), 2000),
         hookProgress: null,
         hookFailed: result.hookFailed ? 1 : 0,
         upgradeStateUnknown: result.stateUnknown ? 1 : 0,
@@ -693,7 +703,7 @@ async function runBatchItem(itemId: number): Promise<void> {
     db.update(upgradeBatchItems)
       .set({
         status: "failed",
-        error: clipOutput(sanitizeOutput(message), 2000),
+        error: clipOutput(cleanSystemOutput(item.systemId, message), 2000),
         hookProgress: null,
         completedAt: now(),
       })
@@ -835,20 +845,24 @@ async function runGroupScriptItem(item: BatchItemRow): Promise<void> {
           : summarizeGroupUpgrades(members.map((member) => member.status)),
       resume,
       onProgress: (next) => {
+        // Stored to resume after a restart: its warnings can quote output.
+        const stored = next.warnings
+          ? { ...next, warnings: next.warnings.map((warning) => cleanSystemOutput(item.systemId, warning)) }
+          : next;
         db.update(upgradeBatchItems)
-          .set({ hookProgress: JSON.stringify(next) })
+          .set({ hookProgress: JSON.stringify(stored) })
           .where(eq(upgradeBatchItems.id, item.id))
           .run();
       },
     });
     status = result.status;
-    if (status !== "success") error = clipOutput(sanitizeOutput(result.message), 2000);
+    if (status !== "success") error = clipOutput(cleanSystemOutput(item.systemId, result.message), 2000);
     // A non-zero exit is a deliberate veto, so only an interrupted run may have
     // left the host halfway.
     endStateKnown = !result.remoteStarted || (result.exitCode !== null && result.exitCode >= 0);
   } catch (caught) {
     status = "failed";
-    error = clipOutput(sanitizeOutput(caught instanceof Error ? caught.message : String(caught)), 2000);
+    error = clipOutput(cleanSystemOutput(item.systemId, caught instanceof Error ? caught.message : String(caught)), 2000);
     endStateKnown = false;
   }
 

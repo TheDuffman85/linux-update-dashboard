@@ -33,6 +33,32 @@ export interface Logger {
   error: (msg: string, fields?: LogFields) => void;
 }
 
+type LogFieldMasker = (fields: LogFields) => LogFields;
+
+let fieldMasker: LogFieldMasker | null = null;
+let masking = false;
+
+/**
+ * Masks secrets in log fields, such as a system's sudo password in an error
+ * that quotes command output. Set by the service that knows the secrets.
+ */
+export function setLogFieldMasker(masker: LogFieldMasker | null): void {
+  fieldMasker = masker;
+}
+
+function maskFields(fields: LogFields): LogFields {
+  // Reading the secrets may log in turn; that entry is written as it is.
+  if (!fieldMasker || masking) return fields;
+  masking = true;
+  try {
+    return fieldMasker(fields);
+  } catch {
+    return fields;
+  } finally {
+    masking = false;
+  }
+}
+
 function cleanFields(fields: LogFields | undefined): LogFields {
   if (!fields) return {};
 
@@ -60,7 +86,7 @@ export function createLogger(options: CreateLoggerOptions = {}): Logger {
       ts: now(),
       level: entryLevel,
       msg,
-      ...cleanFields(fields),
+      ...maskFields(cleanFields(fields)),
     }) + "\n";
 
     if (entryLevel === "warn" || entryLevel === "error") {
