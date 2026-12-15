@@ -1,6 +1,7 @@
+import { containerConfig } from "../../shared/containers";
 import { and, asc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb, isSystemConnectionUniqueConstraintError } from "../db";
-import { dashboardGroups, settings, systems, upgradeBatchItems, upgradeBatches } from "../db/schema";
+import { dashboardGroups, settings, systems, updateCache, upgradeBatchItems, upgradeBatches } from "../db/schema";
 import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
 import { getEncryptor } from "../security";
 import { logger } from "../logger";
@@ -1276,12 +1277,23 @@ export function updateSystem(
     if (targetChanged) resetServiceRestartBehindJumpHost(systemId);
     if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
       cacheService.invalidateCache(systemId);
+    } else if (data.pkgManagerConfigs !== undefined) {
+      clearDisabledWatchtowerUpdates(systemId, existing.pkgManagerConfigs, data.pkgManagerConfigs);
     }
   } catch (error) {
     if (isSystemConnectionUniqueConstraintError(error)) {
       throw new DuplicateSystemConnectionError();
     }
     throw error;
+  }
+}
+
+function clearDisabledWatchtowerUpdates(systemId: number, previous: string | null, next: PackageManagerConfigs | null) {
+  const before = parsePackageManagerConfigs(previous);
+  for (const engine of ["docker", "podman"] as const) {
+    if (containerConfig(before?.[engine]).watchtowerEnabled && !containerConfig(next?.[engine]).watchtowerEnabled) {
+      getDb().delete(updateCache).where(and(eq(updateCache.systemId, systemId), eq(updateCache.pkgManager, engine))).run();
+    }
   }
 }
 
@@ -1351,6 +1363,8 @@ export function updateSystemPackageManagers(
   if (removed.length > 0) removeSystemOverridesForPackageManagers(systemId, removed);
   if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
     cacheService.invalidateCache(systemId);
+  } else if (data.pkgManagerConfigs !== undefined) {
+    clearDisabledWatchtowerUpdates(systemId, existing.pkgManagerConfigs, data.pkgManagerConfigs);
   }
 }
 

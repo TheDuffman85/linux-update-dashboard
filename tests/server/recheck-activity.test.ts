@@ -170,6 +170,30 @@ describe("check preparation in activity", () => {
       expect(entry.steps.at(-1)?.pkgManager).toBe("apk");
     });
 
+    test("reports denied Docker access in live and saved activity while checking other managers", async () => {
+      const harness = installSsh();
+      const apk = apkCheckReplies(HEALTHY_APK_SIMULATION);
+      harness.run = (command) => {
+        if (command.includes("command -v apk ")) return { stdout: "found\n" };
+        if (command.includes("command -v docker ")) {
+          return { exitCode: 1, stderr: "permission denied\nLUDASH_ENGINE_PROBE_FAILED\n" };
+        }
+        return apk(command);
+      };
+      const systemId = insertSystem("apk", []);
+      const live = watchLive(systemId);
+      await checkUpdates(systemId);
+
+      const [entry] = entries(systemId, "check");
+      expect(entry.status).toBe("warning");
+      expect(entry.steps.at(-1)?.pkgManager).toBe("apk");
+      for (const steps of [entry.steps, deriveLiveActivitySteps(live)]) {
+        expect(steps.find(step => step.label === "Detect Docker")).toMatchObject({
+          status: "warning", error: expect.stringContaining("docker group"),
+        });
+      }
+    });
+
     test("do not repeat detection while the managers are known", async () => {
       const harness = installSsh();
       harness.run = apkCheckReplies(HEALTHY_APK_SIMULATION);

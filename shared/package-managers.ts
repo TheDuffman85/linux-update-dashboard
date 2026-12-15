@@ -9,6 +9,8 @@ export const BUILTIN_PACKAGE_MANAGERS: readonly string[] = [
   "flatpak",
   "snap",
   "deb-get",
+  "docker",
+  "podman",
 ];
 
 export const BUILTIN_PACKAGE_MANAGER_LABELS: Readonly<Record<string, string>> = {
@@ -21,4 +23,6 @@ export const BUILTIN_PACKAGE_MANAGER_LABELS: Readonly<Record<string, string>> = 
   flatpak: "Flatpak",
   snap: "Snap",
   "deb-get": "deb-get",
+  docker: "Docker",
+  podman: "Podman",
 };

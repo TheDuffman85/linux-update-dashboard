@@ -1,0 +1,27 @@
+FROM debian:12-slim
+
+# Keep APT offline so only the fixture containers have pending updates.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      openssh-server sudo python3 jq && \
+    rm -rf /var/lib/apt/lists/* /etc/apt/sources.list /etc/apt/sources.list.d/* && \
+    mkdir -p /run/sshd && ssh-keygen -A && \
+    echo 'PasswordAuthentication yes' > /etc/ssh/sshd_config.d/10-allow-password.conf && \
+    useradd -m -s /bin/bash testuser && echo 'testuser:testpass' | chpasswd && \
+    printf '%s\n' 'testuser ALL=(root) NOPASSWD: /usr/bin/dpkg --audit' \
+      'testuser ALL=(root) NOPASSWD: /usr/bin/apt-get -o DPkg\:\:Lock\:\:Timeout\=60 update -qq' \
+      > /etc/sudoers.d/testuser && chmod 440 /etc/sudoers.d/testuser && visudo -cf /etc/sudoers.d/testuser
+
+COPY security /opt/ludash-test-security
+RUN sh /opt/ludash-test-security/distrust-emudhra.sh
+
+COPY containers/ /opt/containers/
+ARG ENGINE
+RUN chmod 755 /opt/containers/fixture.py && \
+    ln -s /opt/containers/fixture.py /usr/local/bin/"$ENGINE" && \
+    if [ "$ENGINE" = docker ]; then ln -s /home/testuser/engine.sock /run/docker.sock; \
+    elif [ "$ENGINE" = podman ]; then dir=/run/user/$(id -u testuser)/podman; \
+      mkdir -p "$dir" && ln -s /home/testuser/engine.sock "$dir/podman.sock"; \
+    else exit 1; fi
+
+EXPOSE 22
+CMD ["sh", "/opt/containers/start.sh"]

@@ -1,3 +1,5 @@
+import { containerConfig, type ContainerConfig } from "../../shared/containers";
+
 export interface AptPackageManagerConfig {
   defaultUpgradeMode?: "upgrade" | "full-upgrade";
   autoHideKeptBackUpdates?: boolean;
@@ -44,6 +46,8 @@ export interface DebGetPackageManagerConfig {
 }
 
 export interface BuiltinPackageManagerConfigs {
+  docker?: ContainerConfig;
+  podman?: ContainerConfig;
   apt?: AptPackageManagerConfig;
   dnf?: DnfPackageManagerConfig;
   yum?: YumPackageManagerConfig;
@@ -96,6 +100,8 @@ export const SUPPORTED_PACKAGE_MANAGER_CONFIGS = [
   "flatpak",
   "snap",
   "deb-get",
+  "docker",
+  "podman",
 ] as const satisfies Array<keyof BuiltinPackageManagerConfigs>;
 
 export interface CustomPackageManagerConfigDefinition {
@@ -263,6 +269,14 @@ export function normalizePackageManagerConfigs(
       next["deb-get"] = { autoHideKeptBackUpdates };
     }
     mergeCustomConfig(next, "deb-get", customValues, customManagerMap, allowUnknownCustomManagers);
+  }
+
+  for (const engine of ["docker", "podman"] as const) {
+    const raw = value[engine];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const config = containerConfig(raw);
+    if (Object.keys(config).length) next[engine] = config;
+    mergeCustomConfig(next, engine, raw as Record<string, unknown>, customManagerMap);
   }
 
   for (const [manager, rawConfig] of Object.entries(value)) {

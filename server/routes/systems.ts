@@ -1547,7 +1547,7 @@ systems.post("/:id/detect-package-managers", async (c) => {
   try {
     // A failed connection is an error, never an empty list that would drop every manager.
     conn = await sshManager.connect(system as Record<string, unknown>, { systemId: id });
-    const { detected, unanswered } = await scriptService.detectPackageManagersWithScripts(
+    const { detected, unanswered, detectionWarnings } = await scriptService.detectPackageManagersWithScripts(
       id,
       sshManager,
       conn,
@@ -1563,7 +1563,7 @@ systems.post("/:id/detect-package-managers", async (c) => {
         unanswered,
       }, 502);
     }
-    return c.json({ detected, detectionRevision });
+    return c.json({ detected, detectionRevision, detectionWarnings });
   } catch (error) {
     const message = sanitizeOutput(error instanceof Error ? error.message : String(error));
     logger.warn("Failed to detect package managers", { systemId: id, error: message });
@@ -1824,7 +1824,7 @@ systems.post("/test-connection", async (c) => {
       try {
         const detectionSystem = systemId ? systemService.getSystem(systemId) : undefined;
         const detectionRevision = scriptService.currentDetectionRevision(detectionSystem);
-        const { detected, unanswered } = await scriptService.detectPackageManagersWithScripts(
+        const { detected, unanswered, detectionWarnings } = await scriptService.detectPackageManagersWithScripts(
           systemId ?? 0, sshManager, conn, [], detectionSystem?.pkgManagerConfigs ?? null,
         );
         // An incomplete detection is left out like a failed one, so saving the form
@@ -1834,9 +1834,9 @@ systems.post("/test-connection", async (c) => {
             systemId,
             unanswered,
           });
-          return c.json({ ...result, validatedConfigToken });
+          return c.json({ ...result, validatedConfigToken, detectionWarnings });
         }
-        return c.json({ ...result, detectedManagers: detected, detectionRevision, validatedConfigToken });
+        return c.json({ ...result, detectedManagers: detected, detectionRevision, detectionWarnings, validatedConfigToken });
       } finally {
         sshManager.disconnect(conn);
       }

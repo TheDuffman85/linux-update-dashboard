@@ -34,6 +34,10 @@ vi.mock("../../client/lib/systems", () => ({
   useDetectSystemPackageManagers: mockUseDetectSystemPackageManagers,
 }));
 
+vi.mock("../../client/lib/settings", () => ({
+  useSettingsResponse: () => ({ data: { watchtowerImage: "registry.example.com/watchtower:1.2.3" } }),
+}));
+
 vi.mock("../../client/lib/scripts", async () => {
   const actual = await vi.importActual<typeof import("../../client/lib/scripts")>(
     "../../client/lib/scripts",
@@ -65,6 +69,7 @@ vi.mock("../../client/components/Badge", () => ({
 }));
 
 import { SystemForm } from "../../client/components/systems/SystemForm";
+import { ContainerDetectionWarnings } from "../../client/components/systems/ContainerDetectionWarnings";
 import { SystemPackageManagersForm, withoutCustomManagerDefaults } from "../../client/components/systems/SystemPackageManagersForm";
 import { normalizePackageManagerConfigs } from "../../client/lib/package-manager-configs";
 import { getScriptOverrideChanges, SystemScriptsForm } from "../../client/components/systems/SystemScriptsForm";
@@ -144,6 +149,44 @@ describe("system package manager and script dialogs", () => {
     scriptOverrides: {},
     ...overrides,
   }) as Parameters<typeof SystemPackageManagersForm>[0]["system"];
+
+  test.each(["docker", "podman"])("explains the opt-in Watchtower checkbox for %s", engine => {
+    const form = (config = {}) => renderToStaticMarkup(
+      <SystemPackageManagersForm
+        system={managers({ detectedPkgManagers: [engine], pkgManagerConfigs: { [engine]: config } })}
+        onSubmit={vi.fn()} onCancel={vi.fn()}
+      />,
+    );
+    const disabled = form();
+    expect(disabled).toContain("Use Watchtower");
+    expect(disabled).toContain("Required to check for and install container updates");
+    expect(disabled).toContain("update checks and upgrades don’t work");
+    expect(disabled).toContain("pulled from its registry");
+    expect(disabled).toContain("registry.example.com/watchtower:1.2.3");
+    expect(disabled).not.toContain("engine socket");
+    const enabled = form({ watchtowerEnabled: true });
+    expect(enabled).toContain("engine socket");
+    expect(enabled).toContain("registry.example.com/watchtower:1.2.3");
+    expect(enabled).not.toContain("update checks and upgrades don’t work");
+    const checked = (html: string) => html.match(/<input[^>]*type="checkbox"[^>]*checked=""/g)?.length ?? 0;
+    expect(checked(enabled)).toBe(checked(disabled) + 1);
+  });
+
+  test("shows engine-specific access guidance only for failed probes", () => {
+    expect(renderToStaticMarkup(<ContainerDetectionWarnings />)).toBe("");
+    const denied = renderToStaticMarkup(<ContainerDetectionWarnings warnings={[
+      { engine: "docker", reason: "permission_denied" },
+      { engine: "podman", reason: "permission_denied" },
+    ]} />);
+    expect(denied).toContain("docker group");
+    expect(denied).toContain("root-level access");
+    expect(denied).toContain("user who owns them");
+    const offline = renderToStaticMarkup(<ContainerDetectionWarnings warnings={[
+      { engine: "docker", reason: "unavailable" },
+    ]} />);
+    expect(offline).toContain("docker ps failed");
+    expect(offline).not.toContain("docker group");
+  });
 
   test("offers to detect the package managers again", () => {
     const html = renderToStaticMarkup(

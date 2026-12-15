@@ -3,6 +3,7 @@ import { useToast } from "../../context/ToastContext";
 import { CredentialForm } from "../credentials/CredentialForm";
 import { Modal } from "../Modal";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
+import { ContainerDetectionWarnings } from "./ContainerDetectionWarnings";
 import { useCreateCredential, useCredentials, type CredentialKind } from "../../lib/credentials";
 import {
   getLegacyCustomConfigKey,
@@ -19,8 +20,10 @@ import {
   getSystemPackageManagers,
   managersInScriptOverrides,
 } from "../../lib/system-package-managers";
+import { useSettingsResponse } from "../../lib/settings";
 import { useDetectSystemPackageManagers, type System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
+import { isContainerEngine, type ContainerDetectionWarning } from "../../../shared/containers";
 import { usesPinnedUpdates } from "../../../shared/pinned-updates";
 
 export interface SystemPackageManagersData {
@@ -101,6 +104,7 @@ export function SystemPackageManagersForm({
   const { t } = useI18n();
   const { addToast } = useToast();
   const scripts = useScripts();
+  const watchtowerImage = useSettingsResponse().data?.watchtowerImage;
   const scriptsData = scripts.data;
   // Without the definitions, custom managers' settings would be saved as empty.
   const definitionsLoaded = scriptsData !== undefined;
@@ -111,7 +115,12 @@ export function SystemPackageManagersForm({
   const savedDetectedManagers = system.detectedPkgManagers ?? [];
   const detect = useDetectSystemPackageManagers();
   // What detecting again found, kept here until the dialog is saved.
-  const [redetected, setRedetected] = useState<{ managers: string[]; revision: string; configs: PackageManagerConfigs } | null>(null);
+  const [redetected, setRedetected] = useState<{
+    managers: string[];
+    revision: string;
+    configs: PackageManagerConfigs;
+    warnings?: ContainerDetectionWarning[];
+  } | null>(null);
   const [disabledManagers, setDisabledManagers] = useState<Set<string>>(
     () => new Set(system.disabledPkgManagers ?? [])
   );
@@ -246,8 +255,8 @@ export function SystemPackageManagersForm({
 
   const handleDetect = () => {
     detect.mutate({ id: system.id, pkgManagerConfigs: draftConfigs }, {
-      onSuccess: ({ detected, detectionRevision }) =>
-        setRedetected({ managers: detected, revision: detectionRevision, configs: draftConfigs }),
+      onSuccess: ({ detected, detectionRevision, detectionWarnings }) =>
+        setRedetected({ managers: detected, revision: detectionRevision, configs: draftConfigs, warnings: detectionWarnings }),
       onError: (err) => addToast(err.message, "danger"),
     });
   };
@@ -355,6 +364,7 @@ export function SystemPackageManagersForm({
           </div>
         )}
 
+        <ContainerDetectionWarnings warnings={preview?.warnings} />
         <ScriptDefinitionsLoadError scripts={scripts} />
 
         {managersToRemove.size > 0 && (
@@ -379,6 +389,8 @@ export function SystemPackageManagersForm({
           const hasExtraSettings =
             (SUPPORTED_PACKAGE_MANAGER_CONFIGS as readonly string[]).includes(manager) ||
             customConfigEntries.length > 0;
+          const usesWatchtower =
+            isContainerEngine(manager) && pkgManagerConfigs[manager]?.watchtowerEnabled === true;
 
           return (
             <div key={manager} className="rounded-lg border border-border p-3 space-y-3">
@@ -419,6 +431,48 @@ export function SystemPackageManagersForm({
                   </div>
                 )}
               </div>
+
+              {isContainerEngine(manager) && (
+                <div className="space-y-2">
+                  <label className="flex items-start gap-3 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={usesWatchtower}
+                      onChange={event => setManagerConfig(manager, {
+                        ...pkgManagerConfigs[manager],
+                        watchtowerEnabled: event.target.checked,
+                      })}
+                      className="rounded mt-0.5"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-slate-700 dark:text-slate-200">
+                        {t("components.systemForm.useWatchtower")}
+                      </span>
+                      <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {t("components.systemForm.watchtowerRequired")}
+                      </span>
+                    </span>
+                  </label>
+                  {!usesWatchtower && (
+                    <p className="ms-6 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                      {t("components.systemForm.watchtowerOff")}
+                    </p>
+                  )}
+                  <div className="ms-6 text-xs text-slate-500 dark:text-slate-400">
+                    <p>{t("components.systemForm.watchtowerPull")}</p>
+                    {watchtowerImage && (
+                      <code dir="ltr" className="mt-1 inline-block break-all rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-900">
+                        {watchtowerImage}
+                      </code>
+                    )}
+                  </div>
+                  {usesWatchtower && (
+                    <p className="ms-6 text-xs text-amber-700 dark:text-amber-400">
+                      {t("components.systemForm.watchtowerWarning")}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {manager === "apt" && (
                 <>

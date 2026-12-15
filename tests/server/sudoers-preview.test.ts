@@ -27,6 +27,20 @@ function aptPaths() {
 }
 
 describe("sudoers preview generation", () => {
+  test.each(["docker", "podman"])("keeps %s inventory and Watchtower out of sudoers", (engine) => {
+    const commandReference = buildCommandReference({
+      pkgManager: engine,
+      detectedPkgManagers: JSON.stringify([engine]),
+      disabledPkgManagers: null,
+      pkgManagerConfigs: JSON.stringify({ [engine]: { watchtowerEnabled: true } }),
+    });
+    const commands = commandReference.exact.filter(entry => entry.pkgManager === engine).map(entry => entry.command);
+    expect(commands.join("\n")).toContain(`${engine} ps -a`);
+    expect(commands.join("\n")).toContain(`${engine} run --rm`);
+    expect(commands.join("\n")).not.toMatch(/\bsudo\b/);
+    expect(buildSudoersPreview({ username: "updater", commandReference }).content).not.toContain(engine);
+  });
+
   test.each(["freebsd", "pfsense"])("uses the %s sudoers path and matching reboot rule", (osId) => {
     const commandReference = buildCommandReference({
       osId, pkgManager: "pkg", detectedPkgManagers: '["pkg"]', disabledPkgManagers: null,

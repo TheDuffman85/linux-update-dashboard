@@ -6,6 +6,7 @@ import type { HostKeyStatus } from "./host-key-status";
 import type { SystemCustomLink } from "./custom-links";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 import type { DashboardGroupColor } from "../../shared/dashboard-group-colors";
+import type { ContainerDetectionWarning } from "../../shared/containers";
 
 export interface ActiveOperation {
   type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "group_pre_upgrade" | "group_post_upgrade" | "custom_action";
@@ -713,7 +714,7 @@ export function useUpdateSystemPackageManagers() {
 export function useDetectSystemPackageManagers() {
   return useMutation({
     mutationFn: ({ id, pkgManagerConfigs }: { id: number; pkgManagerConfigs: PackageManagerConfigs }) =>
-      apiFetch<{ detected: string[]; detectionRevision: string }>(
+      apiFetch<{ detected: string[]; detectionRevision: string; detectionWarnings?: ContainerDetectionWarning[] }>(
         `/systems/${id}/detect-package-managers`,
         { method: "POST", body: JSON.stringify({ pkgManagerConfigs }) },
       ),
@@ -1217,6 +1218,7 @@ export function useTestConnection() {
         debugRef?: string;
         serverBanner?: string;
         detectedManagers?: string[];
+        detectionWarnings?: ContainerDetectionWarning[];
         detectionRevision?: string;
         validatedConfigToken?: string;
         trustChallengeToken?: string;

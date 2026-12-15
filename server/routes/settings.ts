@@ -40,6 +40,7 @@ import {
 import type { SessionData } from "../auth/session";
 import { getConfiguredTimeZone } from "../time-zone";
 import { getUserPreferences } from "../services/user-service";
+import { getWatchtowerImage } from "../watchtower-image";
 import {
   APP_LOGO_DARK_SETTING_KEY,
   APP_LOGO_JPEG_SETTING_KEY,
@@ -241,6 +242,7 @@ settingsRouter.get("/", (c) => {
     managedSettings,
     passwordLoginFallback: getPasswordLoginState().fallback,
     oidcAutoLoginActive: getOidcAutoLoginState().active,
+    watchtowerImage: getWatchtowerImage(),
     numericSettingRules: getNumericSettingRules(),
     timeZone: getConfiguredTimeZone(),
   });
