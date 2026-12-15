@@ -195,6 +195,33 @@ describe("systems reorder route", () => {
     expect(await scripts(assigned)).toEqual({ pre: true, post: true });
   });
 
+  test("assigns registry credentials by ID and validates the registry and credential kind", async () => {
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const id = getDb().insert(systems).values({
+      name: "containers", hostname: "engine.local", username: "root",
+    }).returning({ id: systems.id }).get().id;
+    const login = createCredential({ name: "Robot", kind: "usernamePassword", payload: { username: "robot", password: "registry-token" } });
+    const secret = createCredential({ name: "Token", kind: "secret", payload: { value: "registry-token" } });
+    const put = (pkgManagerSecretRefs: unknown) => app.request(`/api/systems/${id}/package-managers`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pkgManagerSecretRefs }),
+    });
+    const refs = { docker: { "registry:ghcr.io": login }, podman: { "registry:mirror.local:5000": login } };
+    expect((await put(refs)).status).toBe(200);
+    for (const host of ["", "https://ghcr.io", "ghcr.io/repo", "host:0", "host:65536", "user@host", "a..b"]) {
+      expect((await put({ docker: { [`registry:${host}`]: login } })).status).toBe(400);
+    }
+    for (const invalid of [secret, 999, "plaintext"]) {
+      expect((await put({ docker: { "registry:docker.io": invalid } })).status).toBe(400);
+    }
+    expect((await put({ apt: { "registry:ghcr.io": login } })).status).toBe(400);
+    const detail = await (await app.request(`/api/systems/${id}`)).text();
+    expect(JSON.parse(detail).system.pkgManagerSecretRefs).toEqual(refs);
+    expect(detail).not.toContain("registry-token");
+    expect((await put({})).status).toBe(200);
+    expect(getDb().select().from(systems).where(eq(systems.id, id)).get()?.pkgManagerSecretRefs).toBeNull();
+  });
+
   test("saves package manager settings without the connection fields", async () => {
     const app = new Hono();
     app.route("/api/systems", systemsRoutes);

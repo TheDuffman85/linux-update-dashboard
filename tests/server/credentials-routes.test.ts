@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
+import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { apiTokens, credentials, systems, users } from "../../server/db/schema";
 import credentialsRoutes from "../../server/routes/credentials";
@@ -197,6 +198,28 @@ describe("credentials routes", () => {
     expect(getCredentialRow(credentialId)).toEqual(saved);
     expect(getSystem(first)?.username).toBe("new");
     expect(getSystem(second)?.username).toBe("new");
+  });
+
+  test("rejects a colon in the username only while a registry uses the credential", async () => {
+    const credentialId = createCredential({
+      name: "Robot", kind: "usernamePassword", payload: { username: "robot", password: "original" },
+    });
+    const system = createSystem({ name: "Engine", hostname: "engine.local", port: 22, credentialId });
+    const assign = (refs: unknown) => getDb().update(systems)
+      .set({ pkgManagerSecretRefs: refs ? JSON.stringify(refs) : null }).where(eq(systems.id, system)).run();
+    const rename = (username: string) => app.request(`/api/credentials/${credentialId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Robot", payload: { username, password: "(stored)" } }),
+    });
+    assign({ docker: { "registry:ghcr.io": credentialId } });
+    const rejected = await rename("org:robot");
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).error).toContain("Engine uses this credential for a registry");
+    expect(getSystem(system)?.username).toBe("robot");
+    expect((await rename("robot2")).status).toBe(200);
+    assign(null);
+    expect((await rename("org:robot")).status).toBe(200);
   });
 
   test("invalidates scans through a renamed jump login but keeps them on password rotation", async () => {

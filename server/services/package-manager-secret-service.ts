@@ -1,14 +1,19 @@
 import {
   getLegacyCustomConfigKey,
   getSecretConfigEntries,
-  listSecretRefCredentialIds,
   parsePackageManagerSecretRefs,
   type PackageManagerSecretRefs,
 } from "../package-manager-configs";
-import { SecretInput } from "../ssh/secret-input";
+import { isRegistryRef, REGISTRY_PREFIX } from "../../shared/containers";
+import { getEncryptor } from "../security";
+import { SecretInput, type SecretEnvEntry } from "../ssh/secret-input";
+import { WATCHTOWER_CONFIG_VAR } from "../ssh/parsers/containers";
 import {
   getCredentialRow,
+  parseCredentialPayload,
+  REGISTRY_USERNAME_ERROR,
   resolveSecretCredentialValue,
+  resolveSystemCredential,
 } from "./credential-service";
 import { listPackageManagerDefinitions } from "./script-service";
 
@@ -33,17 +38,46 @@ export function getSystemSecretRefs(system: SecretRefSystem | null | undefined):
 export function resolveSecretInput(
   system: SecretRefSystem | null | undefined,
   pkgManager: string | null | undefined,
+  usesWatchtower = false,
 ): SecretInput | null {
-  if (!system || !pkgManager) return null;
+  if (!system?.pkgManagerSecretRefs || !pkgManager) return null;
   const definitions = listPackageManagerDefinitions();
   const definition = definitions.find((entry) => entry.name === pkgManager);
   const secretEntries = getSecretConfigEntries(definition);
-  if (secretEntries.length === 0) return null;
 
   const refs = parsePackageManagerSecretRefs(system.pkgManagerSecretRefs ?? null, definitions)?.[pkgManager];
   if (!refs) return null;
 
-  const entries = [];
+  const entries: SecretEnvEntry[] = [];
+  const redactions: string[] = [];
+  // Only rendered Watchtower steps get registry logins. Inventory, package
+  // details and independent custom scripts don't need them.
+  if (usesWatchtower) {
+    const auths: Record<string, { auth: string }> = {};
+    for (const [key, id] of Object.entries(refs)) {
+      if (!isRegistryRef(pkgManager, key)) continue;
+      const host = key.slice(REGISTRY_PREFIX.length);
+      const credential = resolveSystemCredential(id);
+      if (credential?.kind !== "usernamePassword" || !credential.encryptedPassword) {
+        throw new Error(`Invalid registry credential for ${host}`);
+      }
+      if (credential.username.includes(":")) {
+        throw new Error(`Registry credential for ${host}: ${REGISTRY_USERNAME_ERROR}`);
+      }
+      let password: string;
+      try {
+        password = getEncryptor().decrypt(credential.encryptedPassword);
+      } catch {
+        throw new Error(`Registry credential for ${host} could not be decrypted`);
+      }
+      const auth = Buffer.from(`${credential.username}:${password}`).toString("base64");
+      auths[host === "docker.io" ? "https://index.docker.io/v1/" : host] = { auth };
+      redactions.push(auth, password);
+    }
+    if (Object.keys(auths).length > 0) {
+      entries.push({ envVar: WATCHTOWER_CONFIG_VAR, value: JSON.stringify({ auths }), shellOnly: true });
+    }
+  }
   for (const entry of secretEntries) {
     const key = getLegacyCustomConfigKey(pkgManager, entry.key);
     const credentialId = refs[key];
@@ -59,7 +93,7 @@ export function resolveSecretInput(
     }
     entries.push({ envVar: entry.envVar, value });
   }
-  return entries.length > 0 ? new SecretInput(entries) : null;
+  return entries.length > 0 ? new SecretInput(entries, redactions) : null;
 }
 
 /** Display-only note prepended to commands so users can see a secret is in play. */
@@ -89,10 +123,19 @@ export function listSudoEnvKeepEntries(managers: string[]): SudoEnvKeepEntry[] {
 }
 
 export function validateSecretRefCredentials(refs: PackageManagerSecretRefs | null | undefined): string | null {
-  for (const id of listSecretRefCredentialIds(refs)) {
-    const row = getCredentialRow(id);
-    if (!row) return `Secret credential ${id} does not exist`;
-    if (row.kind !== "secret") return `Credential ${id} is not a secret credential`;
+  for (const [manager, assignments] of Object.entries(refs ?? {})) {
+    for (const [key, id] of Object.entries(assignments)) {
+      const row = getCredentialRow(id);
+      if (!row) return `Secret credential ${id} does not exist`;
+      if (isRegistryRef(manager, key)) {
+        if (row.kind !== "usernamePassword") return `Registry credential ${id} must be a username/password credential`;
+        const { username, password } = parseCredentialPayload(row.payload);
+        if (username?.includes(":")) return `Registry credential ${id}: ${REGISTRY_USERNAME_ERROR}`;
+        if (!username || !password) return `Invalid registry credential ${id}`;
+      } else if (row.kind !== "secret") {
+        return `Credential ${id} is not a secret credential`;
+      }
+    }
   }
   return null;
 }

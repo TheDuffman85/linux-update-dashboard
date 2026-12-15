@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Offline engine CLI and Watchtower responses sharing one resettable inventory."""
+import base64
 import json
 import os
 import re
@@ -47,8 +48,11 @@ def main(engine, args):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.bind(str(path))
     elif args == ["reset"]:
+        (HOME / "require-auth").unlink(missing_ok=True)
         for name in PENDING:
             marker(name).unlink(missing_ok=True)
+    elif args == ["require-auth"]:
+        (HOME / "require-auth").touch()
     elif args == ["ps"]:
         return
     elif len(args) == 4 and args[:3] == ["ps", "-a", "--format"]:
@@ -61,6 +65,16 @@ def main(engine, args):
             sys.exit("Expected a named helper")
         prefix = ["run", "--rm", "--name", args[3], "--label", "com.centurylinklabs.watchtower.enable=false",
                   "-v", path + ":/var/run/docker.sock"]
+        if (HOME / "require-auth").exists():
+            mount = args[len(prefix) + 1]
+            match = re.fullmatch(r"type=bind,source=([^,]+),target=/config\.json,readonly", mount)
+            if not match:
+                sys.exit("Expected read-only registry configuration")
+            config = Path(match[1])
+            auth = base64.b64encode(b"robot:fixture-token").decode()
+            if config.stat().st_mode & 0o077 or json.loads(config.read_text()) != {"auths": {"registry.example.com:5000": {"auth": auth}}}:
+                sys.exit("Invalid registry credentials or permissions")
+            prefix.extend(["--mount", mount])
         if args[:len(prefix)] != prefix or not args[len(prefix)].startswith("docker.io/nickfedor/watchtower:"):
             sys.exit("Expected a disposable Watchtower container with the fixture socket")
         flags = args[len(prefix) + 1:]
@@ -68,7 +82,8 @@ def main(engine, args):
             sys.exit("Expected one-shot JSON output")
         targets = flags[3:]
         monitor = targets[:1] == ["--monitor-only"]
-        print(json.dumps(report(not monitor, targets[1:] if monitor else targets)))
+        # Watchtower indents its report, and the upgrade command relies on that.
+        print(json.dumps(report(not monitor, targets[1:] if monitor else targets), indent=2))
     else:
         sys.exit("Unsupported fixture command")
 

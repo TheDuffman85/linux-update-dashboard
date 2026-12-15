@@ -102,6 +102,7 @@ export interface ScriptStep {
 /** A step ready to run. It carries the script's output rules, so a snapshot of the steps keeps them. */
 export interface RuntimeScriptStep extends ScriptStep {
   outputRules?: OutputRule[];
+  usesWatchtower?: boolean;
 }
 
 export interface CustomParserConfig {
@@ -943,9 +944,21 @@ export function renderCommandTemplate(
   const config = withConfigDefaults(context.pkgManager, context.config);
   if (isContainerEngine(context.pkgManager)) {
     const engine = context.pkgManager;
-    command = command.replace(/\{\{config\.watchtower(Check|All|Selected)\}\}/g, (_, operation) =>
-      watchtowerCommand(engine, operation === "Check" ? "check" : operation === "All" ? "all" : "selected", context.config, packages),
-    );
+    command = command.replace(/\{\{config\.watchtower(Check|All|Selected)\}\}/g, (placeholder: string, operation: string, offset: number, source: string) => {
+      const action = operation === "Check" ? "check" : operation === "All" ? "all" : "selected";
+      const helper = watchtowerCommand(engine, action, context.config, packages);
+      if (!helper) return "";
+      // A failure must end the step when the placeholder is a command of its own,
+      // or the next command would hide it. Inside an expression, such as
+      // `{{...}} || handler`, the script handles the status itself.
+      const before = source.slice(0, offset).split("\n").at(-1)!;
+      const after = source.slice(offset + placeholder.length).split("\n", 1)[0];
+      const ownCommand = !before.trim() && /^\s*(?:[;#]|$)/.test(after);
+      // The subshell scopes the temporary file and its cleanup trap to this
+      // invocation, including when a custom step contains multiple Watchtower calls.
+      // The braces keep `$({{...}})` from becoming an arithmetic expansion.
+      return `{ (\n${helper}\n)${ownCommand ? " || exit $?" : ""}; }`;
+    });
   }
   let rendered = command
     .replaceAll("{{manager}}", context.pkgManager ?? "")
@@ -3119,8 +3132,10 @@ export function buildMaintenanceCommand(steps: ScriptStep[]): string | null {
   ].join("\n")).join("\n");
 }
 
+const watchtowerPlaceholder = /\{\{config\.watchtower(Check|All|Selected)\}\}/;
+
 export function requiresWatchtower(script: ScriptDefinition | null): boolean {
-  return !!script?.steps.some(step => /\{\{config\.watchtower(Check|All|Selected)\}\}/.test(step.command));
+  return !!script?.steps.some(step => watchtowerPlaceholder.test(step.command));
 }
 
 export function resolveRuntimeSteps(args: {
@@ -3138,6 +3153,7 @@ export function resolveRuntimeSteps(args: {
   const outputRules = getOutputRuleScope(script.operation) ? script.outputRules : [];
   return script.steps.map((step) => ({
     label: step.label,
+    ...(isContainerEngine(args.pkgManager) && watchtowerPlaceholder.test(step.command) ? { usesWatchtower: true } : {}),
     command: renderCommandTemplate(step.command, {
       pkgManager: args.pkgManager,
       packages: args.packages,

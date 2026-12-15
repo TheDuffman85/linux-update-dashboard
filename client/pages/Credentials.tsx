@@ -19,6 +19,7 @@ import {
   type CredentialSummary,
 } from "../lib/credentials";
 import { useI18n } from "../lib/i18n";
+import { isRegistryRef, REGISTRY_PREFIX } from "../../shared/containers";
 
 function moveCredential<T>(items: T[], fromIndex: number, toIndex: number): T[] {
   if (fromIndex === toIndex) return items;
@@ -31,9 +32,11 @@ function moveCredential<T>(items: T[], fromIndex: number, toIndex: number): T[] 
 
 function getReferenceLabel(credential: CredentialSummary): string {
   if (credential.referenceCount === 0) return "Unused";
-  return Array.from(new Set(credential.references.map((ref) =>
-    ref.type === "packageManagerSecret" ? `${ref.name} (${ref.pkgManager})` : ref.name
-  ))).join(", ");
+  return Array.from(new Set(credential.references.map((ref) => {
+    if (ref.type === "system") return ref.name;
+    const registry = isRegistryRef(ref.pkgManager, ref.key) ? ` · ${ref.key.slice(REGISTRY_PREFIX.length)}` : "";
+    return `${ref.name} (${ref.pkgManager}${registry})`;
+  }))).join(", ");
 }
 
 export default function Credentials() {

@@ -401,6 +401,31 @@ describe("API token permissions", () => {
       expect(getDb().select().from(systems).all()).toHaveLength(0);
     });
 
+    test("cannot assign a password to a registry", async () => {
+      const credentialId = createCredential();
+      const token = await withPermissions("systems:add");
+      const res = await send(token, "POST", "/api/systems", {
+        name: "New", hostname: "new.local", credentialId,
+        pkgManagerSecretRefs: { docker: { "registry:example.org": credentialId } },
+      });
+      expect(res.status).toBe(403);
+    });
+
+    test("does not copy registry logins from the source system", async () => {
+      const credentialId = createCredential();
+      const sourceSystemId = createSystem(credentialId);
+      getDb().update(systems).set({
+        pkgManagerSecretRefs: JSON.stringify({ docker: { "registry:ghcr.io": credentialId } }),
+      }).where(eq(systems.id, sourceSystemId)).run();
+      const token = await withPermissions("systems:add");
+      const res = await send(token, "POST", "/api/systems", {
+        name: "Copy", hostname: "copy.local", credentialId, sourceSystemId,
+      });
+      expect(res.status).toBe(201);
+      const { id } = await res.json() as { id: number };
+      expect(getDb().select().from(systems).where(eq(systems.id, id)).get()?.pkgManagerSecretRefs).toBeNull();
+    });
+
     test("adding to a dashboard group also needs systems:organize", async () => {
       const credentialId = createCredential();
       const group = getDb().insert(dashboardGroups).values({ name: "Production", sortOrder: 0 }).returning().get();
@@ -483,6 +508,24 @@ describe("API token permissions", () => {
       });
       expect(res.status).toBe(403);
       expect(getDb().select().from(systems).where(eq(systems.id, systemId)).get()?.hostname).toBe("existing.local");
+    });
+
+    test("keeps registry logins, which a token cannot send back", async () => {
+      const credentialId = createCredential();
+      const systemId = createSystem(credentialId);
+      const refs = JSON.stringify({ docker: { "registry:ghcr.io": credentialId } });
+      getDb().update(systems).set({ pkgManagerSecretRefs: refs }).where(eq(systems.id, systemId)).run();
+      const token = await withPermissions("systems:edit");
+      const put = (pkgManagerSecretRefs: unknown) => send(token, "PUT", `/api/systems/${systemId}`, {
+        name: "Moved", hostname: "existing.local", credentialId, pkgManagerSecretRefs,
+      });
+      const stored = () => getDb().select().from(systems).where(eq(systems.id, systemId)).get()?.pkgManagerSecretRefs;
+      for (const value of [{}, { docker: {} }, null]) {
+        expect((await put(value)).status).toBe(200);
+        expect(stored()).toBe(refs);
+      }
+      expect((await put(JSON.parse(refs))).status).toBe(403);
+      expect(stored()).toBe(refs);
     });
 
     test("may test existing systems and trust their host keys", async () => {

@@ -3,6 +3,7 @@ import ssh2 from "ssh2";
 import { getDb, syncSystemCredentialUsernames } from "../db";
 import { credentials, systems } from "../db/schema";
 import { getEncryptor } from "../security";
+import { isRegistryRef } from "../../shared/containers";
 
 const { utils } = ssh2;
 type ParsedKey = import("ssh2").ParsedKey;
@@ -122,6 +123,17 @@ function getSecretReferences(credentialId: number): CredentialReference[] {
     }
   }
   return refs;
+}
+
+// Docker stores a registry login as `username:password`.
+export const REGISTRY_USERNAME_ERROR = "the username of a registry login cannot contain a colon";
+
+/** Checks an edit against what the places that already use the credential need. */
+export function validateCredentialUse(id: number, payload: Record<string, string>): string | null {
+  if (typeof payload.username !== "string" || !payload.username.includes(":")) return null;
+  const registry = getSecretReferences(id).find(ref =>
+    ref.type === "packageManagerSecret" && isRegistryRef(ref.pkgManager, ref.key));
+  return registry ? `${registry.name} uses this credential for a registry: ${REGISTRY_USERNAME_ERROR}` : null;
 }
 
 function maskPayload(

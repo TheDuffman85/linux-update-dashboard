@@ -52,6 +52,8 @@ const SUDO_STDIN_PATTERN = /\bsudo -S(?: -p ''| -p "")?(?=\s)/g;
 export interface RunCommandOptions {
   /** Secret environment delivered over stdin; output is redacted of its values. */
   secretInput?: SecretInput | null;
+  /** Also return stdout as it was before secrets were redacted, for parsing. */
+  keepRawStdout?: boolean;
 }
 
 function activeSecretInput(secretInput: SecretInput | null | undefined): SecretInput | null {
@@ -211,6 +213,12 @@ export interface CommandResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+  /**
+   * Stdout with its secrets, if `keepRawStdout` was set and the command ended.
+   * Only for parsing: a secret can match ordinary text, such as a container name,
+   * and masking would change it. Never show, log or store this.
+   */
+  rawStdout?: string;
 }
 
 export interface PersistentCommandResult extends CommandResult {
@@ -841,7 +849,8 @@ export class SSHConnectionManager {
       (secretInput?.stdinPrefix() ?? "") + (sudoPassword ? sudoPassword + "\n" : ""),
       onData,
       signal,
-      secretInput
+      secretInput,
+      options?.keepRawStdout
     );
   }
 
@@ -852,7 +861,8 @@ export class SSHConnectionManager {
     stdinData: string,
     onData: ((chunk: string, stream: "stdout" | "stderr") => void) | undefined,
     signal: AbortSignal | null | undefined,
-    secretInput: SecretInput | null
+    secretInput: SecretInput | null,
+    keepRawStdout = false
   ): Promise<CommandResult> {
     const cmdTimeout = timeout || this.defaultCmdTimeout;
     const wrappedCommand = wrapRemoteCommand(command);
@@ -862,6 +872,7 @@ export class SSHConnectionManager {
     return new Promise<CommandResult>((resolve) => {
       let settled = false;
       let stdout = "";
+      let rawStdout = "";
       let stderr = "";
       let stream: ClientChannel | null = null;
       let timer: ReturnType<typeof setTimeout>;
@@ -967,6 +978,7 @@ export class SSHConnectionManager {
         }
         stream.on("data", (data: Buffer) => {
           const raw = data.toString();
+          if (keepRawStdout) rawStdout += raw;
           const text = stdoutRedactor ? stdoutRedactor.push(raw) : raw;
           stdout += text;
           if (text) onData?.(text, "stdout");
@@ -983,7 +995,7 @@ export class SSHConnectionManager {
             if (restOut) onData?.(restOut, "stdout");
             if (restErr) onData?.(restErr, "stderr");
           }
-          settle({ stdout, stderr, exitCode: code ?? 0 });
+          settle({ stdout, stderr, exitCode: code ?? 0, ...(keepRawStdout ? { rawStdout } : {}) });
         });
 
         // Always close stdin so non-interactive commands cannot block on prompts.

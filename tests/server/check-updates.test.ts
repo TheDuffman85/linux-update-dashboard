@@ -1280,4 +1280,47 @@ describe("checkUpdates", () => {
     expect(serializedHistory).toContain("Secret environment (via stdin): RELEASE_TOOL_TOKEN");
     expect(serializedHistory).not.toContain(token);
   });
+
+  test("reads a Watchtower report in which a registry password is also a container name", async () => {
+    const db = getDb();
+    const systemId = createAptSystem();
+    const password = "postgres";
+    const registryId = createCredential({ name: "Robot", kind: "usernamePassword", payload: { username: "robot", password } });
+    db.update(systems)
+      .set({
+        pkgManager: "docker",
+        detectedPkgManagers: JSON.stringify(["docker"]),
+        pkgManagerConfigs: JSON.stringify({ docker: { watchtowerEnabled: true } }),
+        pkgManagerSecretRefs: JSON.stringify({ docker: { "registry:ghcr.io": registryId } }),
+      })
+      .where(eq(systems.id, systemId))
+      .run();
+    const rawStdout = JSON.stringify({ containers: [
+      { name: "/postgres", image: "postgres:16", image_id: "0ld", latest_image_id: "aaa", state: "Stale", update_available: true },
+      { name: "/web", state: "Skipped", error: `denied for robot:${password}` },
+    ] }, null, 2);
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).connect = async () => ({});
+    (sshManager as any).disconnect = () => {};
+    (sshManager as any).runCommand = async (
+      _conn: unknown, command: string, _timeout?: number, _sudoPassword?: string,
+      _onData?: unknown, _signal?: unknown, options?: RunCommandOptions,
+    ) => {
+      if (command === SYSTEM_INFO_CMD) return { stdout: SYSTEM_INFO_OUTPUT, stderr: "", exitCode: 0 };
+      if (command.includes("--monitor-only")) {
+        return {
+          stdout: options!.secretInput!.redact(rawStdout), stderr: "", exitCode: 0,
+          ...(options!.keepRawStdout ? { rawStdout } : {}),
+        };
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+
+    const updates = await checkUpdates(systemId);
+
+    expect(updates).toMatchObject([{ packageName: "postgres", repository: "postgres:16" }]);
+    const history = JSON.stringify(db.select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all());
+    expect(history).toContain("denied for robot:***");
+    expect(history).not.toContain(password);
+  });
 });

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { randomBytes } from "crypto";
-import { mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, rmSync } from "fs";
+import { spawnSync } from "node:child_process";
+import { watchtowerCommand } from "../../server/ssh/parsers/containers";
 import { tmpdir } from "os";
 import { join } from "path";
 import { eq } from "drizzle-orm";
@@ -154,6 +156,57 @@ describe("package manager secrets", () => {
     expect(withSecretEnvNote("release-tool show x", secretInput)).toBe(
       "# Secret environment (via stdin): RELEASE_TOOL_TOKEN\nrelease-tool show x",
     );
+  });
+
+  test.each(["docker", "podman"] as const)("delivers registry logins only to %s Watchtower runs", engine => {
+    const id = createCredential({ name: "Robot", kind: "usernamePassword", payload: { username: "robot", password: TOKEN } });
+    const assignments = { [engine]: { "registry:docker.io": id, "registry:ghcr.io": id } };
+    expect(validateSecretRefCredentials(assignments)).toBeNull();
+    insertSystem(assignments);
+    expect(deleteCredential(id).references).toHaveLength(2);
+    const system = { pkgManagerSecretRefs: JSON.stringify(assignments) };
+    expect(resolveSecretInput(system, engine)).toBeNull();
+    expect(resolveSecretInput(system, engine === "docker" ? "podman" : "docker", true)).toBeNull();
+    const input = resolveSecretInput(system, engine, true)!;
+    const auth = Buffer.from(`robot:${TOKEN}`).toString("base64");
+    expect(JSON.parse(input.stdinPrefix())).toEqual({
+      auths: { "https://index.docker.io/v1/": { auth }, "ghcr.io": { auth } },
+    });
+    expect(input.redact(`${auth} ${TOKEN}`)).toBe("*** ***");
+    expect(JSON.stringify(input)).not.toContain(auth);
+
+    // Check the actual shell arguments, including both halves of a cooldown upgrade.
+    const stub = `${engine}() {
+      [ "$9" = "--mount" ] && [ "\${10}" = "type=bind,source=$registry_file,target=/config.json,readonly" ] || return 23
+      [ -z "$LUDASH_WATCHTOWER_CONFIG" ] || return 24
+      echo "$registry_file" >&2
+      cat "$registry_file" >&2
+      echo >&2
+      printf '{\\n  "containers": []\\n}\\n'
+      return "$exit_code"
+    }`;
+    for (const exitCode of [0, 17]) {
+      const command = watchtowerCommand(engine, "all", { watchtowerEnabled: true, watchtowerMinImageAgeDays: 2 });
+      const script = input.preamble() + stub + "\n" + command.replace(/^test -S .*$/m, "");
+      expect(script).not.toContain(auth);
+      expect(script).not.toContain(TOKEN);
+      const result = spawnSync("sh", ["-c", script], {
+        encoding: "utf8", input: input.stdinPrefix(), env: { ...process.env, exit_code: String(exitCode) },
+      });
+      expect(result.status, result.stderr).toBe(exitCode);
+      const [file, contents, secondFile] = result.stderr.trim().split("\n");
+      expect(contents).toBe(input.stdinPrefix().trim());
+      if (!exitCode) expect(secondFile).toBe(file);
+      expect(existsSync(file)).toBe(false);
+    }
+  });
+
+  test("names the colon when a registry username cannot be used", () => {
+    const id = createCredential({ name: "Robot", kind: "usernamePassword", payload: { username: "org:robot", password: TOKEN } });
+    const assignments = { docker: { "registry:ghcr.io": id } };
+    expect(validateSecretRefCredentials(assignments)).toContain("cannot contain a colon");
+    expect(() => resolveSecretInput({ pkgManagerSecretRefs: JSON.stringify(assignments) }, "docker", true))
+      .toThrow("Registry credential for ghcr.io: the username of a registry login cannot contain a colon");
   });
 
   test("rejects SSH credentials as secret references", () => {

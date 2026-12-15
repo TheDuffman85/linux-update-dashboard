@@ -3,6 +3,8 @@ import { inspect } from "util";
 export interface SecretEnvEntry {
   envVar: string;
   value: string;
+  /** Keep structured input in the shell, out of child process environments. */
+  shellOnly?: boolean;
 }
 
 const ENV_VAR_PATTERN = /^[A-Z_][A-Z0-9_]{0,63}$/;
@@ -21,8 +23,9 @@ const REDACTION = "***";
  */
 export class SecretInput {
   readonly #entries: SecretEnvEntry[];
+  readonly #redactions: string[];
 
-  constructor(entries: SecretEnvEntry[]) {
+  constructor(entries: SecretEnvEntry[], additionalRedactions: string[] = []) {
     const seen = new Set<string>();
     for (const entry of entries) {
       if (!ENV_VAR_PATTERN.test(entry.envVar)) {
@@ -37,6 +40,7 @@ export class SecretInput {
       seen.add(entry.envVar);
     }
     this.#entries = entries.map((entry) => ({ ...entry }));
+    this.#redactions = [...entries.map(entry => entry.value), ...additionalRedactions];
   }
 
   get envVars(): string[] {
@@ -52,8 +56,9 @@ export class SecretInput {
     if (this.isEmpty) return "";
     return [
       "# Secret environment: values arrive on stdin, never in this script.",
-      ...this.#entries.map(({ envVar }) =>
-        `IFS= read -r ${envVar} || ${envVar}=''; export ${envVar}`
+      ...this.#entries.map(({ envVar, shellOnly }) => shellOnly
+        ? `unset ${envVar}; IFS= read -r ${envVar} || exit 1`
+        : `IFS= read -r ${envVar} || ${envVar}=''; export ${envVar}`
       ),
       "",
     ].join("\n");
@@ -65,11 +70,11 @@ export class SecretInput {
   }
 
   createRedactor(): StreamRedactor {
-    return new StreamRedactor(this.#entries.map((entry) => entry.value));
+    return new StreamRedactor(this.#redactions);
   }
 
   redact(text: string): string {
-    return redactSecretValues(text, this.#entries.map((entry) => entry.value));
+    return redactSecretValues(text, this.#redactions);
   }
 
   toJSON(): { envVars: string[] } {

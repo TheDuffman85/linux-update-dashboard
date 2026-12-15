@@ -71,7 +71,8 @@ vi.mock("../../client/components/Badge", () => ({
 import { SystemForm } from "../../client/components/systems/SystemForm";
 import { ContainerDetectionWarnings } from "../../client/components/systems/ContainerDetectionWarnings";
 import { SystemPackageManagersForm, withoutCustomManagerDefaults } from "../../client/components/systems/SystemPackageManagersForm";
-import { normalizePackageManagerConfigs } from "../../client/lib/package-manager-configs";
+import { normalizePackageManagerConfigs, normalizePackageManagerSecretRefs } from "../../client/lib/package-manager-configs";
+import { registryLogins, withRegistryLogins } from "../../client/components/systems/RegistryCredentials";
 import { getScriptOverrideChanges, SystemScriptsForm } from "../../client/components/systems/SystemScriptsForm";
 import type { ScriptOperation } from "../../client/lib/scripts";
 import { compareDetectedPackageManagers } from "../../client/lib/system-package-managers";
@@ -165,7 +166,9 @@ describe("system package manager and script dialogs", () => {
     expect(disabled).toContain("registry.example.com/watchtower:1.2.3");
     expect(disabled).not.toContain("engine socket");
     expect(disabled).not.toContain("Minimum image age");
+    expect(disabled).not.toContain("Add registry");
     const enabled = form({ watchtowerEnabled: true });
+    expect(enabled).toContain("Add registry");
     expect(enabled).toContain("engine socket");
     expect(enabled).toContain("Minimum image age (days)");
     expect(enabled).toMatch(/<input[^>]*type="number"[^>]*value=""/);
@@ -174,6 +177,36 @@ describe("system package manager and script dialogs", () => {
     expect(enabled).not.toContain("update checks and upgrades don’t work");
     const checked = (html: string) => html.match(/<input[^>]*type="checkbox"[^>]*checked=""/g)?.length ?? 0;
     expect(checked(enabled)).toBe(checked(disabled) + 1);
+  });
+
+  test("edits registry assignments separately from custom secrets", () => {
+    const refs = { token: 1, "registry:docker.io": 2 };
+    const rows = registryLogins("docker", refs);
+    expect(rows).toEqual([{ host: "docker.io", credentialId: 2 }]);
+    expect(withRegistryLogins(refs, [])).toEqual({ token: 1 });
+    expect(withRegistryLogins(refs, [...rows, ...rows])).toBeNull();
+    expect(withRegistryLogins(refs, [{ host: "https://ghcr.io", credentialId: 3 }])).toBeNull();
+    const edited = withRegistryLogins(refs, [...rows, { host: "registry.local:5000", credentialId: 3 }])!;
+    expect(normalizePackageManagerSecretRefs({ docker: edited })).toEqual({
+      docker: { "registry:docker.io": 2, "registry:registry.local:5000": 3 },
+    });
+  });
+
+  test("shows assigned username/password credentials and filters out keys and secrets", () => {
+    mockUseCredentials.mockReturnValue({ data: [
+      { id: 1, name: "Robot token", kind: "usernamePassword" },
+      { id: 2, name: "SSH key", kind: "sshKey" },
+      { id: 3, name: "Secret value", kind: "secret" },
+    ] });
+    const html = renderToStaticMarkup(<SystemPackageManagersForm
+      system={{ ...managers({ detectedPkgManagers: ["podman"], pkgManagerConfigs: { podman: { watchtowerEnabled: true } } }),
+        pkgManagerSecretRefs: { podman: { "registry:ghcr.io": 1 } } }}
+      onSubmit={vi.fn()} onCancel={vi.fn()}
+    />);
+    expect(html).toContain('value="ghcr.io"');
+    expect(html).toMatch(/<option[^>]*selected[^>]*>Robot token/);
+    expect(html).toContain("New Credential");
+    expect(html).not.toMatch(/SSH key|Secret value/);
   });
 
   test("shows engine-specific access guidance only for failed probes", () => {

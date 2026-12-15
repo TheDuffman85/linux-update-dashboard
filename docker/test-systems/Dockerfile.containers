@@ -2,7 +2,7 @@ FROM debian:12-slim
 
 # Keep APT offline so only the fixture containers have pending updates.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      openssh-server sudo python3 jq && \
+      openssh-server sudo python3 && \
     rm -rf /var/lib/apt/lists/* /etc/apt/sources.list /etc/apt/sources.list.d/* && \
     mkdir -p /run/sshd && ssh-keygen -A && \
     echo 'PasswordAuthentication yes' > /etc/ssh/sshd_config.d/10-allow-password.conf && \
