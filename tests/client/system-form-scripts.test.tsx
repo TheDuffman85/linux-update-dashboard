@@ -164,8 +164,12 @@ describe("system package manager and script dialogs", () => {
     expect(disabled).toContain("pulled from its registry");
     expect(disabled).toContain("registry.example.com/watchtower:1.2.3");
     expect(disabled).not.toContain("engine socket");
+    expect(disabled).not.toContain("Minimum image age");
     const enabled = form({ watchtowerEnabled: true });
     expect(enabled).toContain("engine socket");
+    expect(enabled).toContain("Minimum image age (days)");
+    expect(enabled).toMatch(/<input[^>]*type="number"[^>]*value=""/);
+    expect(form({ watchtowerEnabled: true, watchtowerMinImageAgeDays: 3 })).toMatch(/<input[^>]*type="number"[^>]*value="3"/);
     expect(enabled).toContain("registry.example.com/watchtower:1.2.3");
     expect(enabled).not.toContain("update checks and upgrades don’t work");
     const checked = (html: string) => html.match(/<input[^>]*type="checkbox"[^>]*checked=""/g)?.length ?? 0;

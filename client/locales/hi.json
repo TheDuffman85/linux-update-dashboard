@@ -211,6 +211,8 @@
   "components.systemForm.watchtowerRequired": "कंटेनर अपडेट खोजने और इंस्टॉल करने के लिए ज़रूरी है।",
   "components.systemForm.watchtowerOff": "Watchtower के बिना इन कंटेनरों के अपडेट खोजना और इंस्टॉल करना काम नहीं करता। डैशबोर्ड केवल चालू और बंद कंटेनरों की सूची दिखाता है।",
   "components.systemForm.watchtowerPull": "डैशबोर्ड हर जाँच और अपडेट के लिए Watchtower को अस्थायी रूप से चलाता है। अगर यह इमेज सिस्टम पर अभी नहीं है, तो इसे इसकी रजिस्ट्री से डाउनलोड किया जाता है।",
+  "components.systemForm.watchtowerMinImageAge": "इमेज की न्यूनतम आयु (दिन)",
+  "components.systemForm.watchtowerMinImageAgeDescription": "नई इमेज के बिल्ड की तारीख से इतने दिन पूरे होने तक अपडेट रुके रहते हैं। इससे सुरक्षा सुधारों में भी देरी होती है। न्यूनतम सीमा न रखने के लिए खाली छोड़ें।",
   "components.systemForm.watchtowerWarning": "Watchtower को इंजन सॉकेट का ऐक्सेस मिलता है। जाँच में इमेज डाउनलोड हो सकती हैं। अपडेट के लिए jq चाहिए और कंटेनर फिर से बनाए जा सकते हैं।",
   "components.systemForm.refreshAppstreamDataDuringChecks": "जांच के दौरान appstream डेटा रिफ्रेश करें",
   "components.systemForm.refreshAppstreamDataDuringChecksDescription": "इसे बंद करने पर appstream रिफ्रेश चरण छूटता है और केवल वर्तमान स्थानीय मेटाडेटा से अपडेट जांचे जाते हैं.",

@@ -451,6 +451,14 @@ The helper does not receive the SSH user’s registry credentials. Images that r
 
 Install `jq` on the SSH host for upgrades. Pending updates show image IDs because the image tag can stay the same. **Upgrade selected** targets container names. If another manager has a pending update with the same name, the dashboard rejects the ambiguous selection. **Upgrade all**, including scheduled runs, applies to the full Watchtower scope. Upgrades can recreate containers and their dependents. Review [Podman recreation limits](https://watchtower.nickfedor.com/configuration/docker-connection/#recreating-containers-on-podman) before enabling updates.
 
+To hold back new images, set **Minimum image age (days)** below **Use Watchtower**. There is no minimum by default. Checks then leave out updates whose image is younger, and upgrades do not install them. Scheduled upgrades follow the same rule.
+
+- The age counts from the image's build date, not from when it was pushed. An image without a build date is held back, and the check shows a warning.
+- The minimum also delays security fixes.
+- Checks still pull the new image. Running `docker compose up` yourself can therefore start it before it reaches the minimum age.
+- A `com.centurylinklabs.watchtower.cooldown-delay` label on a container does not shorten the minimum.
+- If you set `LUDASH_WATCHTOWER_TAG`, that Watchtower version must support `--cooldown-delay`.
+
 Existing custom managers named `docker` or `podman` move to `docker-custom` or `podman-custom`, with a numeric suffix if needed.
 
 ### FreeBSD and pfSense

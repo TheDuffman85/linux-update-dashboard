@@ -211,6 +211,8 @@
   "components.systemForm.watchtowerRequired": "Required to check for and install container updates.",
   "components.systemForm.watchtowerOff": "Without Watchtower, update checks and upgrades don’t work for these containers. The dashboard only lists running and stopped containers.",
   "components.systemForm.watchtowerPull": "The dashboard runs Watchtower temporarily for each check and upgrade. If this image is not on the system yet, it is pulled from its registry.",
+  "components.systemForm.watchtowerMinImageAge": "Minimum image age (days)",
+  "components.systemForm.watchtowerMinImageAgeDescription": "Updates wait until the new image is this old, counted from its build date. This also delays security fixes. Leave empty for no minimum.",
   "components.systemForm.watchtowerWarning": "Watchtower gets access to the engine socket. Checks may pull images. Upgrades require jq and can recreate containers.",
   "components.systemForm.refreshAppstreamDataDuringChecks": "Refresh appstream data during checks",
   "components.systemForm.refreshAppstreamDataDuringChecksDescription": "Disabling this skips the appstream refresh step and only checks for updates with current local metadata.",

@@ -211,6 +211,8 @@
   "components.systemForm.watchtowerRequired": "مطلوب للبحث عن تحديثات الحاويات وتثبيتها.",
   "components.systemForm.watchtowerOff": "بدون Watchtower لا يعمل البحث عن تحديثات هذه الحاويات ولا تثبيتها. تعرض لوحة التحكم الحاويات العاملة والمتوقفة فقط.",
   "components.systemForm.watchtowerPull": "تشغّل لوحة التحكم Watchtower مؤقتًا لكل فحص وكل تحديث. إذا لم تكن هذه الصورة موجودة على النظام بعد، فسيتم تنزيلها من سجلّها.",
+  "components.systemForm.watchtowerMinImageAge": "الحد الأدنى لعمر الصورة (بالأيام)",
+  "components.systemForm.watchtowerMinImageAgeDescription": "تنتظر التحديثات حتى تبلغ الصورة الجديدة هذا العمر، محسوبًا من تاريخ بنائها. يؤخر هذا أيضًا إصلاحات الأمان. اتركه فارغًا لعدم تعيين حد أدنى.",
   "components.systemForm.watchtowerWarning": "يصل Watchtower إلى مقبس المحرك. قد تُنزّل الفحوصات صورًا. تتطلب التحديثات jq وقد تعيد إنشاء الحاويات.",
   "components.systemForm.refreshAppstreamDataDuringChecks": "تحديث بيانات appstream أثناء الفحوصات",
   "components.systemForm.refreshAppstreamDataDuringChecksDescription": "تعطيل هذا يتخطى خطوة تحديث appstream ويفحص التحديثات باستخدام البيانات المحلية الحالية فقط.",

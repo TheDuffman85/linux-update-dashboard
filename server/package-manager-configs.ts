@@ -1,4 +1,4 @@
-import { containerConfig, isContainerEngine, type ContainerConfig } from "../shared/containers";
+import { containerConfig, isContainerEngine, isImageAgeDays, MAX_IMAGE_AGE_DAYS, type ContainerConfig } from "../shared/containers";
 
 export type AptDefaultUpgradeMode = "upgrade" | "full-upgrade";
 export type DnfDefaultUpgradeMode = "upgrade" | "distro-sync";
@@ -154,8 +154,8 @@ const BUILTIN_CONFIG_KEYS: Record<string, string[]> = {
   pacman: ["refreshDatabasesOnCheck", "autoHideKeptBackUpdates"],
   pkg: ["autoHideKeptBackUpdates", "allowPfSenseFirmwareUpgrade", "pfSenseUpgradeAction"],
   apk: ["refreshIndexesOnCheck", "autoHideKeptBackUpdates"],
-  docker: ["watchtowerEnabled", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
-  podman: ["watchtowerEnabled", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
+  docker: ["watchtowerEnabled", "watchtowerMinImageAgeDays", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
+  podman: ["watchtowerEnabled", "watchtowerMinImageAgeDays", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
   flatpak: ["refreshAppstreamOnCheck", "autoHideKeptBackUpdates"],
   snap: ["autoHideKeptBackUpdates"],
   "deb-get": ["githubToken", "autoHideKeptBackUpdates"],
@@ -521,8 +521,11 @@ export function validatePackageManagerConfigsInput(
       if ("watchtowerEnabled" in rawConfig && typeof rawConfig.watchtowerEnabled !== "boolean") {
         return `pkgManagerConfigs.${manager}.watchtowerEnabled must be a boolean`;
       }
+      if ("watchtowerMinImageAgeDays" in rawConfig && !isImageAgeDays(rawConfig.watchtowerMinImageAgeDays)) {
+        return `pkgManagerConfigs.${manager}.watchtowerMinImageAgeDays must be a whole number from 0 to ${MAX_IMAGE_AGE_DAYS}`;
+      }
       for (const key of keys) {
-        if (key === "watchtowerEnabled") continue;
+        if (key === "watchtowerEnabled" || key === "watchtowerMinImageAgeDays") continue;
         if (!customConfigKeys.has(key) || typeof rawConfig[key] !== "string") {
           return `pkgManagerConfigs.${manager}.${key} is not supported`;
         }

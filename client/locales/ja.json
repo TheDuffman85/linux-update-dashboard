@@ -211,6 +211,8 @@
   "components.systemForm.watchtowerRequired": "コンテナの更新の確認と適用に必要です。",
   "components.systemForm.watchtowerOff": "Watchtower を使用しない場合、これらのコンテナの更新の確認と適用は機能しません。ダッシュボードは稼働中と停止中のコンテナを一覧表示するだけです。",
   "components.systemForm.watchtowerPull": "ダッシュボードは確認と更新のたびに Watchtower を一時的に起動します。このイメージがシステムにまだない場合は、レジストリから取得されます。",
+  "components.systemForm.watchtowerMinImageAge": "イメージの最小経過日数",
+  "components.systemForm.watchtowerMinImageAgeDescription": "新しいイメージのビルド日からこの日数が経過するまで更新を保留します。セキュリティ修正も遅れます。空欄の場合は制限しません。",
   "components.systemForm.watchtowerWarning": "Watchtower はエンジンのソケットにアクセスします。確認時にイメージを取得する場合があります。更新には jq が必要で、コンテナが再作成される場合があります。",
   "components.systemForm.refreshAppstreamDataDuringChecks": "確認中に appstream データを更新",
   "components.systemForm.refreshAppstreamDataDuringChecksDescription": "無効にすると appstream 更新ステップを省略し、現在のローカルメタデータだけで更新を確認します。",
