@@ -843,7 +843,7 @@ describe("package_info scripts never escalate privileges", () => {
         }
       }
     }
-    expect(withDetails.sort()).toEqual(["docker-compose", "npm-global", "pip-user", "pipx"]);
+    expect(withDetails.sort()).toEqual(["docker-compose", "mailcow", "npm-global", "pip-user", "pipx"]);
   });
 
   test("keeps sudo allowed in other operations", () => {

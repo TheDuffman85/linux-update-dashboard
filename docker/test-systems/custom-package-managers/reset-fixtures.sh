@@ -37,4 +37,6 @@ services:
     image: ludash/docker-compose-fixture:latest
 EOF
 
+sudo -n /opt/ludash-custom-package-managers/reset-mailcow-fixture.sh
+
 echo "custom package manager fixtures reset"

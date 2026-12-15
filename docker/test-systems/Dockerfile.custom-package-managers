@@ -4,7 +4,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && \
     apt-get install -y \
-      ca-certificates curl openssh-server sudo \
+      ca-certificates curl git jq openssh-server sudo \
       nodejs npm \
       python3 python3-pip python3-setuptools python3-venv python3-wheel pipx && \
     rm -rf /var/lib/apt/lists/* && \
@@ -18,10 +18,15 @@ RUN sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/
 RUN useradd -m -s /bin/bash testuser && \
     echo 'testuser:testpass' | chpasswd
 
+COPY sudoers/custom-package-managers-nopasswd /etc/sudoers.d/testuser
+RUN chmod 440 /etc/sudoers.d/testuser && \
+    visudo -cf /etc/sudoers.d/testuser
+
 COPY custom-package-managers /opt/ludash-custom-package-managers
 RUN chmod 755 /opt/ludash-custom-package-managers/entrypoint.sh \
       /opt/ludash-custom-package-managers/prepare-fixtures.sh \
       /opt/ludash-custom-package-managers/reset-fixtures.sh \
+      /opt/ludash-custom-package-managers/reset-mailcow-fixture.sh \
       /opt/ludash-custom-package-managers/docker-fixture \
       /opt/ludash-custom-package-managers/hermes-fixture && \
     install -m 755 /opt/ludash-custom-package-managers/docker-fixture /usr/local/bin/docker && \

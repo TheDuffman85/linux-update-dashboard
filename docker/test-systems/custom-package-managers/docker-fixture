@@ -17,6 +17,7 @@ require_state() {
 
 if [ "${1:-}" = "compose" ]; then
   shift
+  if [ "${1:-}" = "--env-file" ]; then shift 2; fi
   case "${1:-}" in
     version)
       echo "Docker Compose version v2.0.0-fixture"
@@ -25,6 +26,8 @@ if [ "${1:-}" = "compose" ]; then
       case " $* " in
         *" --services "*) echo "$SERVICE" ;;
         *" --images "*) echo "$IMAGE" ;;
+        # Only the Mailcow example reads the whole configuration.
+        *" --format json "*) echo '{"services":{"nginx-mailcow":{}}}' ;;
         *) echo "name: ludash-custom-package-manager-fixture" ;;
       esac
       ;;
@@ -54,6 +57,12 @@ if [ "${1:-}" = "compose" ]; then
 fi
 
 case "${1:-}" in
+  ps)
+    # The services of the Mailcow fixture.
+    case " $* " in
+      *" status=running "*) echo nginx-mailcow ;;
+    esac
+    ;;
   inspect)
     require_state
     printf 'sha256:%s\n' "$(cat "$RUNNING_VERSION")"

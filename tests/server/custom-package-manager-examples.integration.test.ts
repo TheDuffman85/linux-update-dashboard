@@ -22,10 +22,11 @@ const customHost = process.env.LUDASH_CUSTOM_PM_TEST_HOST ?? "127.0.0.1";
 const customPort = Number(process.env.LUDASH_CUSTOM_PM_TEST_PORT ?? "2017");
 const examplesDir = fileURLToPath(new URL("../../examples", import.meta.url));
 
-const expectedManagers = ["docker-compose", "hermes-agent", "npm-global", "npm-project", "pip-user", "pip-venv", "pipx"];
+const expectedManagers = ["docker-compose", "hermes-agent", "mailcow", "npm-global", "npm-project", "pip-user", "pip-venv", "pipx"];
 const expectedPackages = [
   "ludash-compose-fixture",
   "hermes-agent",
+  "mailcow",
   "ludash-npm-global-fixture",
   "@ludash/npm-project-fixture",
   "ludash-pip-user-fixture",
@@ -133,9 +134,10 @@ describe("custom package manager example integration", () => {
     // Package details: the example scripts run as the SSH user and return their output as text.
     const detailSystem = getSystem(systemId) as Parameters<typeof fetchPackageInfo>[0];
     expect(listPackageInfoManagers(systemId, detailSystem).sort())
-      .toEqual(["docker-compose", "npm-global", "pip-user", "pipx"]);
+      .toEqual(["docker-compose", "mailcow", "npm-global", "pip-user", "pipx"]);
     const detailLookups: Array<[string, string, RegExp]> = [
       ["docker-compose", "ludash-compose-fixture", /ludash\/docker-compose-fixture\s+1\.0\.0/],
+      ["mailcow", "mailcow", /^Available: 1\.1\.0$/m],
       ["npm-global", "ludash-npm-global-fixture", /^version: 1\.0\.0$/m],
       ["pip-user", "ludash-pip-user-fixture", /^Version: 1\.0\.0$/m],
       ["pipx", "ludash-pipx-fixture-app", /^Version: 1\.0\.0$/m],
