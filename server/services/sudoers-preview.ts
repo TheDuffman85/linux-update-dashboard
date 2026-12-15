@@ -29,6 +29,7 @@ interface CommandParts {
 }
 
 interface SudoersPreviewInput {
+  osId?: string | null;
   username: string;
   commandReference: CommandReference;
   executablePaths?: Map<string, string>;
@@ -342,6 +343,7 @@ export function parseExecutablePathLookupOutput(output: string): Map<string, str
 }
 
 export function buildSudoersPreview({
+  osId,
   username,
   commandReference,
   executablePaths,
@@ -350,7 +352,9 @@ export function buildSudoersPreview({
   repositorySourcePaths,
   restartServices = [],
 }: SudoersPreviewInput): SudoersPreview {
-  const filePath = `/etc/sudoers.d/linux-update-dashboard-${sanitizeSudoersFileSegment(username)}`;
+  const freebsd = osId === "freebsd" || osId === "pfsense" ||
+    (!osId && commandReference.sudoers.some((entry) => entry.pkgManager === "pkg"));
+  const filePath = `${freebsd ? "/usr/local" : ""}/etc/sudoers.d/linux-update-dashboard-${sanitizeSudoersFileSegment(username)}`;
   const warnings = [
     ...commandReference.warnings,
     ...invalidCommandWarnings(commandReference),
@@ -382,6 +386,7 @@ export async function resolveSudoersPreview(
   system: Record<string, unknown>,
   context: { systemId: number },
 ): Promise<SudoersPreview> {
+  const osId = typeof system.osId === "string" ? system.osId : null;
   const repositorySourceEditing = system.repositorySourceEditingEnabled === 1;
   const restartServices = parseServiceRestartInfo(system.serviceRestartInfo as string | null)
     ?.services.map((service) => service.unit) ?? [];
@@ -411,6 +416,7 @@ export async function resolveSudoersPreview(
       .filter((executable) => !executablePaths.has(executable));
     if (unresolved.length > 0) {
       return buildSudoersPreview({
+        osId,
         username,
         commandReference,
         executablePaths,
@@ -422,6 +428,7 @@ export async function resolveSudoersPreview(
     }
 
     return buildSudoersPreview({
+      osId,
       username,
       commandReference,
       executablePaths,
@@ -430,6 +437,7 @@ export async function resolveSudoersPreview(
     });
   } catch (error) {
     return buildSudoersPreview({
+      osId,
       username,
       commandReference,
       resolution: "fallback",

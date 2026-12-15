@@ -34,6 +34,7 @@ import {
 import { getParser, type ParsedUpdate } from "../ssh/parsers";
 import { APT_DPKG_AUDIT_SCRIPT, APT_UPDATE_COMMAND } from "../ssh/parsers/apt";
 import { debGetCheckScript } from "../ssh/parsers/deb-get";
+import { pfSenseUpgradeAction, pkgCheckSteps, pkgUpgradeCommand } from "../ssh/parsers/pkg";
 import { APK_READ_WORLD_COMMAND, APK_SIMULATE_UPGRADE_COMMAND } from "../ssh/parsers/apk";
 import { FLATPAK_CHECK_COMMAND } from "../ssh/parsers/flatpak";
 import { SNAP_CHECK_COMMAND } from "../ssh/parsers/snap";
@@ -228,6 +229,7 @@ const MANAGER_LABELS: Record<string, string> = {
   yum: "YUM",
   pacman: "Pacman",
   apk: "APK",
+  pkg: "pkg",
   flatpak: "Flatpak",
   snap: "Snap",
   "deb-get": "deb-get",
@@ -1266,6 +1268,8 @@ function builtinCheckSteps(manager: string): ScriptStep[] {
           ),
         },
       ];
+    case "pkg":
+      return pkgCheckSteps(sudoersRelevantCommand);
     case "apk":
       return [
         {
@@ -1370,6 +1374,8 @@ function builtinUpgradeAllCommand(manager: string): string {
       return dnfLikeUpgradeScript("yum", "yum update -y");
     case "pacman":
       return commentedCommand("Upgrade all Pacman packages and refresh package databases.", sudoersRelevantCommand("pacman -Syu --noconfirm") + " 2>&1");
+    case "pkg":
+      return pkgUpgradeCommand("", sudoersRelevantCommand, "{{config.pfSenseUpgradeAction}}");
     case "apk":
       return commentedCommand("Upgrade all APK packages from the configured repositories.", sudoersRelevantCommand("apk upgrade") + " 2>&1");
     case "flatpak":
@@ -1447,6 +1453,8 @@ function builtinUpgradeSelectedCommand(manager: string): string {
       return dnfLikeUpgradeScript("yum", "yum update -y {{packages}}");
     case "pacman":
       return commentedCommand("Upgrade only the selected Pacman packages.", sudoersRelevantCommand("pacman -S --noconfirm {{packages}}") + " 2>&1");
+    case "pkg":
+      return pkgUpgradeCommand("{{packages}}", sudoersRelevantCommand);
     case "apk":
       return commentedCommand("Upgrade only the selected APK packages.", sudoersRelevantCommand("apk upgrade {{packages}}") + " 2>&1");
     case "flatpak":
@@ -3038,6 +3046,9 @@ function withConfigDefaults(
     },
   };
   const builtinFragments: Record<string, Record<string, unknown>> = {
+    pkg: {
+      pfSenseUpgradeAction: pfSenseUpgradeAction(configured.allowPfSenseFirmwareUpgrade === true, sudoersRelevantCommand),
+    },
     dnf: {
       refreshMetadataOnCheckArg: configured.refreshMetadataOnCheck === true ? " --refresh" : "",
       autoAcceptEulaOnUpgradePrefix: configured.autoAcceptEulaOnUpgrade === true

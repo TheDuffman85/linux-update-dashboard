@@ -20,6 +20,11 @@ export interface PacmanPackageManagerConfig {
   autoHideKeptBackUpdates?: boolean;
 }
 
+export interface PkgPackageManagerConfig {
+  allowPfSenseFirmwareUpgrade?: boolean;
+  autoHideKeptBackUpdates?: boolean;
+}
+
 export interface ApkPackageManagerConfig {
   refreshIndexesOnCheck?: boolean;
   autoHideKeptBackUpdates?: boolean;
@@ -43,6 +48,7 @@ export interface BuiltinPackageManagerConfigs {
   dnf?: DnfPackageManagerConfig;
   yum?: YumPackageManagerConfig;
   pacman?: PacmanPackageManagerConfig;
+  pkg?: PkgPackageManagerConfig;
   apk?: ApkPackageManagerConfig;
   flatpak?: FlatpakPackageManagerConfig;
   snap?: SnapPackageManagerConfig;
@@ -85,6 +91,7 @@ export const SUPPORTED_PACKAGE_MANAGER_CONFIGS = [
   "dnf",
   "yum",
   "pacman",
+  "pkg",
   "apk",
   "flatpak",
   "snap",
@@ -216,6 +223,15 @@ export function normalizePackageManagerConfigs(
   if (value.pacman && typeof value.pacman === "object" && !Array.isArray(value.pacman)) {
     mergeCustomConfig(next, "pacman", value.pacman as Record<string, unknown>, customManagerMap);
   }
+  if (value.pkg && typeof value.pkg === "object" && !Array.isArray(value.pkg)) {
+    if (typeof value.pkg.allowPfSenseFirmwareUpgrade === "boolean") {
+      next.pkg = { allowPfSenseFirmwareUpgrade: value.pkg.allowPfSenseFirmwareUpgrade };
+    }
+    if (typeof value.pkg.autoHideKeptBackUpdates === "boolean") {
+      next.pkg = { ...next.pkg, autoHideKeptBackUpdates: value.pkg.autoHideKeptBackUpdates };
+    }
+    mergeCustomConfig(next, "pkg", value.pkg as Record<string, unknown>, customManagerMap);
+  }
   if (value.apk?.refreshIndexesOnCheck !== undefined) {
     next.apk = { refreshIndexesOnCheck: value.apk.refreshIndexesOnCheck };
   }
@@ -267,6 +283,9 @@ export function getUpgradeBehaviorNotes(
 ): string[] {
   const uniqueManagers = Array.from(new Set(managers));
   return uniqueManagers.flatMap((manager) => {
+    if (manager === "pkg" && configs?.pkg?.allowPfSenseFirmwareUpgrade === true) {
+      return [t ? t("components.systemForm.pfSenseFirmwareWarning") : "Upgrade all can install pfSense firmware and reboot the firewall."];
+    }
     if (manager === "apt" && configs?.apt?.defaultUpgradeMode === "full-upgrade") {
       return [t ? t("pages.systemDetail.aptUpgradeUsesFullUpgrade") : "APT upgrade uses full-upgrade on this system."];
     }

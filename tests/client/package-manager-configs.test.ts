@@ -1,11 +1,21 @@
 import { describe, expect, test } from "vitest";
 import {
+  getUpgradeBehaviorNotes,
   normalizePackageManagerConfigs,
   normalizePackageManagerSecretRefs,
   suggestSecretEnvVar,
 } from "../../client/lib/package-manager-configs";
 
 describe("client package-manager configs", () => {
+  test("warns about firewall reboots only for opted-in pkg systems", () => {
+    expect(getUpgradeBehaviorNotes(["pkg"], null)).toEqual([]);
+    for (const enabled of [false, true]) {
+      const configs = { pkg: { allowPfSenseFirmwareUpgrade: enabled } };
+      expect(normalizePackageManagerConfigs(configs)).toEqual(configs);
+      expect(getUpgradeBehaviorNotes(["pkg"], configs).join(" ").includes("reboot")).toBe(enabled);
+    }
+  });
+
   test("normalizes DNF and YUM EULA automation settings", () => {
     expect(normalizePackageManagerConfigs({
       dnf: {

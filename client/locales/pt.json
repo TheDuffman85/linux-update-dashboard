@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "Usa `dnf check-update --refresh` para forçar uma atualização de metadados durante as verificações de atualização.",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "Atualizar bancos de dados de pacotes durante verificações",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "Desativar isto pula a etapa de atualização `pacman -Sy` e usa apenas dados de sincronização armazenados localmente.",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "Permitir atualizações de firmware do pfSense",
+  "components.systemForm.pfSenseFirmwareWarning": "No pfSense, Atualizar tudo executa pfSense-upgrade -y, inclusive em tarefas agendadas. O firewall pode reiniciar e interromper o acesso à rede.",
   "components.systemForm.refreshPackageIndexesDuringChecks": "Atualizar índices de pacotes durante verificações",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "Desativar isto pula `apk update` durante as verificações e lista apenas atualizações do estado atual do índice local.",
   "components.systemForm.reviewAllFetchedHostKeys": "Revise abaixo todas as {count} chaves de host obtidas. Cada uma deve corresponder ao esperado antes de você aprovar.",

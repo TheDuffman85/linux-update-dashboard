@@ -585,6 +585,30 @@ export function SystemPackageManagersForm({
                 </label>
               )}
 
+              {manager === "pkg" && (
+                <label className="flex items-start gap-3 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pkgManagerConfigs.pkg?.allowPfSenseFirmwareUpgrade === true}
+                    onChange={(e) =>
+                      setManagerConfig("pkg", {
+                        ...pkgManagerConfigs.pkg,
+                        allowPfSenseFirmwareUpgrade: e.target.checked,
+                      })
+                    }
+                    className="rounded mt-0.5"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-slate-700 dark:text-slate-200">
+                      {t("components.systemForm.allowPfSenseFirmwareUpgrade")}
+                    </span>
+                    <span className="block text-xs text-amber-700 dark:text-amber-400 mt-0.5">
+                      {t("components.systemForm.pfSenseFirmwareWarning")}
+                    </span>
+                  </span>
+                </label>
+              )}
+
               {manager === "apk" && (
                 <label className="flex items-start gap-3 text-sm cursor-pointer">
                   <input

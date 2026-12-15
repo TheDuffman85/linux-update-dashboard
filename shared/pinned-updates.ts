@@ -1,6 +1,6 @@
 /**
  * Package managers whose kept-back flag means the package is pinned or held on
- * the host: apk world constraints, pacman IgnorePkg, flatpak masks, snap holds,
+ * the host: pkg locks, apk world constraints, pacman IgnorePkg, flatpak masks, snap holds,
  * and apt-mark holds on deb-get apps.
  *
  * Upgrade All already skips these packages. Upgrading one by name either
@@ -10,6 +10,7 @@
  */
 export const PINNED_UPDATE_PACKAGE_MANAGERS: readonly string[] = [
   "apk",
+  "pkg",
   "pacman",
   "flatpak",
   "snap",

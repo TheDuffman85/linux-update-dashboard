@@ -344,7 +344,7 @@ interface ReconnectionResult {
   stdout: string;
   stderr: string;
   serverRebooted: boolean;
-  /** The host never came back, so the remote command may still be running. */
+  /** Monitoring ended without confirming that the remote command stopped. */
   timedOut?: boolean;
   persistentInfo?: PersistentCommandInfo;
   /** What the check that inferred the result after a reboot ran to prepare, such as system info. */
@@ -673,6 +673,10 @@ function classifyMaintenanceCommand(args: {
   reconnectionUsed: boolean;
 }): UpgradeCommandOutcome {
   const { systemId, pmName, stdout, stderr, combinedOutput } = args;
+  // Output rules cannot confirm a stop when the process group is still active.
+  if (args.exitCode === EXIT_MONITORING_LOST) {
+    return { success: false, status: "failed", stepError: stderr, output: `[${pmName}] ${stderr}` };
+  }
   const outcome = resolveCommandOutcome(
     args.steps,
     { exitCode: args.exitCode, inferred: args.inferred, output: args.ruleOutput },
@@ -893,15 +897,15 @@ async function attemptReconnection(
 
   const sshManager = getSSHManager();
   const signal = getCancellationSignal(systemId);
-  const cancelledUnreached = (): ReconnectionResult => {
-    const message = "Operation cancelled, but the host could not be reached, so the remote command may still be running.";
+  const stopUnconfirmed = (exitCode = EXIT_CANCELLED): ReconnectionResult => {
+    const message = "Could not confirm cancellation. The remote command may still be running. Check the host before starting another upgrade.";
     outputStream.publish(systemId, { type: "warning", message });
-    return { exitCode: EXIT_CANCELLED, stdout: "", stderr: message, serverRebooted: false, timedOut: true };
+    return { exitCode, stdout: "", stderr: message, serverRebooted: false, timedOut: true };
   };
 
   outputStream.publish(systemId, {
     type: "warning",
-    message: "SSH connection lost. Attempting to reconnect...",
+    message: signal?.aborted ? "Checking whether the remote command stopped..." : "SSH connection lost. Attempting to reconnect...",
   });
   outputStream.publish(systemId, { type: "phase", phase: "reconnecting" });
 
@@ -930,7 +934,7 @@ async function attemptReconnection(
       });
     } catch {
       // Connection failed — server still down, keep retrying
-      if (finalAttempt) return cancelledUnreached();
+      if (finalAttempt) return stopUnconfirmed();
       continue;
     }
 
@@ -948,7 +952,9 @@ async function attemptReconnection(
         // host again earns a new reconnect window.
         sshManager.disconnect(conn);
         conn = null;
-        if (finalAttempt) return cancelledUnreached();
+        // A reachable host may still have a sudo child we cannot stop.
+        // Keep the lost-monitor result instead of recording a confirmed cancel.
+        if (finalAttempt) return stopUnconfirmed(EXIT_MONITORING_LOST);
         if (Date.now() - monitoringStartTime < RECONNECT_MONITORING_LIMIT_MS) {
           startTime = Date.now();
           attempt = 0;
@@ -1086,12 +1092,12 @@ async function attemptReconnection(
         try { sshManager.disconnect(conn); } catch {}
       }
       // Reconnected but something failed — keep retrying
-      if (finalAttempt) return cancelledUnreached();
+      if (finalAttempt) return stopUnconfirmed();
       continue;
     }
   }
 
-  if (signal?.aborted) return cancelledUnreached();
+  if (signal?.aborted) return stopUnconfirmed();
 
   // Timeout — could not reconnect
   outputStream.publish(systemId, {
@@ -2023,7 +2029,7 @@ const UPGRADE_HOOK_LABELS = {
 // The host may still be restarting services when the post-upgrade script is due.
 const POST_UPGRADE_CONNECT_ATTEMPTS = 4;
 const UPGRADE_STATE_UNKNOWN_REASON =
-  "the host did not come back, so the upgrade may still be running. Run it from the system page once the upgrade has finished.";
+  "the upgrade may still be running. Run it from the system page once the upgrade has finished.";
 
 type UpgradeHookKind = keyof typeof UPGRADE_HOOK_LABELS;
 /** A warning means every step ran and an output rule flagged at least one of them. */
@@ -2991,6 +2997,7 @@ async function runUpgradeAll(
         }
 
         if (isCancelledResult(exitCode)) {
+          const message = hooks.postBlockedReason ? stderr : "Operation cancelled";
           const stepCompletedAt = getCurrentTimestamp();
           const combinedOutput = capture.forDisplay(stdout || stderr);
           finishEntry(histId, "cancelled", {
@@ -3000,20 +3007,20 @@ async function runUpgradeAll(
               pkgManager: pmName,
               command: cmd,
               output: combinedOutput,
-              error: "Operation cancelled",
+              error: message,
               status: "cancelled",
               startedAt: stepStartedAt,
               completedAt: stepCompletedAt,
             }), ...reconnectionRecheckSteps],
             output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
-            error: "Operation cancelled",
+            error: message,
           });
-          outputStream.publish(systemId, { type: "warning", message: "Operation cancelled" });
+          outputStream.publish(systemId, { type: "warning", message });
           if (conn) {
             sshManager.disconnect(conn);
             conn = undefined;
           }
-          return await finalizeUpgrade(hooks, { success: false, output: "Operation cancelled", cancelled: true });
+          return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: true });
         }
 
         const stepCompletedAt = getCurrentTimestamp();
@@ -3263,7 +3270,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
           if (result.exitCode === EXIT_MONITORING_LOST) {
             monitoringLost = true;
             overallSuccess = false;
-            const warning = "SSH connection lost while autoremove was running. The remote process may still be running.";
+            const warning = "Could not confirm that autoremove finished. The remote process may still be running.";
             allOutputs.push(`[${pmName}] ${warning}`);
             finishEntry(histId, "warning", {
               steps: createSingleStepHistory({
@@ -3500,6 +3507,7 @@ export async function applyUpgradePackages(
           }
 
           if (isCancelledResult(exitCode)) {
+            const message = hooks.postBlockedReason ? stderr : "Operation cancelled";
             const stepCompletedAt = getCurrentTimestamp();
             const combinedOutput = capture.forDisplay(stdout || stderr);
             finishEntry(histId, "cancelled", {
@@ -3510,20 +3518,20 @@ export async function applyUpgradePackages(
                 pkgManager: pmName,
                 command: cmd,
                 output: combinedOutput,
-                error: "Operation cancelled",
+                error: message,
                 status: "cancelled",
                 startedAt: stepStartedAt,
                 completedAt: stepCompletedAt,
               }), ...reconnectionRecheckSteps],
               output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
-              error: "Operation cancelled",
+              error: message,
             });
-            outputStream.publish(systemId, { type: "warning", message: "Operation cancelled" });
+            outputStream.publish(systemId, { type: "warning", message });
             if (conn) {
               sshManager.disconnect(conn);
               conn = null;
             }
-            return await finalizeUpgrade(hooks, { success: false, output: "Operation cancelled", cancelled: true });
+            return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: true });
           }
 
           const stepCompletedAt = getCurrentTimestamp();

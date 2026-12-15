@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "Использует `dnf check-update --refresh`, чтобы принудительно обновить метаданные во время проверки обновлений.",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "Обновлять базы пакетов при проверках",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "Если отключено, шаг `pacman -Sy` пропускается и используются только локально кэшированные данные синхронизации.",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "Разрешить обновление прошивки pfSense",
+  "components.systemForm.pfSenseFirmwareWarning": "На pfSense команда «Обновить всё» запускает pfSense-upgrade -y, в том числе по расписанию. Межсетевой экран может перезагрузиться и прервать доступ к сети.",
   "components.systemForm.refreshPackageIndexesDuringChecks": "Обновлять индексы пакетов при проверках",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "Если отключено, `apk update` при проверках пропускается, а обновления берутся из текущего локального состояния индексов.",
   "components.systemForm.reviewAllFetchedHostKeys": "Проверьте все {count} полученные ключи хоста ниже. Каждый должен соответствовать ожидаемому перед одобрением.",

@@ -23,6 +23,11 @@ export interface PacmanPackageManagerConfig {
   autoHideKeptBackUpdates?: boolean;
 }
 
+export interface PkgPackageManagerConfig {
+  allowPfSenseFirmwareUpgrade?: boolean;
+  autoHideKeptBackUpdates?: boolean;
+}
+
 export interface ApkPackageManagerConfig {
   refreshIndexesOnCheck?: boolean;
   autoHideKeptBackUpdates?: boolean;
@@ -46,6 +51,7 @@ export interface BuiltinPackageManagerConfigs {
   dnf?: DnfPackageManagerConfig;
   yum?: YumPackageManagerConfig;
   pacman?: PacmanPackageManagerConfig;
+  pkg?: PkgPackageManagerConfig;
   apk?: ApkPackageManagerConfig;
   flatpak?: FlatpakPackageManagerConfig;
   snap?: SnapPackageManagerConfig;
@@ -86,6 +92,7 @@ const SUPPORTED_CONFIG_MANAGERS = [
   "dnf",
   "yum",
   "pacman",
+  "pkg",
   "apk",
   "flatpak",
   "snap",
@@ -139,6 +146,7 @@ const BUILTIN_CONFIG_KEYS: Record<string, string[]> = {
     "autoAcceptEulaOnUpgradePrefix",
   ],
   pacman: ["refreshDatabasesOnCheck", "autoHideKeptBackUpdates"],
+  pkg: ["autoHideKeptBackUpdates", "allowPfSenseFirmwareUpgrade", "pfSenseUpgradeAction"],
   apk: ["refreshIndexesOnCheck", "autoHideKeptBackUpdates"],
   flatpak: ["refreshAppstreamOnCheck", "autoHideKeptBackUpdates"],
   snap: ["autoHideKeptBackUpdates"],
@@ -312,6 +320,16 @@ export function normalizePackageManagerConfigs(
     }
     if (Object.keys(pacman).length > 0) next.pacman = pacman;
     mergeCustomConfig(next, "pacman", value.pacman, customManagerMap);
+  }
+
+  if (isRecord(value.pkg)) {
+    if (typeof value.pkg.allowPfSenseFirmwareUpgrade === "boolean") {
+      next.pkg = { allowPfSenseFirmwareUpgrade: value.pkg.allowPfSenseFirmwareUpgrade };
+    }
+    if (typeof value.pkg.autoHideKeptBackUpdates === "boolean") {
+      next.pkg = { ...next.pkg, autoHideKeptBackUpdates: value.pkg.autoHideKeptBackUpdates };
+    }
+    mergeCustomConfig(next, "pkg", value.pkg, customManagerMap);
   }
 
   if (isRecord(value.apk)) {
@@ -627,6 +645,21 @@ export function validatePackageManagerConfigsInput(
       continue;
     }
 
+    if (manager === "pkg") {
+      for (const key of keys) {
+        if (key === "allowPfSenseFirmwareUpgrade" || key === "autoHideKeptBackUpdates") {
+          if (typeof rawConfig[key] !== "boolean") {
+            return `pkgManagerConfigs.pkg.${key} must be a boolean`;
+          }
+        } else if (!customConfigKeys.has(key)) {
+          return `pkgManagerConfigs.pkg.${key} is not supported`;
+        } else if (typeof rawConfig[key] !== "string") {
+          return `pkgManagerConfigs.pkg.${key} must be a string`;
+        }
+      }
+      continue;
+    }
+
     if (manager === "apk") {
       for (const key of keys) {
         if (key !== "refreshIndexesOnCheck" && key !== "autoHideKeptBackUpdates" && !customConfigKeys.has(key)) {
@@ -771,6 +804,9 @@ export function describeUpgradeBehavior(
   }
   if (manager === "dnf" && (config as DnfPackageManagerConfig | undefined)?.defaultUpgradeMode === "distro-sync") {
     return "DNF runs distro-sync";
+  }
+  if (manager === "pkg" && (config as PkgPackageManagerConfig | undefined)?.allowPfSenseFirmwareUpgrade === true) {
+    return "Upgrade all can install pfSense firmware and reboot the firewall";
   }
   return null;
 }

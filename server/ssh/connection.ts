@@ -61,6 +61,12 @@ function activeSecretInput(secretInput: SecretInput | null | undefined): SecretI
 export function wrapRemoteCommand(command: string): string {
   // Avoid `sh -l`: login shells source profile files, and user dotfiles often
   // contain bash/zsh-specific init that breaks under /bin/sh during SSH exec.
+  // csh/tcsh reject literal newlines in quotes and expand history markers.
+  // Decode inside sh, leaving stdin available for sudo and secret input.
+  if (/[\r\n!]/.test(command)) {
+    const encoded = Buffer.from(PATH_PREFIX + command).toString("base64");
+    return `sh -c 'script=$(printf %s ${encoded} | base64 -d) || exit 1; exec sh -c "$script"'`;
+  }
   return `sh -c ${shellQuote(PATH_PREFIX + command)}`;
 }
 
@@ -116,17 +122,26 @@ export function buildPersistentSetupCommand(
     `printf '%s' '${base64Cmd}' | base64 -d > "$SCRIPT"`,
     'chmod 700 "$SCRIPT"',
   ];
+  const redirects = `> "$3" 2>&1${useStdinPipe ? ' < "$4"' : " < /dev/null"}`;
+  // FreeBSD daemon(8) starts a new session but forks. Capture the session
+  // leader's PID before opening the input FIFO, not the short-lived parent.
+  const daemonScript = `echo "$$"; exec sh "$1" "$2" ${redirects}`;
   const launchInnerCmd = [
     'if command -v setsid >/dev/null 2>&1; then',
-    `  nohup setsid sh "$1" "$2" > "$3" 2>&1${useStdinPipe ? ' < "$4"' : " < /dev/null"} &`,
+    `  nohup setsid sh "$1" "$2" ${redirects} &`,
+    '  pid=$!',
+    'elif [ "$(uname -s)" = FreeBSD ]; then',
+    `  pid=$(/usr/sbin/daemon sh -c ${shellQuote(daemonScript)} _ "$@") || exit 1`,
+    '  [ -n "$pid" ] || exit 1',
     'else',
-    `  nohup sh "$1" "$2" > "$3" 2>&1${useStdinPipe ? ' < "$4"' : " < /dev/null"} &`,
+    `  nohup sh "$1" "$2" ${redirects} &`,
+    '  pid=$!',
     'fi',
     ...(useStdinPipe ? [
       'cat > "$4"',
       'rm -f "$4"',
     ] : []),
-    'echo "LUDASH_BG PID=$! LOG=$3 EXIT=$2 SCRIPT=$1"',
+    'echo "LUDASH_BG PID=$pid LOG=$3 EXIT=$2 SCRIPT=$1"',
   ].join("\n");
   const launchCmd =
     `sh -c ${shellQuote(launchInnerCmd)} _ "$SCRIPT" "$EXITFILE" "$LOGFILE"${useStdinPipe ? ' "$STDINFILE"' : ""}`;
@@ -138,6 +153,34 @@ export function buildPersistentSetupCommand(
   };
 }
 
+// Signal permission can change across reconnects. A visible process still
+// exists even when the new SSH account cannot signal it.
+function processAlive(pid: string): string {
+  return `kill -0 "${pid}" 2>/dev/null || [ -d "/proc/${pid}" ] || ps -p "${pid}" >/dev/null 2>&1`;
+}
+
+// A sudo child can outlive the session leader and be invisible to kill -0.
+// BusyBox lacks pgrep -g. Read both columns in one snapshot, and require a
+// successful listing with numeric rows before declaring the group empty.
+const PROCESS_GROUP_STATE = `if kill -0 "$PID" 2>/dev/null; then
+  echo alive
+else
+  case "$(uname -s)" in
+    FreeBSD) rows=$(ps -axo pid,pgid) || exit 1 ;;
+    *) rows=$(ps -eo pid,pgid) || exit 1 ;;
+  esac
+  printf '%s\\n' "$rows" | awk -v pid="$PID" '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      seen = 1
+      if ($1 == pid) leader = 1
+      if ($2 == pid) group = 1
+    }
+    END {
+      if (!seen) exit 1
+      print leader ? "alive" : group ? "survivors" : "dead"
+    }'
+fi`;
+
 export function buildTailMonitorCommand(logFile: string, pid: number, outputOffset = 0): string {
   const offset = Number.isSafeInteger(outputOffset) && outputOffset > 0 ? outputOffset : 0;
   const monitorInner = [
@@ -147,12 +190,12 @@ export function buildTailMonitorCommand(logFile: string, pid: number, outputOffs
       ? 'tail -n +1 -F "$LOGFILE" 2>/dev/null &'
       : `tail -c +${offset + 1} -F "$LOGFILE" 2>/dev/null &`,
     'TAILPID=$!',
-    'while [ -d "/proc/$PID" ]; do sleep 1; done',
+    `while ${processAlive("$PID")}; do sleep 1; done`,
     'sleep 1',
     'kill "$TAILPID" 2>/dev/null || true',
     'wait "$TAILPID" 2>/dev/null || true',
   ].join("\n");
-  return `sh -c ${shellQuote(monitorInner)} -- ${shellQuote(logFile)} ${shellQuote(String(pid))}`;
+  return `sh -c ${shellQuote(monitorInner)} _ ${shellQuote(logFile)} ${shellQuote(String(pid))}`;
 }
 
 /** Sentinel exit code: SSH monitoring was lost but the nohup process likely continues on the remote. */
@@ -1144,8 +1187,8 @@ export class SSHConnectionManager {
   }
 
   /**
-   * Only reports a cancel once the stop command reached the host. Otherwise the
-   * command is still running, so the caller gets what it needs to reconnect.
+   * Only confirm cancellation once the remote process group is gone.
+   * Keep the monitoring information when the stop cannot be verified.
    */
   private async stopPersistentCommand(
     conn: Client,
@@ -1158,13 +1201,13 @@ export class SSHConnectionManager {
     }
     return {
       stdout,
-      stderr: "SSH connection lost before the stop command reached the host. The process continues on the remote system under nohup.",
+      stderr: "Could not confirm that the remote process group stopped. The operation may still be running.",
       exitCode: EXIT_MONITORING_LOST,
       persistentInfo: info,
     };
   }
 
-  /** Returns false when the stop command could not be delivered to the host. */
+  /** A failed signal or an inconclusive process listing must preserve the remote files. */
   private async cancelPersistentCommand(
     conn: Client,
     info: PersistentCommandInfo
@@ -1176,15 +1219,20 @@ export class SSHConnectionManager {
       `PID=${shellQuote(String(info.pid))}`,
       `EXITFILE=${shellQuote(info.exitFile)}`,
       `LOGFILE=${shellQuote(info.logFile)}`,
-      'kill -TERM "-$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true',
+      'case "$PID" in ""|0|1|*[!0-9]*) exit 1 ;; esac',
+      // Check the whole group even after its leader exits. Never acknowledge
+      // cancellation while a surviving child can still write to the system.
+      `alive() { state=$(${PROCESS_GROUP_STATE}) || exit 1; [ "$state" != dead ]; }`,
+      'kill -TERM "-$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || exit 1',
       'i=0',
-      'while [ "$i" -lt 5 ] && [ -d "/proc/$PID" ]; do i=$((i + 1)); sleep 1; done',
-      '[ -d "/proc/$PID" ] && (kill -KILL "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true)',
+      'while [ "$i" -lt 5 ] && alive; do i=$((i + 1)); sleep 1; done',
+      'if alive; then kill -KILL "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || exit 1; sleep 1; fi',
+      'if alive; then exit 1; fi',
       'printf "%s" "130" > "$EXITFILE" 2>/dev/null || true',
       `rm -f "$LOGFILE" "$EXITFILE"${scriptCleanup}`,
     ].join("; ");
     const result = await this.runCommand(conn, cancelCommand, 10).catch(() => null);
-    return !!result && result.exitCode !== -1;
+    return result?.exitCode === 0;
   }
 
   private runTailMonitor(
@@ -1322,21 +1370,42 @@ export class SSHConnectionManager {
     const previousOutput = this.persistentOutput.get(info) ?? { bytes: 0, text: "" };
     // These checks report a dropped connection as an exit code, and an empty
     // answer must not be mistaken for a process that has already ended.
-    const monitoringLost = (): PersistentCommandResult => ({
+    const monitoringLost = (stderr = "SSH connection lost again during monitoring."): PersistentCommandResult => ({
       stdout: previousOutput.text,
-      stderr: "SSH connection lost again during monitoring.",
+      stderr,
       exitCode: EXIT_MONITORING_LOST,
       persistentInfo: info,
     });
 
-    // Check if the log file still exists (it won't if the server rebooted and /tmp was cleared)
     const checkLog = await this.runCommand(
       conn,
       `test -f "${info.logFile}" && echo "exists" || echo "gone"`,
       10
     );
-    if (checkLog.exitCode !== 0) return monitoringLost();
-    if (checkLog.stdout.trim() === "gone") {
+    const logState = checkLog.stdout.trim();
+    if (checkLog.exitCode !== 0 || !["exists", "gone"].includes(logState)) return monitoringLost();
+    const checkExit = logState === "exists" ? await this.runCommand(
+      conn,
+      `test -f "${info.exitFile}" && echo "exists" || echo "gone"`,
+      10
+    ) : null;
+    const exitState = checkExit?.stdout.trim() ?? "gone";
+    if ((checkExit && checkExit.exitCode !== 0) || !["exists", "gone"].includes(exitState)) return monitoringLost();
+
+    // A cancelled wrapper may have exited or written its result while a root
+    // child is still working. Do not infer a reboot or discard its files.
+    let leaderAlive = false;
+    if (options?.signal?.aborted || (logState === "exists" && exitState === "gone")) {
+      const probe = await this.runCommand(conn, `PID=${shellQuote(String(info.pid))}; ${PROCESS_GROUP_STATE}`, 10);
+      const state = probe.stdout.trim();
+      if (probe.exitCode !== 0 || (state !== "alive" && state !== "dead")) {
+        return monitoringLost("Could not confirm that the remote process group stopped. The operation may still be running.");
+      }
+      leaderAlive = state === "alive";
+      if (leaderAlive && (logState === "gone" || exitState === "exists")) return monitoringLost();
+    }
+
+    if (logState === "gone") {
       return {
         stdout: "",
         stderr: "Remote temp files no longer exist (server likely rebooted).",
@@ -1344,15 +1413,7 @@ export class SSHConnectionManager {
       };
     }
 
-    // Check if the exit file exists (process finished)
-    const checkExit = await this.runCommand(
-      conn,
-      `test -f "${info.exitFile}" && echo "exists" || echo "gone"`,
-      10
-    );
-    if (checkExit.exitCode !== 0) return monitoringLost();
-
-    if (checkExit.stdout.trim() === "exists") {
+    if (exitState === "exists") {
       // Process finished — read exit code and remaining output
       const exitCode = await this.readExitCode(conn, info);
       if (exitCode === null) return monitoringLost();
@@ -1388,15 +1449,7 @@ export class SSHConnectionManager {
       };
     }
 
-    // Process may still be running — check if PID is alive
-    const pidCheck = await this.runCommand(
-      conn,
-      `[ -d "/proc/${info.pid}" ] && echo "alive" || echo "dead"`,
-      10
-    );
-    if (pidCheck.exitCode !== 0) return monitoringLost();
-
-    if (pidCheck.stdout.trim() === "alive") {
+    if (leaderAlive) {
       // Re-attach tail monitor
       const tailResult = await this.runTailMonitor(
         conn,

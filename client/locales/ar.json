@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "يستخدم `dnf check-update --refresh` لفرض تحديث البيانات الوصفية أثناء فحوصات التحديث.",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "تحديث قواعد بيانات الحزم أثناء الفحوصات",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "تعطيل هذا يتخطى `pacman -Sy` ويستخدم بيانات المزامنة المحلية المخزنة فقط.",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "السماح بترقية البرنامج الثابت لـ pfSense",
+  "components.systemForm.pfSenseFirmwareWarning": "على pfSense، يُشغّل خيار ترقية الكل الأمر pfSense-upgrade -y حتى في المهام المجدولة. قد يُعاد تشغيل جدار الحماية وينقطع الاتصال بالشبكة.",
   "components.systemForm.refreshPackageIndexesDuringChecks": "تحديث فهارس الحزم أثناء الفحوصات",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "تعطيل هذا يتخطى `apk update` أثناء الفحوصات ويعرض التحديثات من حالة الفهرس المحلي الحالي فقط.",
   "components.systemForm.reviewAllFetchedHostKeys": "راجع كل مفاتيح المضيف المجلبة وعددها {count} أدناه. يجب أن يطابق كل واحد ما تتوقعه قبل اعتماده.",

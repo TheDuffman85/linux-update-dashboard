@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "Verwendet `dnf check-update --refresh`, um während Update-Prüfungen eine Metadatenaktualisierung zu erzwingen.",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "Paketdatenbanken während Prüfungen aktualisieren",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "Beim Deaktivieren wird der `pacman -Sy`-Aktualisierungsschritt übersprungen und nur lokal zwischengespeicherte Sync-Daten verwendet.",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "pfSense-Firmware-Upgrades erlauben",
+  "components.systemForm.pfSenseFirmwareWarning": "Auf pfSense führt „Alle aktualisieren“ auch bei geplanten Vorgängen pfSense-upgrade -y aus. Die Firewall kann neu starten und den Netzwerkzugriff unterbrechen.",
   "components.systemForm.refreshPackageIndexesDuringChecks": "Paketindizes während Prüfungen aktualisieren",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "Beim Deaktivieren wird `apk update` während Prüfungen übersprungen und Updates werden nur aus dem aktuellen lokalen Indexstand aufgelistet.",
   "components.systemForm.reviewAllFetchedHostKeys": "Prüfe unten alle {count} abgerufenen Hostschlüssel. Jeder muss deinen Erwartungen entsprechen, bevor du ihn genehmigst.",

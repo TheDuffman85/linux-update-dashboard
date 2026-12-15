@@ -16,6 +16,12 @@ import {
 
 const TOKEN = "ghp_exampleTokenValue1234567890";
 
+// Inspect the script as sh receives it, after the login-shell transport.
+function remoteScript(command: string): string {
+  const match = /printf %s ([A-Za-z0-9+/=]+) \| base64 -d/.exec(command);
+  return match ? Buffer.from(match[1], "base64").toString() : command;
+}
+
 function fakeExec() {
   const stream = new EventEmitter() as EventEmitter & {
     stderr: EventEmitter;
@@ -133,8 +139,9 @@ describe("SSHConnectionManager.runCommand with secrets", () => {
     );
 
     expect(result.exitCode).toBe(0);
-    expect(calls[0].command).toContain("IFS= read -r DEBGET_TOKEN");
+    expect(remoteScript(calls[0].command)).toContain("IFS= read -r DEBGET_TOKEN");
     expect(calls[0].command).not.toContain(TOKEN);
+    expect(remoteScript(calls[0].command)).not.toContain(TOKEN);
     expect(calls[0].stdin).toBe(`${TOKEN}\nsudo-pass\n`);
   });
 
@@ -205,7 +212,7 @@ describe("a persistent command whose monitor loses its connection mid-secret", (
       stream.close = () => {};
       stream.end = () => {};
       callback(null, stream);
-      if (command.includes("mktemp")) {
+      if (remoteScript(command).includes("mktemp")) {
         queueMicrotask(() => {
           stream.emit("data", Buffer.from(LAUNCH_LINE));
           stream.emit("close", 0);
@@ -228,7 +235,7 @@ describe("a persistent command whose monitor loses its connection mid-secret", (
       if (command.includes(INFO.exitFile) && command.startsWith("test -f")) {
         return { stdout: state.finished ? "exists\n" : "gone\n", stderr: "", exitCode: 0 };
       }
-      if (command.startsWith("[ -d")) return { stdout: "alive\n", stderr: "", exitCode: 0 };
+      if (command.includes("kill -0")) return { stdout: "alive\n", stderr: "", exitCode: 0 };
       if (command.startsWith("cat ") && command.includes(INFO.exitFile)) return { stdout: "0", stderr: "", exitCode: 0 };
       if (command.startsWith("cat ") && command.includes(INFO.logFile)) {
         if (state.failLogRead) return { stdout: "", stderr: "SSH connection closed", exitCode: -1 };
@@ -325,7 +332,7 @@ test("never shows a secret whole when the monitor ends but the result cannot be 
     callback(null, stream);
     queueMicrotask(() => {
       // Setup prints the launch line; the monitor reads part of the secret and ends normally.
-      stream.emit("data", Buffer.from(command.includes("mktemp") ? LAUNCH_LINE : `token: ${TOKEN.slice(0, 10)}`));
+      stream.emit("data", Buffer.from(remoteScript(command).includes("mktemp") ? LAUNCH_LINE : `token: ${TOKEN.slice(0, 10)}`));
       stream.emit("close", 0);
     });
   };

@@ -335,6 +335,10 @@ const PACKAGE_MANAGER_CONFIG_KEYS: Record<
     { key: "refreshDatabasesOnCheck", descriptionKey: "pages.scripts.configDescription.refreshDatabasesOnCheck", description: "true unless database refresh is disabled" },
     { key: "autoHideKeptBackUpdates", descriptionKey: "pages.scripts.configDescription.autoHideKeptBackUpdates", description: "true when kept-back updates are auto-hidden" },
   ],
+  pkg: [
+    { key: "allowPfSenseFirmwareUpgrade", descriptionKey: "components.systemForm.allowPfSenseFirmwareUpgrade", description: "true when Upgrade all may install pfSense firmware" },
+    { key: "autoHideKeptBackUpdates", descriptionKey: "pages.scripts.configDescription.autoHideKeptBackUpdates", description: "true when locked updates are auto-hidden" },
+  ],
   apk: [
     { key: "refreshIndexesOnCheck", descriptionKey: "pages.scripts.configDescription.refreshIndexesOnCheck", description: "true unless index refresh is disabled" },
     { key: "autoHideKeptBackUpdates", descriptionKey: "pages.scripts.configDescription.autoHideKeptBackUpdates", description: "true when kept-back updates are auto-hidden" },

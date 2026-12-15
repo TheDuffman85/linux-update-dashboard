@@ -688,7 +688,9 @@ describe("script service", () => {
     expect(formattedRebootGuard).toContain("pvesh get /cluster/tasks");
     expect(formattedRebootGuard).toContain("Sudoers-relevant command: pvesh get /cluster/tasks --output-format json");
     expect(formattedReboot).toContain("Sudoers-relevant command: reboot");
-    expect(formattedReboot).toContain('if [ "$(id -u)" = "0" ]; then\n  reboot\nelif command -v sudo > /dev/null 2>&1; then');
+    expect(formattedReboot).toContain("sudo -S -p '' /sbin/shutdown -r now");
+    expect(formattedReboot).toContain("sudo -S -p '' /etc/rc.reboot");
+    expect(formattedReboot).toContain('if [ "$(id -u)" = "0" ]; then\n    reboot\n  elif command -v sudo > /dev/null 2>&1; then');
   });
 
   test("resolves per-system custom script overrides before built-ins", () => {

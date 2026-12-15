@@ -11,6 +11,7 @@ const DETECTION_COMMANDS: PackageManagerDetectionCommand[] = [
   { name: "dnf", command: "command -v dnf >/dev/null 2>&1 && echo 'found'" },
   { name: "yum", command: "command -v yum >/dev/null 2>&1 && echo 'found'" },
   { name: "pacman", command: "command -v pacman >/dev/null 2>&1 && echo 'found'" },
+  { name: "pkg", command: '[ "$(uname -s)" = FreeBSD ] && [ -x /usr/local/sbin/pkg ] && echo found' },
   { name: "apk", command: "command -v apk >/dev/null 2>&1 && echo 'found'" },
   { name: "flatpak", command: "command -v flatpak >/dev/null 2>&1 && echo 'found'" },
   { name: "snap", command: "command -v snap >/dev/null 2>&1 && echo 'found'" },

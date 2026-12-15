@@ -1,5 +1,7 @@
 # Docker test systems
 
+The [FreeBSD pkg fixture](../../scripts/freebsd/README.md) runs separately in QEMU.
+
 Run the commands below from the [repository root](../../README.md#development). The [Compose file](docker-compose.yml) defines the test containers and their ports.
 
 `./run.sh test` stops running services, builds and starts 19 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. For a dashboard running on the host, use `localhost` and the matching SSH port. From a container, use `host.docker.internal` or the Docker bridge gateway on Linux.

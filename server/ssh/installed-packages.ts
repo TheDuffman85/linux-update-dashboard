@@ -182,6 +182,10 @@ const BUILTIN_INSTALLED_PACKAGE_DEFINITIONS: Record<string, BuiltinInstalledPack
     command: "LC_ALL=C pacman -Qi 2>/dev/null",
     parse: parsePacmanPackages,
   },
+  pkg: {
+    command: "/usr/local/sbin/pkg query '%n\t%v\t%q\t%R\t%c'",
+    parse: (stdout) => parseTabularPackages("pkg", stdout, { repositoryIndex: 3, summaryIndex: 4 }),
+  },
   apk: {
     command: "apk list --installed 2>/dev/null",
     parse: parseApkPackages,

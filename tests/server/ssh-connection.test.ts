@@ -20,6 +20,14 @@ describe("wrapRemoteCommand", () => {
     );
   });
 
+  test("transports multiline scripts without csh quoting or history expansion", () => {
+    const script = "echo 'first!'\nread value\necho \"$value\"";
+    const wrapped = wrapRemoteCommand(script);
+    expect(wrapped).not.toMatch(/[!\r\n]/);
+    const payload = /printf %s ([A-Za-z0-9+/=]+) /.exec(wrapped);
+    expect(Buffer.from(payload?.[1] ?? "", "base64").toString()).toContain(script);
+  });
+
   test("does not invoke a login shell that would source profile files", () => {
     expect(wrapRemoteCommand("echo ok")).not.toContain("sh -lc");
   });
@@ -139,7 +147,8 @@ describe("buildTailMonitorCommand", () => {
     const cmd = buildTailMonitorCommand("/tmp/ludash_abc.log", 1234);
 
     expect(cmd).toContain('tail -n +1 -F "$LOGFILE" 2>/dev/null &');
-    expect(cmd).toContain('while [ -d "/proc/$PID" ]; do sleep 1; done');
+    expect(cmd).toContain('while kill -0 "$PID"');
+    expect(cmd).toContain(" _ '/tmp/ludash_abc.log' '1234'");
     expect(cmd).toContain('kill "$TAILPID" 2>/dev/null || true');
     expect(cmd).not.toContain("tail --pid=");
     expect(cmd).not.toContain("&;");
