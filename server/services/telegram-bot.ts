@@ -16,6 +16,14 @@ import {
   resolveTelegramCommandToken,
   type TelegramConfig,
 } from "./notifications/telegram";
+import {
+  getTelegramBotStatus,
+  isInvalidTelegramTokenStatus,
+  retainTelegramBotStatuses,
+  setTelegramBotStatus,
+  TELEGRAM_INVALID_TOKEN_MESSAGE,
+  type TelegramBotStatus,
+} from "./notifications/telegram-bot-status";
 import { formatUpdateCounts } from "./notifications/presentation";
 import { getCurrentAppVersionInfo } from "./app-update-service";
 import {
@@ -28,6 +36,8 @@ const TELEGRAM_TYPE = "telegram";
 const LINK_TTL_MS = 10 * 60_000;
 const CONFIRM_TTL_MS = 5 * 60_000;
 const POLL_TIMEOUT_SECONDS = 30;
+const POLL_RETRY_MIN_MS = 5_000;
+const POLL_RETRY_MAX_MS = 5 * 60_000;
 const MAX_MESSAGE_LENGTH = 3500;
 const JOB_POLL_INTERVAL_MS = 2000;
 const JOB_POLL_ATTEMPTS = 300;
@@ -100,6 +110,17 @@ interface TelegramUpdate {
 interface WorkerState {
   stop: boolean;
   offset: number;
+  /** Until when Telegram asked not to be called again (429). */
+  holdUntil: number;
+  /** Ends the current wait between two polls early. */
+  wake?: () => void;
+}
+
+interface TelegramApiBody<T = unknown> {
+  ok?: boolean;
+  result?: T;
+  description?: string;
+  parameters?: { retry_after?: number };
 }
 
 interface AllowedSystem {
@@ -135,6 +156,19 @@ class DashboardApiError extends Error {
     super(message);
     this.name = "DashboardApiError";
     this.status = status;
+  }
+}
+
+class TelegramApiError extends Error {
+  status: number;
+  retryAfterMs: number;
+
+  constructor(method: string, status: number, body: TelegramApiBody | null) {
+    super(body?.description || `Telegram ${method} failed (${status})`);
+    this.name = "TelegramApiError";
+    this.status = status;
+    const retryAfter = body?.parameters?.retry_after;
+    this.retryAfterMs = typeof retryAfter === "number" && retryAfter > 0 ? retryAfter * 1000 : 0;
   }
 }
 
@@ -236,9 +270,9 @@ async function syncBotCommands(botToken: string): Promise<void> {
   const res = await telegramApi(botToken, "setMyCommands", {
     commands: TELEGRAM_COMMANDS,
   });
-  const body = await res.json().catch(() => null) as { ok?: boolean; description?: string } | null;
+  const body = await res.json().catch(() => null) as TelegramApiBody | null;
   if (!res.ok || !body?.ok) {
-    throw new Error(body?.description || `Telegram setMyCommands failed (${res.status})`);
+    throw new TelegramApiError("setMyCommands", res.status, body);
   }
 }
 
@@ -276,9 +310,9 @@ async function answerCallback(botToken: string, callbackId: string, text?: strin
 
 async function getBotUsername(botToken: string): Promise<string> {
   const res = await telegramApi(botToken, "getMe");
-  const body = await res.json().catch(() => null) as { ok?: boolean; result?: { username?: string }; description?: string } | null;
+  const body = await res.json().catch(() => null) as TelegramApiBody<{ username?: string }> | null;
   if (!res.ok || !body?.ok || !body.result?.username) {
-    throw new Error(body?.description || `Telegram getMe failed (${res.status})`);
+    throw new TelegramApiError("getMe", res.status, body);
   }
   return body.result.username;
 }
@@ -515,7 +549,51 @@ function stopWorker(botToken: string): void {
   const worker = workers.get(botToken);
   if (!worker) return;
   worker.stop = true;
+  worker.wake?.();
   workers.delete(botToken);
+}
+
+function waitForNextPoll(state: WorkerState, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      state.wake = undefined;
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    state.wake = finish;
+  });
+}
+
+function isInvalidTokenError(error: unknown): boolean {
+  return error instanceof TelegramApiError && isInvalidTelegramTokenStatus(error.status);
+}
+
+function describeChannels(botToken: string): string {
+  return getTelegramRows()
+    .filter((row) => row.enabled === 1 && resolveTelegramBotToken(parseConfig(row.config)) === botToken)
+    .map((row) => row.name)
+    .join(", ");
+}
+
+/** Stops using a token that Telegram rejects. Logged once, until the token works again. */
+function markTokenInvalid(botToken: string, error: unknown): void {
+  stopWorker(botToken);
+  if (getTelegramBotStatus(botToken) === "invalid-token") return;
+  setTelegramBotStatus(botToken, "invalid-token");
+  logger.error("Telegram rejected the bot token, polling stopped", {
+    notification: describeChannels(botToken) || undefined,
+    error: String(error),
+    fix: "Copy the current token from @BotFather and save it in the Telegram notification.",
+  });
+}
+
+function markTokenAccepted(botToken: string): void {
+  const status = getTelegramBotStatus(botToken);
+  // Only polling can tell whether a conflict or an outage is over.
+  if (status === undefined || status === "invalid-token") {
+    setTelegramBotStatus(botToken, "ok");
+  }
 }
 
 async function handleLinkStart(
@@ -1781,28 +1859,81 @@ async function processUpdate(botToken: string, update: TelegramUpdate): Promise<
   await handleCommandMessage(botToken, chatId, message);
 }
 
+async function fetchUpdates(botToken: string, offset: number): Promise<TelegramUpdate[]> {
+  const res = await telegramApi(botToken, "getUpdates", {
+    offset,
+    timeout: POLL_TIMEOUT_SECONDS,
+    allowed_updates: ["message", "callback_query"],
+  });
+  const body = await res.json().catch(() => null) as TelegramApiBody<TelegramUpdate[]> | null;
+  if (!res.ok || !body?.ok || !Array.isArray(body.result)) {
+    throw new TelegramApiError("getUpdates", res.status, body);
+  }
+  return body.result;
+}
+
 async function runWorker(botToken: string, state: WorkerState): Promise<void> {
+  let failures = 0;
+  let loggedFailure: string | null = null;
+
   while (!state.stop) {
+    let updates: TelegramUpdate[];
     try {
-      const res = await telegramApi(botToken, "getUpdates", {
-        offset: state.offset,
-        timeout: POLL_TIMEOUT_SECONDS,
-        allowed_updates: ["message", "callback_query"],
-      });
-      const body = await res.json().catch(() => null) as { ok?: boolean; result?: TelegramUpdate[]; description?: string } | null;
-      if (!res.ok || !body?.ok || !Array.isArray(body.result)) {
-        throw new Error(body?.description || `Telegram getUpdates failed (${res.status})`);
+      updates = await fetchUpdates(botToken, state.offset);
+    } catch (error) {
+      // A stopped worker's last poll says nothing about the bot's current state.
+      if (state.stop) return;
+      if (isInvalidTokenError(error)) {
+        markTokenInvalid(botToken, error);
+        return;
       }
 
-      for (const update of body.result) {
-        if (typeof update.update_id === "number") {
-          state.offset = update.update_id + 1;
-        }
-        await processUpdate(botToken, update);
+      const httpStatus = error instanceof TelegramApiError ? error.status : null;
+      const status: TelegramBotStatus = httpStatus === 409 ? "conflict" : "unreachable";
+      setTelegramBotStatus(botToken, status);
+
+      const retryAfterMs = error instanceof TelegramApiError ? error.retryAfterMs : 0;
+      const delayMs = Math.max(
+        Math.min(POLL_RETRY_MIN_MS * 2 ** failures, POLL_RETRY_MAX_MS),
+        retryAfterMs,
+      );
+      failures += 1;
+      state.holdUntil = retryAfterMs > 0 ? Date.now() + retryAfterMs : 0;
+
+      // Repeats of the same failure are not logged again.
+      const failure = `${status}:${httpStatus ?? "network"}`;
+      if (failure !== loggedFailure) {
+        loggedFailure = failure;
+        logger.error("Telegram polling failed, retrying with increasing delays", {
+          notification: describeChannels(botToken) || undefined,
+          error: String(error),
+          fix: status === "conflict"
+            ? "Another app or instance is using this bot. Use a separate bot for each instance."
+            : undefined,
+        });
       }
-    } catch (error) {
-      logger.error("Telegram polling failed", { error: String(error) });
-      await sleep(5_000);
+      await waitForNextPoll(state, delayMs);
+      continue;
+    }
+
+    if (!state.stop) setTelegramBotStatus(botToken, "ok");
+    if (loggedFailure) {
+      logger.info("Telegram polling recovered", {
+        notification: describeChannels(botToken) || undefined,
+      });
+    }
+    failures = 0;
+    loggedFailure = null;
+
+    for (const update of updates) {
+      if (typeof update.update_id === "number") {
+        state.offset = update.update_id + 1;
+      }
+      try {
+        await processUpdate(botToken, update);
+      } catch (error) {
+        logger.error("Telegram update handling failed", { error: String(error) });
+      }
     }
   }
 }
@@ -1822,15 +1953,28 @@ export async function sync(): Promise<void> {
       stopWorker(token);
     }
   }
+  retainTelegramBotStatuses(activeTokens);
 
   for (const token of activeTokens) {
     try {
       await syncBotCommands(token);
+      markTokenAccepted(token);
     } catch (error) {
+      if (isInvalidTokenError(error)) {
+        markTokenInvalid(token, error);
+        continue;
+      }
       logger.error("Telegram command menu sync failed", { error: String(error) });
     }
-    if (workers.has(token)) continue;
-    const state: WorkerState = { stop: false, offset: 0 };
+    if (!started) return;
+
+    const worker = workers.get(token);
+    if (worker) {
+      // A change may have fixed the problem, so do not sit out a long retry delay.
+      if (worker.holdUntil <= Date.now()) worker.wake?.();
+      continue;
+    }
+    const state: WorkerState = { stop: false, offset: 0, holdUntil: 0 };
     workers.set(token, state);
     void runWorker(token, state);
   }
@@ -1897,8 +2041,19 @@ export async function createBindingLink(notificationId: number, actorUserId: num
     throw new Error("Telegram bot token must be configured before linking a chat");
   }
 
+  let botUsername: string;
+  try {
+    botUsername = await getBotUsername(botToken);
+  } catch (error) {
+    if (isInvalidTokenError(error)) {
+      markTokenInvalid(botToken, error);
+      throw new Error(TELEGRAM_INVALID_TOKEN_MESSAGE);
+    }
+    if (error instanceof TelegramApiError) throw error;
+    throw new Error("Telegram could not be reached. Check this server's internet connection and try again.");
+  }
+  markTokenAccepted(botToken);
   await syncBotProfilePhoto(botToken);
-  const botUsername = await getBotUsername(botToken);
   const nonce = crypto.randomUUID().replace(/-/g, "");
   const expiresAt = Date.now() + LINK_TTL_MS;
   linkRequests.set(nonce, {
@@ -1914,6 +2069,8 @@ export async function createBindingLink(notificationId: number, actorUserId: num
     chatBindingStatus: "pending",
   };
   writeTelegramConfig(notificationId, nextConfig);
+  // The chat is linked by polling, which may have stopped or be waiting to retry.
+  await sync();
 
   return {
     url: `https://t.me/${botUsername}?start=${nonce}`,
@@ -1973,6 +2130,7 @@ function resetTestingState(): void {
   linkRequests.clear();
   pendingConfirmations.clear();
   syncedProfilePhotos.clear();
+  retainTelegramBotStatuses(new Set());
   botProfilePhotoPath = undefined;
 }
 

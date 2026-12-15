@@ -102,6 +102,17 @@ describe("list page search", () => {
     expect(filterBySearch(items, " \t ", () => { throw new Error("Empty queries should not inspect fields"); })).toBe(items);
   });
 
+  test("the notification list says how to fix a Telegram channel that cannot deliver", () => {
+    const telegram = { ...notifications[0], type: "telegram", config: { telegramBotToken: "(stored)", botStatus: "invalid-token" } };
+    state.notificationPage = true;
+    state.items = [telegram];
+    expect(renderToStaticMarkup(<Notifications />)).toContain("Telegram rejected the saved bot token.");
+    state.items = [{ ...telegram, config: { telegramBotToken: "(stored)", botStatus: "ok" } }];
+    expect(renderToStaticMarkup(<Notifications />)).toContain("No chat linked yet.");
+    state.items = [{ ...telegram, config: { telegramBotToken: "(stored)", botStatus: "ok", chatId: "42" } }];
+    expect(renderToStaticMarkup(<Notifications />)).not.toContain("No chat linked yet.");
+  });
+
   for (const [Page, items, label, noun, emptyMessage] of [
     [Credentials, credentials, "Search credentials", "credentials", "No reusable credentials yet"],
     [Schedules, schedules, "Search schedules", "schedules", "No schedules configured yet"],

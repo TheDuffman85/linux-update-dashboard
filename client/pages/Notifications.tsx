@@ -18,6 +18,7 @@ import {
   useTestNotification,
   useTestNotificationConfig,
   useUnlinkTelegramChat,
+  getTelegramIssue,
   readEmailAllowInsecureTls,
   readEmailTlsMode,
   type EmailTlsMode,
@@ -25,6 +26,7 @@ import {
   type NotificationConfig,
   type MqttConfig,
   type TelegramConfig,
+  type TelegramIssue,
   type WebhookConfig,
   type WebhookField,
 } from "../lib/notifications";
@@ -56,6 +58,13 @@ const TELEGRAM_BINDING_STATUS_LABELS: Record<string, string> = {
   unbound: "pages.notifications.telegram.status.notLinked",
   pending: "pages.notifications.telegram.status.linkPending",
   bound: "pages.notifications.telegram.status.linked",
+};
+const TELEGRAM_ISSUE_LABELS: Record<TelegramIssue, string> = {
+  missingToken: "pages.notifications.telegram.issue.missingToken",
+  invalidToken: "pages.notifications.telegram.issue.invalidToken",
+  conflict: "pages.notifications.telegram.issue.conflict",
+  unreachable: "pages.notifications.telegram.issue.unreachable",
+  notLinked: "pages.notifications.telegram.issue.notLinked",
 };
 const TELEGRAM_COMMAND_TOKEN_STATUS_LABELS: Record<string, string> = {
   "not-required": "pages.notifications.telegram.tokenStatus.notRequired",
@@ -258,6 +267,7 @@ function buildDuplicateNotification(channel: NotificationChannel, t: Translate):
     delete config.commandTokenCreatedAt;
     delete config.commandTokenLastUsedAt;
     delete config.commandTokenExpiresAt;
+    delete config.botStatus;
     config.chatBindingStatus = "unbound";
   }
 
@@ -622,6 +632,23 @@ function describeDelivery(
   return `${channel.lastDeliveryStatus}${code}${when ? ` at ${when}` : ""}${message}`;
 }
 
+function telegramIssueClass(issue: TelegramIssue): string {
+  return issue === "invalidToken" || issue === "missingToken"
+    ? "text-red-600 dark:text-red-400"
+    : "text-amber-700 dark:text-amber-300";
+}
+
+function TelegramIssueHint({ channel }: { channel: NotificationChannel }) {
+  const { t } = useI18n();
+  const issue = getTelegramIssue(channel);
+  if (!issue) return null;
+  return (
+    <div className={`max-w-md text-xs ${telegramIssueClass(issue)}`}>
+      {t(TELEGRAM_ISSUE_LABELS[issue])}
+    </div>
+  );
+}
+
 function isLoopbackOrPrivateHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host === "localhost" || host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
@@ -820,6 +847,7 @@ function NotificationForm({
   );
   const [telegramLinkUrl, setTelegramLinkUrl] = useState<string | null>(null);
   const [telegramLinkExpiresAt, setTelegramLinkExpiresAt] = useState<string | null>(null);
+  const telegramIssue = initial?.id ? getTelegramIssue(initial) : null;
   const persistedTelegramCommandsEnabled = initialTelegram.commandsEnabled === true;
   const showTelegramCommandToken = type === "telegram" && telegramCommandsEnabled;
   const telegramCommandStatusLabel =
@@ -1674,6 +1702,14 @@ function NotificationForm({
                   </button>
                 </div>
               </div>
+              {/* The open link below already says what to do next. */}
+              {telegramIssue && !(telegramIssue === "notLinked" && telegramLinkUrl) && (
+                <p role="status" className={`text-xs ${telegramIssueClass(telegramIssue)}`}>
+                  {t(telegramIssue === "notLinked"
+                    ? "pages.notifications.telegram.issue.notLinkedForm"
+                    : TELEGRAM_ISSUE_LABELS[telegramIssue])}
+                </p>
+              )}
               {!initial?.id && (
                 <p className={mutedTextClass}>
                   {t("pages.notifications.telegram.saveFirstToCreateLink")}
@@ -2357,8 +2393,12 @@ export default function Notifications() {
                       </span>
                       <div className="min-w-0">
                         <div className="truncate font-medium">{channel.name}</div>
+                        <TelegramIssueHint channel={channel} />
                         {describeDelivery(channel, formatDateTime) && (
-                          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          <div
+                            className="max-w-md truncate text-xs text-slate-500 dark:text-slate-400"
+                            title={describeDelivery(channel, formatDateTime) ?? undefined}
+                          >
                             {t("pages.notifications.lastDeliveryDelivery", {
                               delivery: describeDelivery(channel, formatDateTime) ?? "",
                             })}
