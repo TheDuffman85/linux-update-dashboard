@@ -1,0 +1,28 @@
+#!/bin/sh
+# Stands in for mailcow's update.sh: same arguments and exit codes, no containers.
+set -eu
+
+[ -f "$PWD/mailcow.conf" ] || exit 1
+if [ "$(id -u)" -ne 0 ]; then
+  echo "You need to be root"
+  exit 1
+fi
+
+git fetch --quiet origin
+case "${1:-}" in
+  --check)
+    if git merge-base --is-ancestor origin/master HEAD; then
+      echo "No updates available."
+      exit 3
+    fi
+    echo "Updated code is available."
+    ;;
+  --force)
+    git merge --quiet --no-ff -m "After update" origin/master
+    echo "Starting mailcow..."
+    ;;
+  *)
+    echo "Unsupported Mailcow fixture command: ${1:-}" >&2
+    exit 2
+    ;;
+esac

@@ -36,7 +36,7 @@ Fixtures pin older package versions from archived or local repositories while cu
 
 ## Custom package managers
 
-The custom package-manager container uses local npm/Python repositories and deterministic Docker Compose/Hermes command fixtures. Build it and run every example end to end with:
+The custom package-manager container uses local npm/Python repositories and deterministic Docker Compose/Hermes/Mailcow fixtures. Build it and run every example end to end with:
 
 ```bash
 docker compose -f docker/test-systems/docker-compose.yml up -d --build custom-package-managers

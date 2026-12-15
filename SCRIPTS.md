@@ -20,6 +20,16 @@ The dashboard protects scripts and package managers that are in use from deletio
 
 Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{service}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`. Installed-package regexes can also capture a one-line `summary`.
 
+### Mailcow
+
+The [Mailcow example](examples/mailcow-package-manager.json) updates [Mailcow](https://mailcow.email) with its own `update.sh`:
+
+- **Setup:** set `installPath` if Mailcow is not in `/opt/mailcow-dockerized`. Checks and updates need root or the rules from [Sudoers setup](#sudoers-setup). To verify the containers after an update, the SSH user must also be allowed to run Docker; otherwise the update ends with a warning.
+- **Downtime:** an update stops all Mailcow containers until it has finished. It only runs when an update is pending. Back up Mailcow first, for example with a [pre-upgrade script](#pre--and-post-upgrade-scripts).
+- **Major updates:** they are marked as kept back and not installed until you have read their release notes and set `approvedMajorUpdate` to the version, such as `2026-11`. `update.sh` asks about them when you run it by hand, but not in the forced mode that unattended updates need.
+- **Forced mode:** `update.sh --force` also deletes old Mailcow images and an unused Solr volume, resets a changed Git remote to the official repository, and can enable IPv6 in Docker's `daemon.json` and restart Docker.
+- **Hooks:** checks do not run Mailcow's `pre_update_hook.sh`; updates do.
+
 ## Package details
 
 The [package details view](README.md#package-details) runs the manager's lookup script on demand. Use `{{package}}` or `{{quotedPackage}}` for the selected package. Copies of built-in scripts must preserve the output format. Custom managers can use [secret config entries](#secret-config-entries) and return plain text.

@@ -41,7 +41,7 @@ describe("custom package manager examples", () => {
   test("example bundles import and their stable parser lines parse", () => {
     const bundles = loadExampleBundles();
     expect(bundles.map((bundle) => bundle.packageManager.name)).toEqual(
-      expect.arrayContaining(["docker-compose", "npm-global", "npm-project", "pip-user", "pip-venv", "pipx"]),
+      expect.arrayContaining(["docker-compose", "mailcow", "npm-global", "npm-project", "pip-user", "pip-venv", "pipx"]),
     );
 
     for (const bundle of bundles) {

@@ -1,0 +1,158 @@
+{
+  "format": "ludash.custom-package-manager.v1",
+  "exportedAt": "2026-12-15T14:00:00.000Z",
+  "packageManager": {
+    "name": "mailcow",
+    "label": "Mailcow",
+    "parserConfig": null,
+    "configEntries": [
+      {
+        "key": "installPath",
+        "description": "Absolute path of the mailcow-dockerized checkout that contains update.sh and mailcow.conf.",
+        "defaultValue": "/opt/mailcow-dockerized"
+      },
+      {
+        "key": "approvedMajorUpdate",
+        "description": "Newest major update that may be installed, such as 2026-11. Later major updates are held back until you have read their release notes and enter the version here.",
+        "defaultValue": ""
+      }
+    ]
+  },
+  "scripts": [
+    {
+      "name": "Check Mailcow Updates",
+      "description": "Runs update.sh --check and reports the installed and available Mailcow versions.",
+      "type": "package_manager",
+      "operation": "check_updates",
+      "pkgManager": "mailcow",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Check Mailcow updates",
+          "command": "install_path=\"{{config.installPath}}\"\ncase \"$install_path\" in\n  *[!A-Za-z0-9._/-]* | [!/]* | \"\")\n    echo \"installPath must be an absolute path without spaces: $install_path\" >&2\n    exit 2\n    ;;\nesac\ncd -P \"$install_path\" || exit 1\n# The checkout belongs to root, so git needs to be told to trust it.\nrepo() { git -c safe.directory=\"$PWD\" \"$@\"; }\nbranch=\"$(repo rev-parse --abbrev-ref HEAD)\" || exit 1\nstatus=0\nif [ -f pre_update_hook.sh ]; then\n  echo \"Comparing with git, because update.sh --check would run pre_update_hook.sh.\"\n  {{sudo:git -C {{config.installPath}} fetch origin}} || exit $?\n  if repo merge-base --is-ancestor \"origin/$branch\" HEAD; then status=3; fi\nelse\n  # Older versions exit with 2 after updating themselves and have to be started again.\n  for attempt in 1 2 3; do\n    status=0\n    {{sudo:{{config.installPath}}/update.sh --check}} || status=$?\n    [ \"$status\" -eq 2 ] || break\n  done\nfi\ncase \"$status\" in\n  0) ;;\n  3) exit 0 ;;\n  *)\n    echo \"update.sh --check failed with exit code $status.\" >&2\n    exit \"$status\"\n    ;;\nesac\necho\n# Updates add local merge commits, so the installed version is the newest upstream commit.\nbase=\"$(repo merge-base HEAD \"origin/$branch\")\" || exit 1\ncurrent=\"$(repo describe --tags --always \"$base\")\" || exit 1\nnext=\"$(repo describe --tags --always \"origin/$branch\")\" || exit 1\n[ \"$next\" != \"$current\" ] || next=newer-commits\n# update.sh --force skips the question that asks to read the release notes of a\n# major update, so hold those back until the version is approved.\nmajor=\"\"\nif [ \"$branch\" = \"master\" ]; then\n  major=\"$(repo show \"origin/$branch:_modules/scripts/core.sh\" 2>/dev/null |\n    sed -n '/MAJOR_VERSIONS=(/,/)/s/^[[:space:]]*\"\\([0-9][0-9A-Za-z.-]*\\)\".*/\\1/p' |\n    LC_ALL=C awk -v current=\"$current\" -v approved=\"{{config.approvedMajorUpdate}}\" \\\n      '($0 \"\") > (current \"\") && ($0 \"\") > (approved \"\")' | LC_ALL=C sort | tail -n 1)\"\nfi\nif [ -n \"$major\" ]; then\n  echo \"Major update $major is held back. Read https://github.com/mailcow/mailcow-dockerized/releases/tag/$major, then set approvedMajorUpdate to $major.\"\n  printf 'LUDASH_UPDATE mailcow %s %s major\\n' \"$current\" \"$next\"\nelse\n  printf 'LUDASH_UPDATE mailcow %s %s\\n' \"$current\" \"$next\"\nfi"
+        }
+      ],
+      "parserConfig": {
+        "parseStep": 0,
+        "successExitCodes": [
+          0
+        ],
+        "updateRegex": "^LUDASH_UPDATE\\s+(?<packageName>\\S+)\\s+(?<currentVersion>\\S+)\\s+(?<newVersion>\\S+)(?:\\s+major)?$",
+        "keptBackRegex": "\\smajor$"
+      },
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Detect Mailcow",
+      "description": "Checks whether installPath contains a Mailcow installation.",
+      "type": "package_manager",
+      "operation": "detect",
+      "pkgManager": "mailcow",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Detect Mailcow",
+          "command": "install_path=\"{{config.installPath}}\"\n[ -f \"$install_path/update.sh\" ] && [ -f \"$install_path/mailcow.conf\" ] && command -v git >/dev/null 2>&1 && echo found"
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "List Installed Mailcow",
+      "description": "Reports the installed Mailcow version for package inventory.",
+      "type": "package_manager",
+      "operation": "list_installed_packages",
+      "pkgManager": "mailcow",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "List installed Mailcow",
+          "command": "install_path=\"{{config.installPath}}\"\ncase \"$install_path\" in\n  *[!A-Za-z0-9._/-]* | [!/]* | \"\")\n    echo \"installPath must be an absolute path without spaces: $install_path\" >&2\n    exit 2\n    ;;\nesac\ncd -P \"$install_path\" || exit 1\n# The checkout belongs to root, so git needs to be told to trust it.\nrepo() { git -c safe.directory=\"$PWD\" \"$@\"; }\nbranch=\"$(repo rev-parse --abbrev-ref HEAD)\" || exit 1\n# Updates add local merge commits, so the installed version is the newest upstream commit.\nbase=\"$(repo merge-base HEAD \"origin/$branch\")\" || exit 1\ncurrent=\"$(repo describe --tags --always \"$base\")\" || exit 1\nprintf 'LUDASH_PACKAGE mailcow %s\\n' \"$current\""
+        }
+      ],
+      "parserConfig": {
+        "parseStep": 0,
+        "successExitCodes": [
+          0
+        ],
+        "installedPackageRegex": "^LUDASH_PACKAGE\\s+(?<packageName>\\S+)\\s+(?<currentVersion>\\S+)$"
+      },
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Show Mailcow",
+      "description": "Shows the Mailcow versions, the branch, and the changes of a pending update.",
+      "type": "package_manager",
+      "operation": "package_info",
+      "pkgManager": "mailcow",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Show Mailcow versions and pending changes",
+          "command": "install_path=\"{{config.installPath}}\"\ncase \"$install_path\" in\n  *[!A-Za-z0-9._/-]* | [!/]* | \"\")\n    echo \"installPath must be an absolute path without spaces: $install_path\" >&2\n    exit 2\n    ;;\nesac\ncd -P \"$install_path\" || exit 1\n# The checkout belongs to root, so git needs to be told to trust it.\nrepo() { git -c safe.directory=\"$PWD\" \"$@\"; }\nbranch=\"$(repo rev-parse --abbrev-ref HEAD)\" || exit 1\n# Updates add local merge commits, so the installed version is the newest upstream commit.\nbase=\"$(repo merge-base HEAD \"origin/$branch\")\" || exit 1\ncurrent=\"$(repo describe --tags --always \"$base\")\" || exit 1\nnext=\"$(repo describe --tags --always \"origin/$branch\")\" || exit 1\nprintf 'Name: %s\\n' {{quotedPackage}}\necho \"Version: $current\"\necho \"Available: $next\"\necho \"Branch: $branch\"\necho \"Homepage: https://mailcow.email\"\necho \"Release notes: https://github.com/mailcow/mailcow-dockerized/releases\"\necho\necho \"Pending changes as of the last check:\"\nrepo log --no-merges --date=short --format='%ad %s' \"HEAD..origin/$branch\""
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "sourceScriptId": null
+    },
+    {
+      "name": "Update Mailcow",
+      "description": "Runs update.sh --force when an update is pending, then verifies that the containers are running. All Mailcow containers are stopped during the update.",
+      "type": "package_manager",
+      "operation": "upgrade_all",
+      "pkgManager": "mailcow",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Update Mailcow",
+          "command": "install_path=\"{{config.installPath}}\"\ncase \"$install_path\" in\n  *[!A-Za-z0-9._/-]* | [!/]* | \"\")\n    echo \"installPath must be an absolute path without spaces: $install_path\" >&2\n    exit 2\n    ;;\nesac\ncd -P \"$install_path\" || exit 1\n# The checkout belongs to root, so git needs to be told to trust it.\nrepo() { git -c safe.directory=\"$PWD\" \"$@\"; }\nbranch=\"$(repo rev-parse --abbrev-ref HEAD)\" || exit 1\nremote=\"$(repo ls-remote --exit-code origin \"refs/heads/$branch\" | cut -f1)\"\nif [ -z \"$remote\" ]; then\n  echo \"Could not read branch $branch from the Mailcow repository.\" >&2\n  exit 1\nfi\nif [ \"$remote\" != \"$(repo rev-parse \"origin/$branch\")\" ]; then\n  {{sudo:git -C {{config.installPath}} fetch origin}} || exit $?\nfi\n# update.sh --force restarts every container even when nothing changed.\nif repo merge-base --is-ancestor \"origin/$branch\" HEAD; then\n  echo \"Mailcow is already up to date. The containers keep running.\"\n  exit 0\nfi\n# Updates add local merge commits, so the installed version is the newest upstream commit.\nbase=\"$(repo merge-base HEAD \"origin/$branch\")\" || exit 1\ncurrent=\"$(repo describe --tags --always \"$base\")\" || exit 1\n# update.sh --force skips the question that asks to read the release notes of a\n# major update, so hold those back until the version is approved.\nmajor=\"\"\nif [ \"$branch\" = \"master\" ]; then\n  major=\"$(repo show \"origin/$branch:_modules/scripts/core.sh\" 2>/dev/null |\n    sed -n '/MAJOR_VERSIONS=(/,/)/s/^[[:space:]]*\"\\([0-9][0-9A-Za-z.-]*\\)\".*/\\1/p' |\n    LC_ALL=C awk -v current=\"$current\" -v approved=\"{{config.approvedMajorUpdate}}\" \\\n      '($0 \"\") > (current \"\") && ($0 \"\") > (approved \"\")' | LC_ALL=C sort | tail -n 1)\"\nfi\nif [ -n \"$major\" ]; then\n  echo \"Major update $major is held back, so Mailcow was not updated. Read https://github.com/mailcow/mailcow-dockerized/releases/tag/$major, then set approvedMajorUpdate to $major.\"\n  exit 0\nfi\n# Older versions exit with 2 after updating themselves, before they stop any\n# container, and have to be started again.\nfor attempt in 1 2 3; do\n  status=0\n  {{sudo:{{config.installPath}}/update.sh --force}} || status=$?\n  [ \"$status\" -eq 2 ] || break\ndone\nif [ \"$status\" -ne 0 ]; then\n  echo \"update.sh failed with exit code $status. Mailcow may be stopped; check it with docker compose ps in $PWD.\" >&2\n  exit \"$status\"\nfi\n# update.sh also exits with 0 when the merge or the start of the containers failed.\nif ! repo merge-base --is-ancestor \"origin/$branch\" HEAD; then\n  echo \"update.sh finished, but the new version is not installed. Check the output above.\" >&2\n  exit 1\nfi\ncompose() {\n  if docker compose version >/dev/null 2>&1; then docker compose \"$@\"; else docker-compose \"$@\"; fi\n}\n# Compare with the services in the Compose files, because a container that could\n# not be created does not show up in docker ps. Services without replicas are off.\nenabled='.services | to_entries[] | select((.value.deploy.replicas // .value.scale // 1) != 0)'\nif [ -r mailcow.conf ]; then\n  expected=\"$(compose config --format json | jq -r \"$enabled | .key\")\" || expected=\"\"\nelse\n  # Only root can read mailcow.conf, so list the services without its values.\n  expected=\"$(compose --env-file /dev/null config --no-interpolate --format json |\n    jq -r \"$enabled | select(.value.profiles == null) | .key\")\" || expected=\"\"\nfi\nif [ -z \"$expected\" ] || ! running=\"$(docker ps --filter \"label=com.docker.compose.project.working_dir=$PWD\" \\\n  --filter label=com.docker.compose.oneoff=False --filter status=running \\\n  --format '{''{.Label \"com.docker.compose.service\"}''}')\"; then\n  echo \"Could not verify the Mailcow containers, because the SSH user cannot run docker or read the Compose files.\"\n  exit 0\nfi\nmissing=\"\"\nfor service in $expected; do\n  printf '%s\\n' \"$running\" | grep -qxF -- \"$service\" || missing=\"$missing $service\"\ndone\nif [ -n \"$missing\" ]; then\n  echo \"Mailcow was updated, but these services are not running:$missing\" >&2\n  exit 1\nfi\necho \"All Mailcow services are running.\""
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "outputRules": [
+        {
+          "exitCodes": [
+            0
+          ],
+          "match": "^Could not verify the Mailcow containers",
+          "outcome": "warning",
+          "message": "Mailcow was updated, but the dashboard could not verify that its containers started. Allow the SSH user to run docker."
+        }
+      ],
+      "sourceScriptId": null
+    },
+    {
+      "name": "Update Selected Mailcow Package",
+      "description": "Updates Mailcow when mailcow is selected from the update list.",
+      "type": "package_manager",
+      "operation": "upgrade_selected",
+      "pkgManager": "mailcow",
+      "isDefault": true,
+      "steps": [
+        {
+          "label": "Update Mailcow",
+          "command": "case \"{{package}}\" in\n  mailcow) ;;\n  *)\n    echo \"Unsupported Mailcow package selection: {{package}}\" >&2\n    exit 2\n    ;;\nesac\ninstall_path=\"{{config.installPath}}\"\ncase \"$install_path\" in\n  *[!A-Za-z0-9._/-]* | [!/]* | \"\")\n    echo \"installPath must be an absolute path without spaces: $install_path\" >&2\n    exit 2\n    ;;\nesac\ncd -P \"$install_path\" || exit 1\n# The checkout belongs to root, so git needs to be told to trust it.\nrepo() { git -c safe.directory=\"$PWD\" \"$@\"; }\nbranch=\"$(repo rev-parse --abbrev-ref HEAD)\" || exit 1\nremote=\"$(repo ls-remote --exit-code origin \"refs/heads/$branch\" | cut -f1)\"\nif [ -z \"$remote\" ]; then\n  echo \"Could not read branch $branch from the Mailcow repository.\" >&2\n  exit 1\nfi\nif [ \"$remote\" != \"$(repo rev-parse \"origin/$branch\")\" ]; then\n  {{sudo:git -C {{config.installPath}} fetch origin}} || exit $?\nfi\n# update.sh --force restarts every container even when nothing changed.\nif repo merge-base --is-ancestor \"origin/$branch\" HEAD; then\n  echo \"Mailcow is already up to date. The containers keep running.\"\n  exit 0\nfi\n# Updates add local merge commits, so the installed version is the newest upstream commit.\nbase=\"$(repo merge-base HEAD \"origin/$branch\")\" || exit 1\ncurrent=\"$(repo describe --tags --always \"$base\")\" || exit 1\n# update.sh --force skips the question that asks to read the release notes of a\n# major update, so hold those back until the version is approved.\nmajor=\"\"\nif [ \"$branch\" = \"master\" ]; then\n  major=\"$(repo show \"origin/$branch:_modules/scripts/core.sh\" 2>/dev/null |\n    sed -n '/MAJOR_VERSIONS=(/,/)/s/^[[:space:]]*\"\\([0-9][0-9A-Za-z.-]*\\)\".*/\\1/p' |\n    LC_ALL=C awk -v current=\"$current\" -v approved=\"{{config.approvedMajorUpdate}}\" \\\n      '($0 \"\") > (current \"\") && ($0 \"\") > (approved \"\")' | LC_ALL=C sort | tail -n 1)\"\nfi\nif [ -n \"$major\" ]; then\n  echo \"Major update $major is held back, so Mailcow was not updated. Read https://github.com/mailcow/mailcow-dockerized/releases/tag/$major, then set approvedMajorUpdate to $major.\"\n  exit 0\nfi\n# Older versions exit with 2 after updating themselves, before they stop any\n# container, and have to be started again.\nfor attempt in 1 2 3; do\n  status=0\n  {{sudo:{{config.installPath}}/update.sh --force}} || status=$?\n  [ \"$status\" -eq 2 ] || break\ndone\nif [ \"$status\" -ne 0 ]; then\n  echo \"update.sh failed with exit code $status. Mailcow may be stopped; check it with docker compose ps in $PWD.\" >&2\n  exit \"$status\"\nfi\n# update.sh also exits with 0 when the merge or the start of the containers failed.\nif ! repo merge-base --is-ancestor \"origin/$branch\" HEAD; then\n  echo \"update.sh finished, but the new version is not installed. Check the output above.\" >&2\n  exit 1\nfi\ncompose() {\n  if docker compose version >/dev/null 2>&1; then docker compose \"$@\"; else docker-compose \"$@\"; fi\n}\n# Compare with the services in the Compose files, because a container that could\n# not be created does not show up in docker ps. Services without replicas are off.\nenabled='.services | to_entries[] | select((.value.deploy.replicas // .value.scale // 1) != 0)'\nif [ -r mailcow.conf ]; then\n  expected=\"$(compose config --format json | jq -r \"$enabled | .key\")\" || expected=\"\"\nelse\n  # Only root can read mailcow.conf, so list the services without its values.\n  expected=\"$(compose --env-file /dev/null config --no-interpolate --format json |\n    jq -r \"$enabled | select(.value.profiles == null) | .key\")\" || expected=\"\"\nfi\nif [ -z \"$expected\" ] || ! running=\"$(docker ps --filter \"label=com.docker.compose.project.working_dir=$PWD\" \\\n  --filter label=com.docker.compose.oneoff=False --filter status=running \\\n  --format '{''{.Label \"com.docker.compose.service\"}''}')\"; then\n  echo \"Could not verify the Mailcow containers, because the SSH user cannot run docker or read the Compose files.\"\n  exit 0\nfi\nmissing=\"\"\nfor service in $expected; do\n  printf '%s\\n' \"$running\" | grep -qxF -- \"$service\" || missing=\"$missing $service\"\ndone\nif [ -n \"$missing\" ]; then\n  echo \"Mailcow was updated, but these services are not running:$missing\" >&2\n  exit 1\nfi\necho \"All Mailcow services are running.\""
+        }
+      ],
+      "parserConfig": null,
+      "systemInfoConfig": null,
+      "outputRules": [
+        {
+          "exitCodes": [
+            0
+          ],
+          "match": "^Could not verify the Mailcow containers",
+          "outcome": "warning",
+          "message": "Mailcow was updated, but the dashboard could not verify that its containers started. Allow the SSH user to run docker."
+        }
+      ],
+      "sourceScriptId": null
+    }
+  ]
+}
