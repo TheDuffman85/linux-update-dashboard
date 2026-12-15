@@ -355,6 +355,7 @@
   "pages.customLinks.error.descriptionTooLong": "يمكن أن يتكون الوصف من {max} حرفًا على الأكثر",
   "pages.dashboard.addGroup": "إضافة مجموعة",
   "pages.dashboard.addSystem": "إضافة نظام",
+  "pages.dashboard.addSystemToName": "إضافة نظام إلى {name}",
   "pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel": "تطبيق {updates} {updateLabel} عبر {systems} {systemLabel}؟",
   "pages.dashboard.cacheClearedRefreshingAllSystems": "تم مسح التخزين المؤقت. جار تحديث كل الأنظمة...",
   "pages.dashboard.cancel": "إلغاء",

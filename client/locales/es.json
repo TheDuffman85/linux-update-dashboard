@@ -355,6 +355,7 @@
   "pages.customLinks.error.descriptionTooLong": "La descripción puede tener como máximo {max} caracteres",
   "pages.dashboard.addGroup": "Añadir grupo",
   "pages.dashboard.addSystem": "Añadir sistema",
+  "pages.dashboard.addSystemToName": "Añadir sistema a {name}",
   "pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel": "¿Aplicar {updates} {updateLabel} en {systems} {systemLabel}?",
   "pages.dashboard.cacheClearedRefreshingAllSystems": "Caché borrada. Actualizando todos los sistemas...",
   "pages.dashboard.cancel": "Cancelar",

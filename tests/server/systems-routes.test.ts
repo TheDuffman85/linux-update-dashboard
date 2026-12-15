@@ -901,6 +901,57 @@ describe("systems reorder route", () => {
     expect(priorityOf("Fresh")).toBe(1);
   });
 
+  test("adds a system to the end of the requested dashboard group", async () => {
+    const db = getDb();
+    const groups = db
+      .insert(dashboardGroups)
+      .values([{ name: "Production", sortOrder: 0 }, { name: "Staging", sortOrder: 1 }])
+      .returning({ id: dashboardGroups.id })
+      .all();
+    const base = { port: 22, authType: "password", username: "root" } as const;
+    const inserted = db
+      .insert(systems)
+      .values([
+        { ...base, name: "Alpha", hostname: "alpha.local", dashboardGroupId: groups[0].id, dashboardOrder: 1, updatePriority: 3 },
+        { ...base, name: "Bravo", hostname: "bravo.local", dashboardGroupId: groups[0].id, dashboardOrder: 2 },
+        { ...base, name: "Charlie", hostname: "charlie.local", dashboardGroupId: groups[1].id, dashboardOrder: 1 },
+      ])
+      .returning({ id: systems.id })
+      .all();
+    const app = new Hono();
+    app.route("/api/systems", systemsRoutes);
+    const credentialId = createSystemCredential("root");
+    const create = (name: string, fields: Record<string, unknown>) =>
+      app.request("/api/systems", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name, hostname: `${name.toLowerCase()}.local`, port: 22, credentialId, hostKeyVerificationEnabled: false, ...fields,
+        }),
+      });
+
+    expect((await create("Delta", { dashboardGroupId: groups[0].id })).status).toBe(201);
+    expect((await create("Echo", { dashboardGroupId: null })).status).toBe(201);
+    // A group of its own wins over the place next to the duplicated system.
+    expect((await create("Foxtrot", { dashboardGroupId: groups[1].id, sourceSystemId: inserted[0].id })).status).toBe(201);
+
+    const invalid = await create("Golf", { dashboardGroupId: "nope" });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: "dashboardGroupId must be a positive integer or null" });
+    const unknown = await create("Golf", { dashboardGroupId: 9999 });
+    expect(unknown.status).toBe(400);
+    expect(await unknown.json()).toEqual({ error: "Dashboard group not found" });
+
+    const namesIn = (groupId: number | null) =>
+      listSystems()
+        .filter((system) => system.dashboardGroupId === groupId)
+        .map((system) => system.name);
+    expect(namesIn(groups[0].id)).toEqual(["Alpha", "Bravo", "Delta"]);
+    expect(namesIn(groups[1].id)).toEqual(["Charlie", "Foxtrot"]);
+    expect(namesIn(null)).toEqual(["Echo"]);
+    expect(listSystems().find((system) => system.name === "Foxtrot")?.updatePriority).toBe(1);
+  });
+
   test("rejects non-boolean excludeFromUpgradeAll values", async () => {
     const app = new Hono();
     app.route("/api/systems", systemsRoutes);

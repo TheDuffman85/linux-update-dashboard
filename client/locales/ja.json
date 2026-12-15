@@ -355,6 +355,7 @@
   "pages.customLinks.error.descriptionTooLong": "説明は {max} 文字以内にしてください",
   "pages.dashboard.addGroup": "グループを追加",
   "pages.dashboard.addSystem": "システムを追加",
+  "pages.dashboard.addSystemToName": "{name} にシステムを追加",
   "pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel": "{systems} 件の {systemLabel} に {updates} 件の {updateLabel} を適用しますか?",
   "pages.dashboard.cacheClearedRefreshingAllSystems": "キャッシュをクリアしました。すべてのシステムを更新中...",
   "pages.dashboard.cancel": "キャンセル",

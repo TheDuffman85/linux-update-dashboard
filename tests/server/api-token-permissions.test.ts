@@ -7,7 +7,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { apiTokens, credentials, systems, users } from "../../server/db/schema";
+import { apiTokens, credentials, dashboardGroups, systems, users } from "../../server/db/schema";
 import systemsRoutes from "../../server/routes/systems";
 import tokensRoutes from "../../server/routes/api-tokens";
 import updatesRoutes from "../../server/routes/updates";
@@ -399,6 +399,26 @@ describe("API token permissions", () => {
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: `API tokens cannot set ${field}` });
       expect(getDb().select().from(systems).all()).toHaveLength(0);
+    });
+
+    test("adding to a dashboard group also needs systems:organize", async () => {
+      const credentialId = createCredential();
+      const group = getDb().insert(dashboardGroups).values({ name: "Production", sortOrder: 0 }).returning().get();
+      const body = {
+        name: "New", hostname: "new.local", credentialId, hostKeyVerificationEnabled: false,
+        checkForUpdates: false, dashboardGroupId: group.id,
+      };
+
+      const denied = await send(await withPermissions("systems:add"), "POST", "/api/systems", body);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({
+        error: "This token needs the systems:organize permission to set dashboardGroupId",
+      });
+      expect(getDb().select().from(systems).all()).toHaveLength(0);
+
+      const allowed = await send(await withPermissions("systems:add", "systems:organize"), "POST", "/api/systems", body);
+      expect(allowed.status).toBe(201);
+      expect(getDb().select().from(systems).get()?.dashboardGroupId).toBe(group.id);
     });
 
     test("an add-only token cannot test or trust keys of existing systems", async () => {

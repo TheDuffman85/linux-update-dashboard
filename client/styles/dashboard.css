@@ -104,10 +104,19 @@
 }
 
 .systems-list {
-  @apply rounded-xl border border-border bg-surface divide-y divide-border;
   /* Named, so grid cards, whose nearest container is .dashboard-systems, never
      take the row layout below. */
   container: systems-list / inline-size;
+}
+
+.systems-list:not(.systems-editing) {
+  @apply rounded-xl border border-border bg-surface divide-y divide-border;
+}
+
+/* In Edit mode each row is an outlined card of its own, so the rows stand apart
+   instead of sharing one box. */
+.systems-list.systems-editing {
+  @apply flex flex-col gap-3;
 }
 
 .system-entry {
@@ -118,12 +127,16 @@
   @apply rounded-xl border;
 }
 
-.systems-list > :first-child .system-entry {
+.systems-list:not(.systems-editing) > :first-child .system-entry {
   @apply rounded-t-xl;
 }
 
-.systems-list > :last-child .system-entry {
+.systems-list:not(.systems-editing) > :last-child .system-entry {
   @apply rounded-b-xl;
+}
+
+.systems-list.systems-editing .system-entry {
+  @apply rounded-lg;
 }
 
 .systems-list .system-entry.border-dashed {

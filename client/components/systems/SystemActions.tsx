@@ -15,6 +15,7 @@ import {
   useUpdateSystem,
   useUpdateSystemPackageManagers,
   useUpdateSystemScriptOverrides,
+  type DashboardGroup,
   type System,
 } from "../../lib/systems";
 import { useSettings } from "../../lib/settings";
@@ -80,9 +81,12 @@ export const FULL_SYSTEM_ACTIONS: ReadonlySet<SystemActionKind> = new Set([
   "duplicate",
 ]);
 
-/** The system dialog to show: adding a system, or one action on an existing system. */
+/**
+ * The system dialog to show: adding a system, to `group` or else to Ungrouped, or one
+ * action on an existing system.
+ */
 export type SystemAction =
-  | { kind: "add" }
+  | { kind: "add"; group?: Pick<DashboardGroup, "id" | "name"> }
   | { kind: SystemActionKind; system: System };
 
 /** Actions that change systems, which read-only users cannot use. */
@@ -132,6 +136,7 @@ export function SystemActionModals({
   const shown = action && !(isReadOnly && MANAGING_ACTIONS.has(action.kind)) ? action : null;
   const kind = shown?.kind ?? null;
   const system = shown && shown.kind !== "add" ? shown.system : null;
+  const targetGroup = shown?.kind === "add" ? shown.group : undefined;
   const duplicateSource = kind === "duplicate" ? system : null;
   const sudoersPreview = useSudoersPreview(kind === "sudoers" && system ? system.id : 0, {
     enabled: kind === "sudoers" && system !== null,
@@ -154,7 +159,7 @@ export function SystemActionModals({
 
   const handleCreate = (data: SystemFormSubmitData) => {
     const sentFrom = action;
-    createSystem.mutate(data, {
+    createSystem.mutate({ ...data, dashboardGroupId: targetGroup?.id }, {
       onSuccess: (result) => {
         // Say, opening the new system's page would throw away a draft opened since.
         const showing = isStillShowing(sentFrom);
@@ -234,7 +239,11 @@ export function SystemActionModals({
       <Modal
         open={kind === "add" || kind === "duplicate"}
         onClose={close}
-        title={duplicateSource ? t("pages.systemsList.duplicateSystem2") : t("pages.systemsList.addSystem")}
+        title={duplicateSource
+          ? t("pages.systemsList.duplicateSystem2")
+          : targetGroup
+            ? t("pages.dashboard.addSystemToName", { name: targetGroup.name })
+            : t("pages.systemsList.addSystem")}
         dismissible={!createSystem.isPending}
         returnFocusTo={returnFocusTo}
       >

@@ -229,8 +229,8 @@ export function DashboardSystemGroups({
   resultsOverride?: ReactNode;
   onToggleEditMode: () => void;
   onCreateGroup: () => void;
-  /** Opens the add system form from edit mode. */
-  onAddSystem?: () => void;
+  /** Opens the add system form, for a system in `group` or else in Ungrouped. */
+  onAddSystem?: (group?: DashboardGroup) => void;
   /** Runs an action from a card's system actions in edit mode: edit, duplicate, delete, and so on. */
   onSystemAction?: (action: SystemAction) => void;
   /** The system whose settings are loading before its form opens. */
@@ -1001,8 +1001,9 @@ export function DashboardSystemGroups({
         onDragOver={(event) => handleSystemDragOver(event, section, system)}
         className={
           editMode
-            ? `cursor-grab rounded-xl bg-slate-100 p-1.5 ring-1 ring-dashed ring-slate-400 dark:bg-slate-900/40 dark:ring-slate-500${
-                isDragSource && dropTarget ? " hidden" : ""
+            ? // Tailwind misses a class name that "${" directly follows, so a space ends the last one.
+              `cursor-grab rounded-xl bg-slate-100 p-1.5 ring-1 ring-slate-400 dark:bg-slate-900/40 dark:ring-slate-600 ${
+                isDragSource && dropTarget ? "hidden" : ""
               }`
             : undefined
         }
@@ -1422,6 +1423,32 @@ export function DashboardSystemGroups({
               draggable={false}
               className="flex w-full items-center justify-end gap-1 sm:w-auto sm:shrink-0 cursor-default"
             >
+              {onAddSystem && (
+                <button
+                  type="button"
+                  data-dashboard-group-add-system
+                  onClick={() => onAddSystem(section.group)}
+                  disabled={busy}
+                  className="rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
+                  title={t("pages.dashboard.addSystemToName", { name: section.name })}
+                  aria-label={t("pages.dashboard.addSystemToName", { name: section.name })}
+                >
+                  <svg
+                    className="h-4 w-4"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="M12 5v14m-7-7h14"
+                    />
+                  </svg>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void sortSystemsByName(section)}
@@ -1538,7 +1565,7 @@ export function DashboardSystemGroups({
         {!isCollapsed && (
           <div
             id={preview ? undefined : `dashboard-group-content-${section.key}`}
-            className={layoutClass}
+            className={editMode ? `${layoutClass} systems-editing` : layoutClass}
           >
             {renderSystemCards(section)}
           </div>
@@ -1691,7 +1718,7 @@ export function DashboardSystemGroups({
           {canEdit && onAddSystem && (
             <button
               type="button"
-              onClick={onAddSystem}
+              onClick={() => onAddSystem()}
               className={`inline-flex items-center gap-1.5 rounded-lg font-medium transition-colors ${
                 editMode
                   ? "h-9 border border-blue-200 bg-white px-3 text-xs text-slate-700 shadow-sm hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"

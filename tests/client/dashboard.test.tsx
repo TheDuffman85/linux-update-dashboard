@@ -344,6 +344,7 @@ describe("Dashboard", () => {
 
     const editing = render(true);
     expect(editing).toContain("Add System");
+    expect(editing).toContain('aria-label="Add system to Ungrouped"');
     expect(editing).toContain('aria-label="Edit system Alpha"');
     // The card has the system page's split button: edit plus a menu with the other actions.
     expect(editing).toContain('aria-label="More actions for Alpha"');
@@ -356,11 +357,13 @@ describe("Dashboard", () => {
     const viewing = render(false);
     expect(viewing).toContain("Add System");
     expect(getOpeningButtonTag(viewing, "Add System")).toContain('type="button"');
+    expect(viewing).not.toContain("Add system to");
     expect(viewing).not.toContain("Edit system Alpha");
     expect(viewing).not.toContain("More actions for Alpha");
 
     const readOnly = render(true, false);
     expect(readOnly).not.toContain("Add System");
+    expect(readOnly).not.toContain("Add system to");
     expect(readOnly).not.toContain("Edit system Alpha");
   });
 
@@ -1613,7 +1616,7 @@ describe("Dashboard", () => {
       const props = makeGroupedDashboardProps();
       for (const editMode of [false, true]) {
         const html = renderToStaticMarkup(<DashboardSystemGroups {...props} editMode={editMode} />);
-        expect(html).toContain(`class="systems-${view}"`);
+        expect(html).toContain(`class="systems-${view}${editMode ? " systems-editing" : ""}"`);
         if (editMode) expect(html).toContain('data-dashboard-system-id="1" draggable="true"');
       }
     } finally {

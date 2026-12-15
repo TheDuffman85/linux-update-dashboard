@@ -355,6 +355,7 @@
   "pages.customLinks.error.descriptionTooLong": "विवरण अधिकतम {max} अक्षरों का हो सकता है",
   "pages.dashboard.addGroup": "समूह जोड़ें",
   "pages.dashboard.addSystem": "सिस्टम जोड़ें",
+  "pages.dashboard.addSystemToName": "{name} में सिस्टम जोड़ें",
   "pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel": "{systems} {systemLabel} पर {updates} {updateLabel} लागू करें?",
   "pages.dashboard.cacheClearedRefreshingAllSystems": "कैश साफ़ किया गया. सभी सिस्टम रिफ्रेश हो रहे हैं...",
   "pages.dashboard.cancel": "रद्द करें",

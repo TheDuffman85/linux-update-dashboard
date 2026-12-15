@@ -634,6 +634,8 @@ export function useCreateSystem() {
       readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
       sourceSystemId?: number;
+      /** The dashboard group to add the system to; Ungrouped when left out. */
+      dashboardGroupId?: number;
       checkForUpdates?: boolean;
     }) => apiFetch<{ id: number }>("/systems", { method: "POST", body: JSON.stringify(data) }),
     onSuccess: async () => {

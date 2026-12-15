@@ -11,6 +11,7 @@ const {
   mockUseToast,
   mockUseAuth,
   menuState,
+  formState,
 } = vi.hoisted(() => ({
   mockUseCreateSystem: vi.fn(),
   mockUseUpdateSystem: vi.fn(),
@@ -20,6 +21,15 @@ const {
   mockUseToast: vi.fn(),
   mockUseAuth: vi.fn(),
   menuState: { open: false },
+  formState: { onSubmit: undefined as ((data: unknown) => void) | undefined },
+}));
+
+// Static markup cannot be submitted either: keep the form's handler to call it.
+vi.mock("../../client/components/systems/SystemForm", () => ({
+  SystemForm: ({ onSubmit }: { onSubmit: (data: unknown) => void }) => {
+    formState.onSubmit = onSubmit;
+    return null;
+  },
 }));
 
 vi.mock("../../client/lib/systems", () => ({
@@ -64,6 +74,7 @@ import {
   SystemActionsMenu,
   getDuplicateSystemFormInitial,
   getSystemFormInitial,
+  type SystemAction,
 } from "../../client/components/systems/SystemActions";
 
 const system = {
@@ -196,6 +207,27 @@ describe("SystemActionModals", () => {
     const html = renderToStaticMarkup(<SystemActionModals action={null} onActionChange={vi.fn()} />);
     expect(html).toBe("");
     expect(mockUseSudoersPreview).toHaveBeenCalledWith(0, { enabled: false });
+  });
+
+  test("names the group a new system is added to", () => {
+    const render = (action: SystemAction) => renderToStaticMarkup(
+      <SystemActionModals action={action} onActionChange={vi.fn()} />,
+    );
+    expect(render({ kind: "add", group: { id: 4, name: "Production" } })).toContain("Add system to Production");
+    expect(render({ kind: "add" })).not.toContain("Add system to");
+  });
+
+  test("sends the group of a new system with the request", () => {
+    const mutate = vi.fn();
+    mockUseCreateSystem.mockReturnValue({ mutate, isPending: false });
+    const submit = (action: SystemAction) => {
+      renderToStaticMarkup(<SystemActionModals action={action} onActionChange={vi.fn()} />);
+      formState.onSubmit?.({ name: "New" });
+      return mutate.mock.lastCall?.[0];
+    };
+    expect(submit({ kind: "add", group: { id: 4, name: "Production" } })).toEqual({ name: "New", dashboardGroupId: 4 });
+    expect(submit({ kind: "add" }).dashboardGroupId).toBeUndefined();
+    expect(submit({ kind: "duplicate", system }).dashboardGroupId).toBeUndefined();
   });
 
   test("asks before deleting a system", () => {
