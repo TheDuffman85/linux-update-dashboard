@@ -47,7 +47,7 @@ docker compose -f docker/test-systems/docker-compose.yml up -d --build docker po
 LUDASH_RUN_DOCKER_INTEGRATION=1 pnpm vitest run tests/server/containers.integration.test.ts
 ```
 
-These fixtures bind SSH to the host's loopback interface only. Use a dashboard running on the host. Each fixture provides a simulated engine CLI with one-shot Watchtower responses and a local Unix socket for the preflight check. The tests exercise real SSH, jq and upgrade commands. They do not pull images, run nested engines or mount the host engine socket.
+These fixtures bind SSH to the host's loopback interface only. Use a dashboard running on the host. Each fixture provides a simulated engine CLI with one-shot Watchtower responses and a local Unix socket for the preflight check. The tests exercise real SSH and upgrade commands. They do not pull images, run nested engines or mount the host engine socket.
 
 1. Add `127.0.0.1:2020` for Docker or `127.0.0.1:2021` for Podman with `testuser` / `testpass`. Disable APT to isolate the container results.
 2. With Watchtower disabled, check for updates. **Installed packages** lists three running containers (`web.1`, `web-1` and `cache`) and one stopped container (`archived`). No container updates appear.

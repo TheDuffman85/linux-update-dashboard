@@ -40,6 +40,7 @@ import {
   parseServiceRestartInfo,
 } from "../../shared/service-restart";
 import type { ApiTokenPermission } from "../../shared/api-token-permissions";
+import { isRegistryRef } from "../../shared/containers";
 import {
   DASHBOARD_GROUP_COLORS,
   type DashboardGroupColor,
@@ -60,15 +61,17 @@ import {
   getAptAutoHideKeptBackUpdates,
   mergeLegacyAutoHideKeptBackUpdates,
   normalizePackageManagerConfigs,
+  filterRegistryRefs,
   normalizePackageManagerSecretRefs,
   parsePackageManagerConfigs,
   parsePackageManagerSecretRefs,
+  type PackageManagerSecretRefs,
   type PackageManagerConfigs,
   serializePackageManagerConfigs,
   validatePackageManagerConfigsInput,
   validatePackageManagerSecretRefsInput,
 } from "../package-manager-configs";
-import { validateSecretRefCredentials } from "../services/package-manager-secret-service";
+import { getSystemSecretRefs, validateSecretRefCredentials } from "../services/package-manager-secret-service";
 import { asObject, parseId } from "../utils/request-input";
 
 type SystemsEnv = {
@@ -99,6 +102,13 @@ function getApiTokenFieldDenial(
   body: Record<string, unknown>,
 ): string | null {
   if (!isApiTokenRequest(c)) return null;
+  // A registry assignment would let a token redirect an existing password
+  // credential to an arbitrary registry.
+  for (const [manager, refs] of Object.entries(asObject(body.pkgManagerSecretRefs) ?? {})) {
+    if (Object.keys(asObject(refs) ?? {}).some(key => isRegistryRef(manager, key))) {
+      return "API tokens cannot set registry credentials";
+    }
+  }
   const field = FIELDS_CLOSED_TO_API_TOKENS.find((key) => body[key] !== undefined);
   return field ? `API tokens cannot set ${field}` : null;
 }
@@ -1088,10 +1098,14 @@ systems.post("/", async (c) => {
       body.pkgManagerConfigs !== undefined
         ? normalizePackageManagerConfigs(body.pkgManagerConfigs, scriptService.listPackageManagerDefinitions())
         : undefined;
-    const pkgManagerSecretRefs =
+    let pkgManagerSecretRefs =
       body.pkgManagerSecretRefs !== undefined
         ? normalizePackageManagerSecretRefs(body.pkgManagerSecretRefs, scriptService.listPackageManagerDefinitions())
         : undefined;
+    // A duplicate would otherwise take over the registry logins, which a token cannot assign.
+    if (isApiTokenRequest(c) && sourceSystemId && pkgManagerSecretRefs === undefined) {
+      pkgManagerSecretRefs = filterRegistryRefs(getSystemSecretRefs(systemService.getSystem(sourceSystemId)), false);
+    }
     const autoHideKeptBackUpdates =
       typeof body.autoHideKeptBackUpdates === "boolean" ? body.autoHideKeptBackUpdates : undefined;
     if (autoHideKeptBackUpdates !== undefined) {
@@ -1298,10 +1312,17 @@ systems.put("/:id", async (c) => {
       body.pkgManagerConfigs !== undefined
         ? normalizePackageManagerConfigs(body.pkgManagerConfigs, scriptService.listPackageManagerDefinitions())
         : undefined;
-    const pkgManagerSecretRefs =
+    let pkgManagerSecretRefs =
       body.pkgManagerSecretRefs !== undefined
         ? normalizePackageManagerSecretRefs(body.pkgManagerSecretRefs, scriptService.listPackageManagerDefinitions())
         : undefined;
+    // The field replaces all assignments. A token cannot send registry logins, so keep them.
+    if (isApiTokenRequest(c) && pkgManagerSecretRefs !== undefined) {
+      const registries = filterRegistryRefs(getSystemSecretRefs(systemService.getSystem(id)), true);
+      const merged: PackageManagerSecretRefs = { ...pkgManagerSecretRefs };
+      for (const [manager, refs] of Object.entries(registries)) merged[manager] = { ...merged[manager], ...refs };
+      pkgManagerSecretRefs = merged;
+    }
     const autoHideKeptBackUpdates =
       typeof body.autoHideKeptBackUpdates === "boolean" ? body.autoHideKeptBackUpdates : undefined;
     if (autoHideKeptBackUpdates !== undefined) {

@@ -234,10 +234,15 @@ a script runs, so it follows later changes to that default. The dashboard stores
 only values that differ from the default.
 
 `POST /api/systems` and `PUT /api/systems/:id` accept `pkgManagerSecretRefs`, which
-assigns secret credentials to secret config entries:
-`{ "deb-get": { "githubToken": 12 } }`. Each ID must reference a credential of
-kind `secret`. Send `{}` to clear all assignments, or omit the field to keep the
-current ones. Plaintext values for secret entries are rejected in
+assigns credentials by ID. Secret config entries such as
+`{ "deb-get": { "githubToken": 12 } }` require a credential of kind `secret`.
+For Watchtower, use `{ "docker": { "registry:docker.io": 7, "registry:ghcr.io": 8 }, "podman": { "registry:mirror.local:5000": 9 } }`.
+Each `registry:` key takes a lowercase host with an optional port and a
+`usernamePassword` credential ID. API tokens get `403` for `registry:` keys, also when sending back a
+`GET` response. Registry assignments stay as they are when a token updates a system,
+and are not copied when it duplicates one with `sourceSystemId`.
+Send `{}` to clear all other assignments, or with a login session all of them. Omit
+the field to keep the current ones. Plaintext values for secret entries are rejected in
 `pkgManagerConfigs`. System responses include `pkgManagerSecretRefs` as
 credential IDs only.
 

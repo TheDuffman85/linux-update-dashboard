@@ -702,6 +702,7 @@ export function useUpdateSystemPackageManagers() {
       removedPkgManagers?: string[];
     }) => apiFetch(`/systems/${id}/package-managers`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {
+      await qc.invalidateQueries({ queryKey: ["credentials"] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
       await qc.invalidateQueries({ queryKey: ["system", vars.id] });

@@ -4,6 +4,7 @@ import { CredentialForm } from "../credentials/CredentialForm";
 import { Modal } from "../Modal";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 import { ContainerDetectionWarnings } from "./ContainerDetectionWarnings";
+import { RegistryCredentials, registryLogins, withRegistryLogins, type RegistryLogin } from "./RegistryCredentials";
 import { useCreateCredential, useCredentials, type CredentialKind } from "../../lib/credentials";
 import {
   getLegacyCustomConfigKey,
@@ -131,7 +132,11 @@ export function SystemPackageManagersForm({
   const [pkgManagerSecretRefs, setPkgManagerSecretRefs] = useState<PackageManagerSecretRefs>(
     () => system.pkgManagerSecretRefs ?? {}
   );
-  const [createSecretTarget, setCreateSecretTarget] = useState<{ manager: string; key: string } | null>(null);
+  const [registryEdits, setRegistryEdits] = useState<Record<string, RegistryLogin[]>>({});
+  const [createSecretTarget, setCreateSecretTarget] = useState<
+    { manager: string; key: string } | { manager: string; registryIndex: number } | null
+  >(null);
+  const creatingRegistryLogin = createSecretTarget && "registryIndex" in createSecretTarget;
   // Managers that were not detected and whose leftovers are dropped on save.
   const [managersToRemove, setManagersToRemove] = useState<Set<string>>(() => new Set());
 
@@ -264,16 +269,23 @@ export function SystemPackageManagersForm({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!definitionsLoaded || detect.isPending) return;
+    const refs = { ...pkgManagerSecretRefs };
+    for (const [manager, rows] of Object.entries(registryEdits)) {
+      if (managersToRemove.has(manager)) continue;
+      const assignments = withRegistryLogins(refs[manager], rows);
+      if (!assignments) {
+        addToast(t("components.systemForm.invalidRegistry"), "danger");
+        return;
+      }
+      refs[manager] = assignments;
+    }
     onSubmit({
       disabledPkgManagers: [...disabledManagers],
       ...(preview
         ? { detectedPkgManagers: preview.managers, detectionRevision: preview.revision }
         : {}),
       pkgManagerConfigs: draftConfigs,
-      pkgManagerSecretRefs: normalizePackageManagerSecretRefs(
-        pkgManagerSecretRefs,
-        customPackageManagers,
-      ) ?? {},
+      pkgManagerSecretRefs: normalizePackageManagerSecretRefs(refs, customPackageManagers) ?? {},
       ...(managersToRemove.size > 0 ? { removedPkgManagers: [...managersToRemove] } : {}),
     });
   };
@@ -287,9 +299,17 @@ export function SystemPackageManagersForm({
     const target = createSecretTarget;
     createCredential.mutate(data, {
       onSuccess: (result) => {
-        setSecretRef(target.manager, target.key, result.id);
+        if ("registryIndex" in target) {
+          setRegistryEdits(prev => ({
+            ...prev,
+            [target.manager]: prev[target.manager].map((row, i) =>
+              i === target.registryIndex ? { ...row, credentialId: result.id } : row),
+          }));
+        } else {
+          setSecretRef(target.manager, target.key, result.id);
+        }
         setCreateSecretTarget(null);
-        addToast(t("components.systemForm.secretCreated"), "success");
+        addToast(t(creatingRegistryLogin ? "components.systemForm.credentialCreated" : "components.systemForm.secretCreated"), "success");
       },
       onError: (err) => addToast(err.message, "danger"),
     });
@@ -391,6 +411,9 @@ export function SystemPackageManagersForm({
             customConfigEntries.length > 0;
           const usesWatchtower =
             isContainerEngine(manager) && pkgManagerConfigs[manager]?.watchtowerEnabled === true;
+          const registries = isContainerEngine(manager)
+            ? registryEdits[manager] ?? registryLogins(manager, pkgManagerSecretRefs[manager])
+            : [];
 
           return (
             <div key={manager} className="rounded-lg border border-border p-3 space-y-3">
@@ -488,6 +511,17 @@ export function SystemPackageManagersForm({
                         {t("components.systemForm.watchtowerMinImageAgeDescription")}
                       </span>
                     </label>
+                  )}
+                  {(usesWatchtower || registries.length > 0) && (
+                    <RegistryCredentials
+                      rows={registries}
+                      credentials={allCredentials ?? []}
+                      onChange={rows => setRegistryEdits(prev => ({ ...prev, [manager]: rows }))}
+                      onCreate={registryIndex => {
+                        setRegistryEdits(prev => ({ ...prev, [manager]: registries }));
+                        setCreateSecretTarget({ manager, registryIndex });
+                      }}
+                    />
                   )}
                   {usesWatchtower && (
                     <p className="ms-6 text-xs text-amber-700 dark:text-amber-400">
@@ -884,11 +918,11 @@ export function SystemPackageManagersForm({
       <Modal
         open={createSecretTarget !== null}
         onClose={() => setCreateSecretTarget(null)}
-        title={t("components.systemForm.addSecret")}
+        title={t(creatingRegistryLogin ? "components.systemForm.newCredential" : "components.systemForm.addSecret")}
         dismissible={!createCredential.isPending}
       >
         <CredentialForm
-          kinds={["secret"]}
+          kinds={[creatingRegistryLogin ? "usernamePassword" : "secret"]}
           onSubmit={handleCreateSecret}
           onCancel={() => setCreateSecretTarget(null)}
           loading={createCredential.isPending}

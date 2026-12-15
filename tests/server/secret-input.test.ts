@@ -145,6 +145,19 @@ describe("SSHConnectionManager.runCommand with secrets", () => {
     expect(calls[0].stdin).toBe(`${TOKEN}\nsudo-pass\n`);
   });
 
+  test("returns unmasked stdout only on request", async () => {
+    initEncryptor(randomBytes(32).toString("base64"));
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    const secretInput = new SecretInput([{ envVar: "DEBGET_TOKEN", value: TOKEN }]);
+    const run = (options: object) => {
+      const { conn, setOutput } = fakeExec();
+      setOutput([["stdout", `name ${TOKEN}\n`]]);
+      return manager.runCommand(conn as any, "true", 1, undefined, undefined, undefined, { secretInput, ...options });
+    };
+    expect(await run({})).not.toHaveProperty("rawStdout");
+    expect(await run({ keepRawStdout: true })).toMatchObject({ stdout: "name ***\n", rawStdout: `name ${TOKEN}\n` });
+  });
+
   test("redacts secret values from streamed and returned output", async () => {
     initEncryptor(randomBytes(32).toString("base64"));
     const manager = initSSHManager(1, 1, 1, getEncryptor());

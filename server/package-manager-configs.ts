@@ -1,4 +1,4 @@
-import { containerConfig, isContainerEngine, isImageAgeDays, MAX_IMAGE_AGE_DAYS, type ContainerConfig } from "../shared/containers";
+import { containerConfig, isContainerEngine, isImageAgeDays, isRegistryRef, MAX_IMAGE_AGE_DAYS, type ContainerConfig } from "../shared/containers";
 
 export type AptDefaultUpgradeMode = "upgrade" | "full-upgrade";
 export type DnfDefaultUpgradeMode = "upgrade" | "distro-sync";
@@ -874,11 +874,11 @@ export function normalizePackageManagerSecretRefs(
   const next: PackageManagerSecretRefs = {};
   for (const [manager, rawRefs] of Object.entries(value)) {
     const keys = secretKeys.get(manager);
-    if (!keys || !isRecord(rawRefs)) continue;
+    if ((!keys && !isContainerEngine(manager)) || !isRecord(rawRefs)) continue;
     const refs: Record<string, number> = {};
     for (const [key, rawId] of Object.entries(rawRefs)) {
       const id = typeof rawId === "string" && /^\d+$/.test(rawId) ? Number(rawId) : rawId;
-      if (keys.has(key) && typeof id === "number" && Number.isInteger(id) && id > 0) {
+      if ((keys?.has(key) || isRegistryRef(manager, key)) && typeof id === "number" && Number.isInteger(id) && id > 0) {
         refs[key] = id;
       }
     }
@@ -899,6 +899,17 @@ export function parsePackageManagerSecretRefs(
   }
 }
 
+/** Keep only the registry logins, or everything but them. */
+export function filterRegistryRefs(
+  refs: PackageManagerSecretRefs | null | undefined,
+  keepRegistries: boolean,
+): PackageManagerSecretRefs {
+  return Object.fromEntries(Object.entries(refs ?? {}).map(([manager, entries]) => [
+    manager,
+    Object.fromEntries(Object.entries(entries).filter(([key]) => isRegistryRef(manager, key) === keepRegistries)),
+  ]));
+}
+
 export function serializePackageManagerSecretRefs(
   value: PackageManagerSecretRefs | null | undefined,
   definitions: CustomPackageManagerConfigDefinition[] = [],
@@ -917,10 +928,10 @@ export function validatePackageManagerSecretRefsInput(
   const secretKeys = secretEntryKeysByManager(definitions);
   for (const [manager, rawRefs] of Object.entries(value)) {
     const keys = secretKeys.get(manager);
-    if (!keys) return `pkgManagerSecretRefs.${manager} has no secret config entries`;
+    if (!keys && !isContainerEngine(manager)) return `pkgManagerSecretRefs.${manager} has no secret config entries`;
     if (!isRecord(rawRefs)) return `pkgManagerSecretRefs.${manager} must be an object`;
     for (const [key, rawId] of Object.entries(rawRefs)) {
-      if (!keys.has(key)) return `pkgManagerSecretRefs.${manager}.${key} is not a secret config entry`;
+      if (!keys?.has(key) && !isRegistryRef(manager, key)) return `pkgManagerSecretRefs.${manager}.${key} is not a secret config entry`;
       if (rawId === null) continue;
       if (typeof rawId !== "number" || !Number.isInteger(rawId) || rawId <= 0) {
         return `pkgManagerSecretRefs.${manager}.${key} must be a credential ID`;
@@ -928,9 +939,4 @@ export function validatePackageManagerSecretRefsInput(
     }
   }
   return null;
-}
-
-export function listSecretRefCredentialIds(refs: PackageManagerSecretRefs | null | undefined): number[] {
-  if (!refs) return [];
-  return [...new Set(Object.values(refs).flatMap((managerRefs) => Object.values(managerRefs)))];
 }

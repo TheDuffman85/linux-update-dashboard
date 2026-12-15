@@ -39,6 +39,7 @@ import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
 import { useUpgrade } from "../context/UpgradeContext";
 import { useCommandOutput } from "../hooks/useCommandOutput";
+import { useStoredFlag } from "../hooks/useStoredFlag";
 import type { WsMessage } from "../hooks/useCommandOutput";
 import { deriveLiveActivitySteps, getActivityStepLabel } from "../lib/activity-steps";
 import type {
@@ -992,8 +993,10 @@ export function isSudoRefusedRestartNotice(state: OperationNoticeState | null): 
 export function OperationNoticeBanner({
   state,
   onOpenSudoers,
+  onDismiss,
 }: {
   state: OperationNoticeState | null;
+  onDismiss?: () => void;
   /** Shown as a button when sudo refused a service restart. */
   onOpenSudoers?: () => void;
 }) {
@@ -1054,9 +1057,32 @@ export function OperationNoticeBanner({
             </div>
           )}
         </div>
+        {state.kind === "check_warning" && onDismiss && (
+          <button
+            type="button"
+            className={`rounded-lg px-3 py-1 text-xs font-medium text-white ${tone.button}`}
+            onClick={onDismiss}
+          >
+            {t("pages.systemDetail.dismiss")}
+          </button>
+        )}
       </div>
     </div>
   );
+}
+
+// Keep one dismissal per system and user. A new check remounts this component
+// and compares its own ID with the last one dismissed in this browser.
+function CheckWarningBanner({ state, systemId, checkId }: {
+  state: CheckOperationNoticeState;
+  systemId: number;
+  checkId: string;
+}) {
+  const { user } = useAuth();
+  const [dismissed, setDismissed] = useStoredFlag(
+    `ludash.check-warning.${user?.userId}.${systemId}`, [checkId, ""],
+  );
+  return dismissed ? null : <OperationNoticeBanner state={state} onDismiss={() => setDismissed(true)} />;
 }
 
 export function PackageManagerIssueBanner({
@@ -2847,8 +2873,10 @@ function SystemDetailPage() {
   const matchingUpdates = filterAvailableUpdates(updates, updateSearch, t, packageSummaries);
   const selectedOutsideSearch = packageSelectionState.selectedCount - getPackageSelectionState(selectedAvailablePackageNames, matchingUpdates).selectedCount;
   const updatesPanelState = translateUpdatesPanelState(getUpdatesPanelState(system, updates.length), updates.length, t);
+  const latestEntry = getLatestOperationNoticeEntry(history);
+  const checkId = latestEntry ? `${latestEntry.id}.${latestEntry.startedAt}` : system.lastCheck?.startedAt;
   const latestOperationNoticeState: OperationNoticeState | null = history.length > 0
-    ? getOperationNoticeState(getLatestOperationNoticeEntry(history), updates.length, t)
+    ? getOperationNoticeState(latestEntry, updates.length, t)
     : getCheckOperationNoticeState(updatesPanelState);
   const dedupedOperationNoticeState: OperationNoticeState | null =
     latestOperationNoticeState && isCheckOperationNoticeState(latestOperationNoticeState)
@@ -3508,10 +3536,14 @@ function SystemDetailPage() {
         onDismiss={isReadOnly ? undefined : setPendingDismissIssue}
       />
 
-      <OperationNoticeBanner
-        state={displayedOperationNoticeState}
-        onOpenSudoers={isReadOnly ? undefined : () => setSystemAction({ kind: "sudoers", system })}
-      />
+      {displayedOperationNoticeState?.kind === "check_warning" && checkId ? (
+        <CheckWarningBanner key={checkId} systemId={systemId} checkId={checkId} state={displayedOperationNoticeState} />
+      ) : (
+        <OperationNoticeBanner
+          state={displayedOperationNoticeState}
+          onOpenSudoers={isReadOnly ? undefined : () => setSystemAction({ kind: "sudoers", system })}
+        />
+      )}
 
       {/* Post-upgrade script that did not finish */}
       {showPostUpgradePendingBanner && (

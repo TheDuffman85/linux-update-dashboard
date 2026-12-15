@@ -12,11 +12,11 @@ import { createSystem, getSystem, updateSystemPackageManagers } from "../../serv
 import { applyUpgradeAll, applyUpgradePackages, checkUpdates } from "../../server/services/update-service";
 import { getSSHManager, initSSHManager } from "../../server/ssh/connection";
 
-async function reset(systemId: number) {
+async function fixture(systemId: number, action: "reset" | "require-auth") {
   const ssh = getSSHManager();
   const conn = await ssh.connect(getSystem(systemId) as Record<string, unknown>, { systemId });
   try {
-    const result = await ssh.runCommand(conn, "/opt/containers/fixture.py reset", 10);
+    const result = await ssh.runCommand(conn, `/opt/containers/fixture.py ${action}`, 10);
     expect(result.exitCode, result.stderr).toBe(0);
   } finally {
     ssh.disconnect(conn);
@@ -54,7 +54,7 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         hostKeyVerificationEnabled: false,
         disabledPkgManagers: ["apt"],
       });
-      await reset(id);
+      await fixture(id, "reset");
       try {
         expect(await checkUpdates(id)).toEqual([]);
         expect(JSON.parse(getSystem(id)!.detectedPkgManagers!)).toEqual(["apt", engine]);
@@ -63,8 +63,13 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         expect(inventory[0]).toMatchObject({ pkgManager: engine, summary: expect.stringContaining("Exited") });
         expect(JSON.stringify(getDb().select().from(updateHistory).all())).not.toContain("watchtower");
 
+        const registryId = createCredential({
+          name: "Fixture registry", kind: "usernamePassword", payload: { username: "robot", password: "fixture-token" },
+        });
+        await fixture(id, "require-auth");
         updateSystemPackageManagers(id, {
           pkgManagerConfigs: { [engine]: { watchtowerEnabled: true } },
+          pkgManagerSecretRefs: { [engine]: { "registry:registry.example.com:5000": registryId } },
         });
         const updates = await checkUpdates(id);
         expect(updates.map(update => update.packageName).sort()).toEqual(["web-1", "web.1"]);
@@ -77,8 +82,10 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         expect(await checkUpdates(id)).toEqual([]);
         const history = JSON.stringify(getDb().select().from(updateHistory).all());
         expect(history).toContain("--run-once");
+        expect(history).not.toContain("fixture-token");
+        expect(history).not.toContain(Buffer.from("robot:fixture-token").toString("base64"));
       } finally {
-        await reset(id);
+        await fixture(id, "reset");
       }
     }, 180_000);
   }

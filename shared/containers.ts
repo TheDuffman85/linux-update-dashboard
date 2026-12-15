@@ -22,6 +22,22 @@ export function isContainerEngine(value: unknown): value is ContainerEngine {
   return value === "docker" || value === "podman";
 }
 
+// Custom secret keys cannot contain a colon. Keep registry assignments in
+// the same credential reference map without colliding with those keys.
+export const REGISTRY_PREFIX = "registry:";
+
+export function isRegistryHost(host: string): boolean {
+  const [name, port, ...extra] = host.split(":");
+  return extra.length === 0 && name.length <= 253
+    && name.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    && (port === undefined || (/^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535));
+}
+
+export function isRegistryRef(manager: string, key: string): boolean {
+  return isContainerEngine(manager) && key.startsWith(REGISTRY_PREFIX)
+    && isRegistryHost(key.slice(REGISTRY_PREFIX.length));
+}
+
 export function containerConfig(value: unknown): ContainerConfig {
   const { watchtowerEnabled, watchtowerMinImageAgeDays } = (value ?? {}) as ContainerConfig;
   return {

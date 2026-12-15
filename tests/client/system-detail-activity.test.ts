@@ -332,6 +332,18 @@ describe("HostKeyVerificationBanner", () => {
 });
 
 describe("OperationNoticeBanner", () => {
+  test("offers dismissal only for update check warnings", () => {
+    const render = (action: string, status: string) => renderToStaticMarkup(createElement(OperationNoticeBanner, {
+      state: getOperationNoticeState(createHistoryEntry({
+        id: 8, startedAt: "2026-01-01 00:00:00", action, status, pkgManager: "docker", error: "Pull refused",
+      }), 0),
+      onDismiss: () => {},
+    }));
+    expect(render("check", "warning")).toContain("Dismiss");
+    expect(render("check", "failed")).not.toContain("Dismiss");
+    expect(render("upgrade_all", "warning")).not.toContain("Dismiss");
+  });
+
   test("links to the sudoers setup when sudo refused a service restart", () => {
     const refused = {
       kind: "operation_failed" as const,

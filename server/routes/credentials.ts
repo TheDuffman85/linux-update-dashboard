@@ -93,7 +93,8 @@ credentialsRouter.put("/:id", async (c) => {
     name: String(body.name || ""),
     kind: existing.kind as credentialService.CredentialKind,
     payload,
-  }, credentialService.parseCredentialPayload(existing.payload));
+  }, credentialService.parseCredentialPayload(existing.payload))
+    ?? credentialService.validateCredentialUse(id, payload);
   if (error) return c.json({ error }, 400);
 
   try {

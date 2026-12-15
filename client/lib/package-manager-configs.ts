@@ -1,4 +1,4 @@
-import { containerConfig, type ContainerConfig } from "../../shared/containers";
+import { containerConfig, isRegistryRef, type ContainerConfig } from "../../shared/containers";
 
 export interface AptPackageManagerConfig {
   defaultUpgradeMode?: "upgrade" | "full-upgrade";
@@ -317,17 +317,16 @@ export function normalizePackageManagerSecretRefs(
 ): PackageManagerSecretRefs | null {
   if (!value) return null;
   const next: PackageManagerSecretRefs = {};
-  for (const manager of managers) {
-    if (!isManagerActive(manager.name)) continue;
-    const refs = value[manager.name];
-    if (!refs) continue;
-    const secretKeys = new Set((manager.configEntries ?? [])
+  for (const [name, refs] of Object.entries(value)) {
+    if (!isManagerActive(name)) continue;
+    const manager = managers.find(entry => entry.name === name);
+    const secretKeys = new Set((manager?.configEntries ?? [])
       .filter((entry) => entry.secret)
-      .map((entry) => getLegacyCustomConfigKey(manager.name, entry.key)));
+      .map((entry) => getLegacyCustomConfigKey(name, entry.key)));
     const kept = Object.fromEntries(
-      Object.entries(refs).filter(([key, id]) => secretKeys.has(key) && Number.isInteger(id) && id > 0),
+      Object.entries(refs).filter(([key, id]) => (secretKeys.has(key) || isRegistryRef(name, key)) && Number.isInteger(id) && id > 0),
     );
-    if (Object.keys(kept).length > 0) next[manager.name] = kept;
+    if (Object.keys(kept).length > 0) next[name] = kept;
   }
   return Object.keys(next).length > 0 ? next : null;
 }

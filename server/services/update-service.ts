@@ -899,9 +899,10 @@ export function validateSelectedPackageUpgradeRequest(
 function resolveSecretInputForRedaction(
   system: Parameters<typeof resolveSecretInput>[0],
   pkgManager: string,
+  usesWatchtower: boolean,
 ): SecretInput | null {
   try {
-    return resolveSecretInput(system, pkgManager);
+    return resolveSecretInput(system, pkgManager, usesWatchtower);
   } catch {
     return null;
   }
@@ -1443,8 +1444,8 @@ async function checkUpdatesUnlocked(
           pkgManagerConfig: managerConfig,
         });
         if (!steps.length || (!parser && !isCustomPackageManager(pmName))) continue;
-        const secretInput = resolveSecretInput(system, pmName);
-        const commands = steps.map((step) => withSecretEnvNote(step.command, secretInput));
+        const inputs = steps.map(step => resolveSecretInput(system, pmName, step.usesWatchtower));
+        const commands = steps.map((step, i) => withSecretEnvNote(step.command, inputs[i]));
         allCommands.push(...commands);
         let lastStdout = "";
         let lastStderr = "";
@@ -1453,6 +1454,8 @@ async function checkUpdatesUnlocked(
         const detectedIssues = new Map<string, packageIssueService.PackageManagerIssueInput>();
 
         for (let i = 0; i < commands.length; i++) {
+          const secretInput = inputs[i];
+          const usesWatchtower = secretInput !== null && steps[i].usesWatchtower;
           const label = steps[i]?.label ?? `Step ${i + 1}`;
           const capture = captureCommandOutput(systemId, pub);
           const stepStartedAt = getCurrentTimestamp();
@@ -1466,8 +1469,11 @@ async function checkUpdatesUnlocked(
             sudoPassword,
             capture.onData,
             signal,
-            { secretInput }
+            { secretInput, ...(usesWatchtower ? { keepRawStdout: true } : {}) }
           );
+          // A registry password can match a container name. Parse the report as it was
+          // sent, and mask messages built from it.
+          const parsedStdout = result.rawStdout ?? result.stdout;
           if (cleanup && result.exitCode < 0 && !await stopWatchtower(systemId, conn, cleanup)) {
             const message = "Could not confirm that the Watchtower check stopped. Check the engine.";
             pub({ type: "warning", message });
@@ -1494,14 +1500,17 @@ async function checkUpdatesUnlocked(
           }
           const customScript = parser ? null : resolveScript(systemId, "check_updates", pmName);
           const parserReportedError =
-            parser?.getCheckErrorMessage?.(result.stdout, result.stderr, result.exitCode)
+            parser?.getCheckErrorMessage?.(parsedStdout, result.stderr, result.exitCode)
             ?? getCustomCheckErrorMessage(customScript?.parserConfig, result.stdout, result.stderr, result.exitCode);
-          const getParserWarning = () => parser?.getCheckWarningMessage?.({
-            command: commands[i],
-            stdout: result.stdout,
-            stderr: result.stderr,
-            exitCode: result.exitCode,
-          }, { commandResults }) ?? null;
+          const getParserWarning = () => {
+            const warning = parser?.getCheckWarningMessage?.({
+              command: commands[i],
+              stdout: parsedStdout,
+              stderr: result.stderr,
+              exitCode: result.exitCode,
+            }, { commandResults }) ?? null;
+            return warning && secretInput ? secretInput.redact(warning) : warning;
+          };
           // A matching output rule replaces the exit-code and parser judgement of this
           // step. The parser still reads the output as usual.
           const ruleMatch = matchStepOutputRules(steps[i], i, result.exitCode, capture.raw || combinedOutput, slowRuleReporter(systemId, pub));
@@ -1540,12 +1549,12 @@ async function checkUpdatesUnlocked(
               checkErrorMessage = detectedIssue.message;
             }
           }
-          lastStdout = result.stdout;
+          lastStdout = parsedStdout;
           lastStderr = result.stderr;
           lastExitCode = result.exitCode;
           commandResults.push({
             command: commands[i],
-            stdout: result.stdout,
+            stdout: parsedStdout,
             stderr: result.stderr,
             exitCode: result.exitCode,
           });
@@ -2970,11 +2979,12 @@ async function runUpgradeAll(
           getManagerConfig(pkgManagerConfigs, pmName),
         );
         const isResumeStep = options?.resume?.pkgManager === pmName;
+        const usesWatchtower = steps.some(step => step.usesWatchtower);
         // A resumed process already has its environment; the secrets are only
         // needed to keep redacting its output.
         const secretInput = isResumeStep
-          ? resolveSecretInputForRedaction(system, pmName)
-          : resolveSecretInput(system, pmName);
+          ? resolveSecretInputForRedaction(system, pmName, usesWatchtower)
+          : resolveSecretInput(system, pmName, usesWatchtower);
         const maintenanceCommand = buildMaintenanceCommand(steps);
         const cmd = isResumeStep
           ? options!.resume!.command
@@ -3533,7 +3543,7 @@ export async function applyUpgradePackages(
             allOutputs.push(`[${pmName}] No selected-package upgrade script`);
             continue;
           }
-          const secretInput = resolveSecretInput(system, pmName);
+          const secretInput = resolveSecretInput(system, pmName, steps.some(step => step.usesWatchtower));
           const cmd = withSecretEnvNote(maintenanceCommand, secretInput);
           allCommands.push(cmd);
 
