@@ -8,7 +8,7 @@ import {
   sign,
   randomBytes,
 } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
 import type { Client } from "ssh2";
@@ -554,7 +554,7 @@ test("stops maintenance steps on failure and preserves explicit exit status", as
 test.each([
   ["log file", "test -f \"/tmp/review.log\""],
   ["exit file", "test -f \"/tmp/review.exit\""],
-  ["process", "/proc/"],
+  ["process", "kill -0"],
 ])(
   "a connection lost while checking the %s does not report the command as ended",
   async (_name, failingCheck) => {
@@ -737,7 +737,7 @@ describe("a persistent command that loses its connection after starting", () => 
     const runCommand = vi.spyOn(manager, "runCommand").mockImplementation(async (_conn, command) => {
       if (command.startsWith("cat")) return failure();
       return {
-        stdout: command.includes("/proc/") ? "alive" : command.includes(".exit") ? "gone" : "exists",
+        stdout: command.includes("kill -0") ? "alive" : command.includes(".exit") ? "gone" : "exists",
         stderr: "",
         exitCode: 0,
       };
@@ -794,6 +794,7 @@ describe("cancelling a persistent command", () => {
   const outcomes = [
     ["reaches the host", 0, EXIT_CANCELLED],
     ["is lost with the connection", -1, EXIT_MONITORING_LOST],
+    ["cannot stop the group", 1, EXIT_MONITORING_LOST],
   ] as const;
 
   function expectOutcome(
@@ -838,6 +839,44 @@ describe("cancelling a persistent command", () => {
     expectOutcome(result, expected, stopCommands);
   });
 
+  test.each([
+    ["a root-owned child survives", "printf 'PID PGID\\n1 1\\n456 123\\n'"],
+    ["the process listing fails", "return 1"],
+    ["the process listing has no usable rows", "echo 'PID PGID'"],
+  ])("cancel and reconnect keep monitoring state when %s", async (_reason, listing) => {
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    const controller = new AbortController();
+    // Simulate BusyBox and an unprivileged user. TERM reached the wrapper,
+    // but neither a permission probe nor KILL can reach the sudo child.
+    const environment = `
+      kill() { [ "$1" = -TERM ]; }
+      sleep() { :; }
+      pgrep() { return 2; }
+      uname() { echo Linux; }
+      ps() { [ "$*" = "-eo pid,pgid" ] || exit 2; ${listing}; }
+    `;
+    const run = vi.spyOn(manager, "runCommand").mockImplementation(async (_conn, command) => {
+      if (command.includes("LUDASH_BG")) {
+        controller.abort();
+        return { stdout: SETUP_OUTPUT, stderr: "", exitCode: 0 };
+      }
+      if (command.startsWith("test -f")) {
+        return { stdout: command.includes(".exit") ? "gone" : "exists", stderr: "", exitCode: 0 };
+      }
+      expect(command).toContain("ps -eo pid,pgid");
+      const result = spawnSync("sh", ["-c", environment + command.replaceAll("/tmp/review.", "./review.")], {
+        cwd: dir, encoding: "utf8",
+      });
+      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? -1 };
+    });
+    const options = { signal: controller.signal };
+    const stopped = await manager.runPersistentCommand(createConn(), "echo command", 10, undefined, undefined, options);
+    expect(stopped).toMatchObject({ exitCode: EXIT_MONITORING_LOST, persistentInfo: INFO });
+    const resumed = await manager.resumePersistentCommand(createConn(), INFO, 10, undefined, options);
+    expect(resumed).toMatchObject({ exitCode: EXIT_MONITORING_LOST, persistentInfo: INFO });
+    expect(run.mock.calls.some(([, command]) => command.startsWith("rm -f"))).toBe(false);
+  });
+
   test("a cancel that came before the start runs nothing", async () => {
     const manager = initSSHManager(1, 1, 1, getEncryptor());
     const { runCommand } = mockRemote(manager, 0);
@@ -875,7 +914,7 @@ test.each([
         return { stdout: "", stderr: "", exitCode: stopExitCode };
       }
       return {
-        stdout: command.includes("/proc/") ? "alive" : command.includes(".exit") ? "gone" : "exists",
+        stdout: command.includes("kill -0") ? "alive" : command.includes(".exit") ? "gone" : "exists",
         stderr: "",
         exitCode: 0,
       };
@@ -946,7 +985,7 @@ test.each(["running", "finished"])(
         ? command.includes(".log") || state === "finished"
           ? "exists"
           : "gone"
-        : command.includes("/proc/")
+        : command.includes("kill -0")
           ? "alive"
           : command.startsWith("cat") && command.includes(".log")
             ? "alpha\nbeta\n"
@@ -964,7 +1003,9 @@ test.each(["running", "finished"])(
     expect(onData.mock.calls.map(([chunk]) => chunk).join("")).toBe(
       "alpha\nbeta\n",
     );
-    if (state === "running")
-      expect(exec.mock.calls[1][0]).toContain("tail -c +7");
+    if (state === "running") {
+      const encoded = /printf %s ([A-Za-z0-9+/=]+) /.exec(exec.mock.calls[1][0]);
+      expect(Buffer.from(encoded?.[1] ?? "", "base64").toString()).toContain("tail -c +7");
+    }
   },
 );

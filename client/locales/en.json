@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "Uses `dnf check-update --refresh` to force a metadata refresh during update checks.",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "Refresh package databases during checks",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "Disabling this skips the `pacman -Sy` refresh step and uses locally cached sync data only.",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "Allow pfSense firmware upgrades",
+  "components.systemForm.pfSenseFirmwareWarning": "On pfSense, Upgrade all runs pfSense-upgrade -y, including scheduled runs. The firewall may reboot and interrupt network access.",
   "components.systemForm.refreshPackageIndexesDuringChecks": "Refresh package indexes during checks",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "Disabling this skips `apk update` during checks and only lists updates from the current local index state.",
   "components.systemForm.reviewAllFetchedHostKeys": "Review all {count} fetched host keys below. Each one must match what you expect before you approve.",

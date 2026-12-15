@@ -40,6 +40,7 @@ The [package details view](README.md#package-details) runs the manager's lookup 
 | deb-get | `${binary:Summary}` from `dpkg-query` | `dpkg-query -s` |
 | DNF / YUM | `%{SUMMARY}` from `rpm -qa` | `rpm -qi` for installed packages, otherwise `dnf -C info` / `yum -C info` |
 | Pacman | `Description` from `pacman -Qi` | `pacman -Qi`, falling back to `pacman -Si` |
+| pkg | `%c` from `pkg query` | `pkg info` |
 | APK | — | `apk info -d -w -s` |
 | Flatpak | `description` column of `flatpak list` | `flatpak info` |
 | Snap | — | `snap info` |
@@ -47,7 +48,7 @@ The [package details view](README.md#package-details) runs the manager's lookup 
 
 ## Sudoers setup
 
-For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. Choose **Sudoers setup** from the system's actions menu on the system page or in dashboard **Edit mode** to generate a least-privilege `/etc/sudoers.d` allowlist. If the preview says **template only**, replace every `REPLACE_WITH_ABSOLUTE_PATH` placeholder with the correct directory on the target host before installing the file. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
+For restricted automation accounts, use a dedicated SSH user and leave the dashboard sudo password unset. Choose **Sudoers setup** from the system's actions menu on the system page or in dashboard **Edit mode** to generate a least-privilege allowlist in `/etc/sudoers.d` on Linux or `/usr/local/etc/sudoers.d` on FreeBSD and pfSense. If the preview says **template only**, replace every `REPLACE_WITH_ABSOLUTE_PATH` placeholder with the correct directory on the target host before installing the file. Review generated files before installing them, keep commands exact, prefer absolute executable paths, leave selected-package wildcard rules commented unless needed, and avoid broad rules such as `NOPASSWD: ALL` or `sudo sh <writable-script>`.
 
 **Read-only lookups** are the one exception to exact, active rules. Some lookups must run as root and take a different argument list every time, such as `deb-get show <app>`. The generated file lists these in their own active section as `<command> *`. Only commands on a fixed allowlist in the dashboard qualify, and only in check or inventory steps. A custom script that passes a variable to any other sudo command still gets a warning instead of a rule.
 

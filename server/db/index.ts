@@ -1067,10 +1067,11 @@ export function initDatabase(
     sql`DELETE FROM settings WHERE key IN ('check_flatpak', 'check_snap', 'auto_hide_kept_back_updates')`,
   );
 
+  migrateCustomManagerName("deb-get", BUILTIN_DEB_GET_MIGRATION_KEY);
+  migrateCustomManagerName("pkg", "builtin_pkg_name_migrated");
   migrateCustomPackageManagerConfigKeys();
   migrateLegacyAptAutoHideIntoPackageManagerConfigs();
   migrateHiddenUpdateHideReasons();
-  migrateCustomDebGetPackageManagerName();
   migrateKnownPins();
 
   // Migration: migrate old settings-based notifications to notifications table
@@ -1436,20 +1437,16 @@ function migrateLegacyAptAutoHideIntoPackageManagerConfigs(): void {
   }
 }
 
-/**
- * deb-get became a built-in package manager. A custom manager that already used
- * the name would otherwise be parsed by the built-in parser, so it is renamed
- * once (to deb-get-custom) together with everything that references it.
- */
-function migrateCustomDebGetPackageManagerName(): void {
+// Before normalizing config, move a custom manager out of a newly built-in
+// name once. Later rows with this name store legitimate built-in settings.
+function migrateCustomManagerName(from: string, migrationKey: string): void {
   if (!_sqlite) return;
   const sqlite = _sqlite;
   const alreadyMigrated = sqlite
     .prepare("SELECT 1 FROM settings WHERE key = ?")
-    .get(BUILTIN_DEB_GET_MIGRATION_KEY);
+    .get(migrationKey);
   if (alreadyMigrated) return;
 
-  const from = "deb-get";
   const existing = sqlite
     .prepare("SELECT id FROM custom_package_managers WHERE name = ?")
     .get(from);
@@ -1457,13 +1454,13 @@ function migrateCustomDebGetPackageManagerName(): void {
     "INSERT OR IGNORE INTO settings (key, value, description) VALUES (?, '1', ?)",
   );
   if (!existing) {
-    markMigrated.run(BUILTIN_DEB_GET_MIGRATION_KEY, "deb-get custom manager rename check completed");
+    markMigrated.run(migrationKey, `${from} custom manager rename check completed`);
     return;
   }
 
-  let to = "deb-get-custom";
+  let to = `${from}-custom`;
   for (let suffix = 2; sqlite.prepare("SELECT 1 FROM custom_package_managers WHERE name = ?").get(to); suffix++) {
-    to = `deb-get-custom-${suffix}`;
+    to = `${from}-custom-${suffix}`;
   }
 
   const renameInJsonArray = (value: string | null): string | null => {
@@ -1529,7 +1526,7 @@ function migrateCustomDebGetPackageManagerName(): void {
         row.id,
       );
     }
-    markMigrated.run(BUILTIN_DEB_GET_MIGRATION_KEY, `Renamed custom deb-get package manager to ${to}`);
+    markMigrated.run(migrationKey, `Renamed custom ${from} package manager to ${to}`);
   })();
 }
 

@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "Utilise `dnf check-update --refresh` pour forcer l’actualisation des métadonnées pendant les vérifications.",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "Actualiser les bases de données de paquets pendant les vérifications",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "La désactivation ignore l’étape d’actualisation `pacman -Sy` et utilise uniquement les données de synchronisation locales en cache.",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "Autoriser les mises à niveau du firmware pfSense",
+  "components.systemForm.pfSenseFirmwareWarning": "Sur pfSense, « Tout mettre à jour » exécute pfSense-upgrade -y, y compris lors des mises à jour planifiées. Le pare-feu peut redémarrer et interrompre l’accès au réseau.",
   "components.systemForm.refreshPackageIndexesDuringChecks": "Actualiser les index de paquets pendant les vérifications",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "La désactivation ignore `apk update` pendant les vérifications et liste uniquement les mises à jour depuis l’état actuel de l’index local.",
   "components.systemForm.reviewAllFetchedHostKeys": "Examinez les {count} clés d'hôte récupérées ci-dessous. Chacune doit correspondre à vos attentes avant approbation.",

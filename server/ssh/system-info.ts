@@ -1,3 +1,4 @@
+import { PFSENSE_TEST } from "./parsers/pkg";
 import type {
   NeedrestartReboot,
   NeedrestartRebootItem,
@@ -180,7 +181,24 @@ printf '%s\\n' "$ludash_nr" | sed -n 's/^NEEDRESTART-SVC: *//p' | head -n 200`;
 export const SYSTEM_INFO_CMD = `# Collect OS, hardware, uptime, boot, and reboot-required details for the dashboard.
 # Section markers are parsed by the built-in system-info parser.
 echo "===OS==="
-cat /etc/os-release 2>/dev/null
+ludash_boot=
+if [ "$(uname -s)" = FreeBSD ]; then
+  ludash_boot=$(sysctl -n kern.boottime | awk '{print $4 + 0}')
+  if ${PFSENSE_TEST}; then
+    ludash_version=$(head -n 1 /etc/version 2>/dev/null)
+    echo "ID=pfsense"
+    echo "ID_LIKE=freebsd"
+    echo "PRETTY_NAME=pfSense $ludash_version"
+    echo "VERSION_ID=$ludash_version"
+  else
+    ludash_version=$(freebsd-version -u 2>/dev/null || uname -r)
+    echo "ID=freebsd"
+    echo "PRETTY_NAME=FreeBSD $ludash_version"
+    echo "VERSION_ID=$ludash_version"
+  fi
+else
+  cat /etc/os-release 2>/dev/null
+fi
 
 echo "===RPI_ISSUE==="
 cat /etc/rpi-issue 2>/dev/null
@@ -200,22 +218,35 @@ echo "===UPTIME==="
 uptime -p 2>/dev/null || uptime 2>/dev/null
 
 echo "===UPTIME_SECONDS==="
-cut -d " " -f1 /proc/uptime 2>/dev/null
+if [ -n "$ludash_boot" ]; then
+  echo $(( $(date +%s) - ludash_boot ))
+else
+  cut -d " " -f1 /proc/uptime 2>/dev/null
+fi
 
 echo "===ARCH==="
 uname -m 2>/dev/null
 
 echo "===CPU==="
-nproc 2>/dev/null
+nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null
 
 echo "===MEM==="
-free -h 2>/dev/null | grep Mem
+if [ -n "$ludash_boot" ]; then
+  sysctl -n hw.physmem | awk '{printf "Mem: %.0fMi\\n", $1 / 1048576}'
+else
+  free -h 2>/dev/null | grep Mem
+fi
 
 echo "===DISK==="
 df -h / 2>/dev/null | tail -1
 
 echo "===BOOT_ID==="
-cat /proc/sys/kernel/random/boot_id 2>/dev/null
+if [ -n "$ludash_boot" ]; then
+  sysctl -b kern.boot_id 2>/dev/null | od -An -tx1 | tr -d '[:space:]'
+  echo
+else
+  cat /proc/sys/kernel/random/boot_id 2>/dev/null
+fi
 
 echo "===REBOOT_FILE==="
 if [ -f /run/reboot-required ] || [ -f /var/run/reboot-required ]; then

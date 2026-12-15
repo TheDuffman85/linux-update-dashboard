@@ -1257,6 +1257,25 @@ describe("pre- and post-upgrade scripts", () => {
         expect(isPending(systemId)).toBe(false);
       });
 
+      test.each(operations)("%s: a reachable host with a surviving process keeps the upgrade state unknown", async (_name, action, run) => {
+        const harness = installSsh();
+        const systemId = seedSystem();
+        cancelThenLose(harness, "upgrade", systemId);
+        harness.resume = () => LOST;
+
+        const result = await run(systemId);
+
+        expect(result).toMatchObject({ success: false, stateUnknown: true, hookFailed: true });
+        expect(result.output).toContain("may still be running");
+        expect(result.output).not.toMatch(/could not be reached|did not come back|Operation cancelled/);
+        expect(result.cancelled).not.toBe(true);
+        expect(historyStatus(systemId, action)).toEqual(["failed"]);
+        expect(harness.commands.post).toEqual([]);
+        expect(isPending(systemId)).toBe(true);
+        const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all();
+        expect(history.find((row) => row.action === action)?.error).toContain("may still be running");
+      });
+
       test.each(operations)("%s: the post script is blocked when the host cannot be reached", async (_name, action, run) => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         const harness = installSsh();

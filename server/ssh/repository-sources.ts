@@ -79,6 +79,10 @@ const REPOSITORY_SOURCE_PATTERNS: Record<string, RepositorySourcePattern[]> = {
     { glob: "/etc/pacman.conf", format: "ini", editable: true },
     { glob: "/etc/pacman.d/*mirrorlist", format: "ini", editable: true },
   ],
+  pkg: [
+    { glob: "/etc/pkg/*.conf", format: "plain", editable: false },
+    { glob: "/usr/local/etc/pkg/repos/*.conf", format: "plain", editable: false },
+  ],
   apk: [
     { glob: "/etc/apk/repositories", format: "plain", editable: true },
     { glob: "/etc/apk/repositories.d/*.list", format: "plain", editable: true },

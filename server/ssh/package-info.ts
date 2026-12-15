@@ -42,6 +42,7 @@ const PACKAGE_INFO_COMMANDS: Record<string, CommandBuilder> = {
   dnf: (pkg) => `if rpm -q --quiet ${pkg} 2>/dev/null; then LC_ALL=C rpm -qi ${pkg}; else LC_ALL=C dnf -q -C info ${pkg}; fi`,
   yum: (pkg) => `if rpm -q --quiet ${pkg} 2>/dev/null; then LC_ALL=C rpm -qi ${pkg}; else LC_ALL=C yum -q -C info ${pkg}; fi`,
   pacman: (pkg) => `LC_ALL=C pacman -Qi ${pkg} 2>/dev/null || LC_ALL=C pacman -Si ${pkg}`,
+  pkg: (pkg) => `/usr/local/sbin/pkg info ${pkg}`,
   apk: (pkg) => `apk info -d -w -s ${pkg}`,
   // An ID installed on several branches (common for runtimes) needs a full ref, so retry with the first installed one.
   // C.UTF-8 keeps the field names English but leaves flatpak's non-breaking spaces in sizes intact
@@ -229,13 +230,13 @@ function parseAlignedDetails(stdout: string, options: { descriptionRunsToEnd?: b
   const release = first("release");
   details.version = version && release ? `${version}-${release}` : version;
   details.architecture = first("architecture", "arch");
-  details.homepage = safeHomepage(first("url"));
+  details.homepage = safeHomepage(first("url", "www"));
   details.license = first("license", "licenses");
-  details.maintainer = first("packager", "vendor");
-  details.installedSize = first("installed size", "size");
+  details.maintainer = first("packager", "vendor", "maintainer");
+  details.installedSize = first("installed size", "size", "flat size");
   details.downloadSize = first("download size");
   details.repository = first("repository", "from repo");
-  details.summary = first("summary");
+  details.summary = first("summary", "comment");
 
   const description = fields.get("description");
   if (description) {
@@ -366,6 +367,8 @@ export function parsePackageInfo(pkgManager: string, stdout: string): PackageInf
       return parseAlignedDetails(text, { descriptionRunsToEnd: /^Install Date\s*:/m.test(text) });
     case "pacman":
       return parseAlignedDetails(text);
+    case "pkg":
+      return parseAlignedDetails(text, { descriptionRunsToEnd: true });
     case "apk":
       return parseApk(text);
     case "flatpak":

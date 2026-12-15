@@ -14,13 +14,13 @@
 
 # Linux Update Dashboard
 
-A self-hosted web app for managing Linux package updates across multiple servers. Connect over SSH, check for updates, and apply maintenance from one browser dashboard.
+A self-hosted web app for managing Linux and FreeBSD package updates across multiple servers. Connect over SSH, check for updates, and apply maintenance from one browser dashboard.
 
 [Quick start](#quick-start) · [Docker](#docker) · [Configuration](#environment-variables) · [API](API.md) · [Scripts](SCRIPTS.md) · [Development](#development)
 
 ## Features
 
-- Check for updates across APT, DNF, YUM, Pacman, APK, Flatpak, Snap, deb-get, and [custom package managers](#supported-package-managers). See security updates, installed packages, reboot requirements, and [distribution support](#distribution-lifecycle-warnings).
+- Check for updates across APT, DNF, YUM, Pacman, APK, pkg, Flatpak, Snap, deb-get, and [custom package managers](#supported-package-managers). See security updates, installed packages, reboot requirements, and [distribution support](#distribution-lifecycle-warnings).
 - Group systems, filter by status, and [roll out upgrades in priority order](#dashboard-groups-and-upgrade-all-priorities). Choose individual packages or monitor [read-only systems](#read-only-systems).
 - Review [repository changes](#repository-sources), [restart affected services](#service-restarts), and follow live command output and activity history.
 - [Schedule maintenance](#scheduling-and-upgrade-all-priorities), run [custom scripts](#script-customization-and-sudoers), and send [notifications](#notifications) via email, Gotify, MQTT, ntfy, Telegram, or webhooks.
@@ -419,6 +419,7 @@ Either way, the database is first copied to a `before-restore-<time>` folder nex
 | YUM | CentOS, older RHEL |
 | Pacman | Arch Linux, Manjaro |
 | APK | Alpine Linux |
+| pkg | FreeBSD, pfSense (firmware upgrades opt-in) |
 | Flatpak | Any cross-distribution host |
 | Snap | Any cross-distribution host |
 | [deb-get](https://github.com/wimpysworld/deb-get) | Debian and Ubuntu hosts with deb-get installed |
@@ -431,6 +432,18 @@ Per-system options include APT `upgrade` or `full-upgrade`, DNF `upgrade` or `di
 A missing configured manager stays visible as **Not detected**. Removing it here deletes its settings, secret assignments, and script choices. Removing it under **Scripts** resets only its script choices.
 
 Held or pinned updates are marked as kept back. Auto-hide excludes them from pending counts until the hold is lifted. They cannot be upgraded individually. If a lookup fails, check the warning in the activity log. Previously detected pins remain in effect until a successful check.
+
+### FreeBSD and pfSense
+
+Use an SSH account that accepts non-interactive shell commands. Detection requires FreeBSD and the installed `/usr/local/sbin/pkg` executable. On a new FreeBSD host, run `pkg bootstrap` as root first. Checks refresh the catalogue with `pkg update` and report the upgrades planned by `pkg upgrade -n -U`. When a package is locked, the dashboard uses `pkg version` to identify newer versions and marks these as kept back. The refresh and actual upgrades require root or sudo. The dashboard can upgrade selected packages or all packages on FreeBSD. It does not run `freebsd-update`.
+
+On pfSense the dashboard reads the appliance version, inventories packages and checks for updates. Firmware upgrades are **off by default**. To enable them for one firewall, open **Package managers → pkg → Allow pfSense firmware upgrades** and save. The API setting is `pkgManagerConfigs.pkg.allowPfSenseFirmwareUpgrade: true`.
+
+With this option enabled, **Upgrade all**, including scheduled runs, invokes `/usr/local/sbin/pfSense-upgrade -y` on pfSense using the appliance’s configured branch. Review [Netgate’s upgrade procedure](https://docs.netgate.com/pfsense/en/latest/install/upgrade-guide-update.html), back up the configuration and plan for downtime. The firewall can reboot and interrupt SSH. If monitoring is lost, check the firewall version and upgrade log before retrying. Use the pfSense Package Manager for individual add-ons. Selected-package upgrades never trigger firmware changes. The built-in scripts never fall back to a generic pkg upgrade on a detected firewall.
+
+The built-in reboot action uses `/sbin/shutdown -r now` on FreeBSD and `/etc/rc.reboot` on pfSense. Regenerate existing sudoers rules after upgrading the dashboard. A pre-existing custom manager named `pkg` is renamed to `pkg-custom` (with a numbered suffix if needed).
+
+Try the [disposable FreeBSD QEMU guest](scripts/freebsd/README.md) with a local package upgrade.
 
 ### Package details
 
@@ -607,6 +620,7 @@ Choose **Repository sources** from the system's actions menu on the system page 
 | DNF | `/etc/yum.repos.d/*.repo`, `/etc/distro.repos.d/*.repo`, `/usr/share/dnf5/repos.d/*.repo` (view only) |
 | YUM | `/etc/yum.repos.d/*.repo` |
 | Pacman | `/etc/pacman.conf`, `/etc/pacman.d/*mirrorlist` |
+| pkg | `/etc/pkg/*.conf`, `/usr/local/etc/pkg/repos/*.conf` (view only) |
 | APK | `/etc/apk/repositories`, `/etc/apk/repositories.d/*.list` |
 | Flatpak | `/var/lib/flatpak/repo/config`, `/etc/flatpak/remotes.d/*.flatpakrepo` (view only; use `flatpak remote-*`) |
 

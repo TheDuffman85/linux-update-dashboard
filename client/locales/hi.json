@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "अपडेट जांच के दौरान मेटाडेटा रिफ्रेश करने के लिए `dnf check-update --refresh` इस्तेमाल करता है.",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "जांच के दौरान पैकेज डेटाबेस रिफ्रेश करें",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "इसे बंद करने पर `pacman -Sy` रिफ्रेश चरण छूटता है और केवल स्थानीय कैश्ड sync डेटा इस्तेमाल होता है.",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "pfSense फ़र्मवेयर अपग्रेड की अनुमति दें",
+  "components.systemForm.pfSenseFirmwareWarning": "pfSense पर सभी को अपग्रेड करने से pfSense-upgrade -y चलता है। यह निर्धारित कार्यों पर भी लागू होता है। फ़ायरवॉल रीस्टार्ट हो सकता है और नेटवर्क कनेक्शन टूट सकता है।",
   "components.systemForm.refreshPackageIndexesDuringChecks": "जांच के दौरान पैकेज इंडेक्स रिफ्रेश करें",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "इसे बंद करने पर जांच के दौरान `apk update` छूटता है और केवल वर्तमान स्थानीय इंडेक्स स्थिति से अपडेट सूचीबद्ध होते हैं.",
   "components.systemForm.reviewAllFetchedHostKeys": "नीचे लाई गई सभी {count} होस्ट कुंजियों की समीक्षा करें. स्वीकृत करने से पहले हर कुंजी आपकी अपेक्षा से मेल खानी चाहिए.",

@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "`dnf check-update --refresh` を使用して、更新確認中にメタデータ更新を強制します。",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "確認中にパッケージデータベースを更新",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "無効にすると `pacman -Sy` の更新ステップを省略し、ローカルにキャッシュされた同期データだけを使用します。",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "pfSense のファームウェア更新を許可する",
+  "components.systemForm.pfSenseFirmwareWarning": "pfSense では、スケジュール実行を含め「すべて更新」で pfSense-upgrade -y が実行されます。ファイアウォールが再起動し、ネットワーク接続が切れる場合があります。",
   "components.systemForm.refreshPackageIndexesDuringChecks": "確認中にパッケージインデックスを更新",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "無効にすると確認中の `apk update` を省略し、現在のローカルインデックス状態から更新だけを一覧表示します。",
   "components.systemForm.reviewAllFetchedHostKeys": "取得した {count} 件のホストキーを下で確認してください。承認する前に、それぞれが想定どおりである必要があります。",

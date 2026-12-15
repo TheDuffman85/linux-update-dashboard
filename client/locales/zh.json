@@ -210,6 +210,8 @@
   "components.systemForm.refreshMetadataDuringChecksDescription": "使用 `dnf check-update --refresh` 在更新检查期间强制刷新元数据。",
   "components.systemForm.refreshPackageDatabasesDuringChecks": "检查期间刷新软件包数据库",
   "components.systemForm.refreshPackageDatabasesDuringChecksDescription": "禁用后会跳过 `pacman -Sy` 刷新步骤，只使用本地缓存的同步数据。",
+  "components.systemForm.allowPfSenseFirmwareUpgrade": "允许升级 pfSense 固件",
+  "components.systemForm.pfSenseFirmwareWarning": "在 pfSense 上，“全部升级”会执行 pfSense-upgrade -y，包括定时任务。防火墙可能会重启并中断网络访问。",
   "components.systemForm.refreshPackageIndexesDuringChecks": "检查期间刷新软件包索引",
   "components.systemForm.refreshPackageIndexesDuringChecksDescription": "禁用后会在检查期间跳过 `apk update`，只列出当前本地索引状态中的更新。",
   "components.systemForm.reviewAllFetchedHostKeys": "请查看下方获取到的全部 {count} 个主机密钥。每个密钥都必须符合预期后再批准。",

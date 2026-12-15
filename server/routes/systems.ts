@@ -796,6 +796,7 @@ systems.get("/:id", (c) => {
     },
     commandReference: buildCommandReference({
       id,
+      osId: system.osId as string | null,
       pkgManager: (system.pkgManager as string | null) ?? null,
       detectedPkgManagers: (system.detectedPkgManagers as string | null) ?? null,
       disabledPkgManagers: (system.disabledPkgManagers as string | null) ?? null,
@@ -829,6 +830,7 @@ systems.get("/:id/sudoers-preview", sshReadRateLimit(20), async (c) => {
 
   const commandReference = buildCommandReference({
     id,
+    osId: system.osId,
     pkgManager: system.pkgManager ?? null,
     detectedPkgManagers: system.detectedPkgManagers ?? null,
     disabledPkgManagers: system.disabledPkgManagers ?? null,

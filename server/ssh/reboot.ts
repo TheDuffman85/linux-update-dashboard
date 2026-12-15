@@ -1,3 +1,4 @@
+import { PFSENSE_TEST } from "./parsers/pkg";
 import { sudo } from "./parsers/types";
 
 export function getProxmoxBackupGuardCommand(): string {
@@ -58,7 +59,17 @@ export function getProxmoxBackupGuardCommand(): string {
 export function getRebootCommand(): string {
   return [
     "# Reboot the remote system using sudo when the current user is not root.",
-    "# Sudoers-relevant command: reboot",
+    'if [ "$(uname -s)" = FreeBSD ]; then',
+    `  if ${PFSENSE_TEST}; then`,
+    "    # Sudoers-relevant command: /etc/rc.reboot",
+    sudo("/etc/rc.reboot"),
+    "  else",
+    "    # Sudoers-relevant command: /sbin/shutdown -r now",
+    sudo("/sbin/shutdown -r now"),
+    "  fi",
+    "else",
+    "  # Sudoers-relevant command: reboot",
     sudo("reboot"),
+    "fi",
   ].join("\n");
 }

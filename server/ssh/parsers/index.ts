@@ -3,6 +3,7 @@ import { aptParser } from "./apt";
 import { dnfParser } from "./dnf";
 import { yumParser } from "./yum";
 import { pacmanParser } from "./pacman";
+import { pkgParser } from "./pkg";
 import { apkParser } from "./apk";
 import { flatpakParser } from "./flatpak";
 import { snapParser } from "./snap";
@@ -16,6 +17,7 @@ const parsers: Record<string, PackageParser> = {
   yum: yumParser,
   pacman: pacmanParser,
   apk: apkParser,
+  pkg: pkgParser,
   flatpak: flatpakParser,
   snap: snapParser,
   "deb-get": debGetParser,
@@ -25,4 +27,4 @@ export function getParser(name: string): PackageParser | undefined {
   return parsers[name];
 }
 
-export { aptParser, dnfParser, yumParser, pacmanParser, apkParser, flatpakParser, snapParser, debGetParser };
+export { aptParser, dnfParser, yumParser, pacmanParser, apkParser, pkgParser, flatpakParser, snapParser, debGetParser };

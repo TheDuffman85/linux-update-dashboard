@@ -332,7 +332,7 @@ describe("package info parsers", () => {
 
 describe("package info and sudoers", () => {
   test("lists the lookups in the command reference without adding sudoers rules", () => {
-    const managers = ["apt", "dnf", "yum", "pacman", "apk", "flatpak", "snap", "deb-get"];
+    const managers = ["apt", "dnf", "yum", "pacman", "apk", "pkg", "flatpak", "snap", "deb-get"];
     const reference = buildCommandReference({
       pkgManager: null,
       detectedPkgManagers: JSON.stringify(managers),

@@ -27,6 +27,17 @@ function aptPaths() {
 }
 
 describe("sudoers preview generation", () => {
+  test.each(["freebsd", "pfsense"])("uses the %s sudoers path and matching reboot rule", (osId) => {
+    const commandReference = buildCommandReference({
+      osId, pkgManager: "pkg", detectedPkgManagers: '["pkg"]', disabledPkgManagers: null,
+    });
+    const preview = buildSudoersPreview({ osId, username: "updater", commandReference });
+    expect(preview.filePath).toBe("/usr/local/etc/sudoers.d/linux-update-dashboard-updater");
+    expect(preview.content).toContain(osId === "freebsd" ? "/sbin/shutdown -r now" : '/etc/rc.reboot ""');
+    expect(preview.content).not.toContain(osId === "freebsd" ? "/etc/rc.reboot" : "/sbin/shutdown");
+    if (osId === "pfsense") expect(preview.content).not.toContain("/usr/local/sbin/pkg upgrade");
+  });
+
   test("formats paste-ready APT rules and comments selected-package wildcards", () => {
     const preview = buildSudoersPreview({
       username: "updater",

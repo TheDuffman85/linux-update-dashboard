@@ -1,3 +1,4 @@
+import { getRebootCommand } from "../ssh/reboot";
 import {
   getManagerConfig,
   parsePackageManagerConfigs,
@@ -82,6 +83,7 @@ export interface CommandReference {
 }
 
 interface CommandReferenceSystem {
+  osId?: string | null;
   id?: number | null;
   pkgManager: string | null;
   detectedPkgManagers: string | null;
@@ -757,7 +759,21 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
     }
   }
 
-  const sudoersResults = exact.map((entry) => normalizeForSudoers(entry));
+  // Only grant the reboot branch that applies to this host. Leave custom
+  // scripts alone, even if they happen to use one of the same executables.
+  const rebootCommand = system.osId === "pfsense" ? "/etc/rc.reboot"
+    : system.osId === "freebsd" || (!system.osId && activeManagers.includes("pkg")) ? "/sbin/shutdown -r now"
+    : "reboot";
+  const sudoersResults = exact.map((entry) => {
+    const result = normalizeForSudoers(entry);
+    if (entry.category === "reboot" && entry.command === getRebootCommand()) {
+      result.entries = result.entries.filter((rule) => rule.command === rebootCommand);
+    }
+    if (entry.pkgManager === "pkg" && system.osId === "pfsense") {
+      result.entries = result.entries.filter((rule) => !rule.command.startsWith("/usr/local/sbin/pkg upgrade "));
+    }
+    return result;
+  });
   const sudoers = dedupeCommands(sudoersResults.flatMap((result) => result.entries));
   const warnings = sudoersResults.flatMap((result) => result.warnings);
 

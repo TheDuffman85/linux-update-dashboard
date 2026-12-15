@@ -255,46 +255,47 @@ describe("deb-get with a database", () => {
     expect(applyPackageOwnershipClaims(systemId, ["apt"], updates)).toBe(updates);
   });
 
-  test("renames a pre-existing custom deb-get package manager once", () => {
+  test.each(["deb-get", "pkg"])("renames a pre-existing custom %s package manager once", (name) => {
+    const renamed = `${name}-custom`;
     const dbPath = join(tempDir, "dashboard.db");
-    getDb().insert(customPackageManagers).values({ name: "deb-get", label: "deb-get (custom)" }).run();
+    getDb().insert(customPackageManagers).values({ name, label: `${name} (custom)` }).run();
     getDb().insert(customScripts).values({
       name: "Check",
       type: "package_manager",
       operation: "check_updates",
-      pkgManager: "deb-get",
-      steps: JSON.stringify([{ label: "Check", command: "deb-get update" }]),
+      pkgManager: name,
+      steps: JSON.stringify([{ label: "Check", command: `${name} update` }]),
     }).run();
     const systemId = insertSystem({
-      pkgManager: "deb-get",
-      detectedPkgManagers: JSON.stringify(["apt", "deb-get"]),
-      pkgManagerConfigs: JSON.stringify({ "deb-get": { token: "x" } }),
+      pkgManager: name,
+      detectedPkgManagers: JSON.stringify(["apt", name]),
+      pkgManagerConfigs: JSON.stringify({ [name]: { token: "x" } }),
     });
     getDb().insert(systemScriptOverrides).values({
       systemId,
-      operationKey: "deb-get/check_updates",
+      operationKey: `${name}/check_updates`,
       scriptId: "custom:1",
     }).run();
     closeDatabase();
 
     const sqlite = new BetterSqlite3(dbPath);
-    sqlite.prepare("DELETE FROM settings WHERE key = 'builtin_deb_get_name_migrated'").run();
+    sqlite.prepare("DELETE FROM settings WHERE key = ?").run(`builtin_${name.replace("-", "_")}_name_migrated`);
     sqlite.close();
     initDatabase(dbPath);
 
-    expect(getDb().select().from(customPackageManagers).all().map((row) => row.name)).toEqual(["deb-get-custom"]);
-    expect(getDb().select().from(customScripts).get()?.pkgManager).toBe("deb-get-custom");
-    expect(getDb().select().from(systemScriptOverrides).get()?.operationKey).toBe("deb-get-custom/check_updates");
+    expect(getDb().select().from(customPackageManagers).all().map((row) => row.name)).toEqual([renamed]);
+    expect(getDb().select().from(customScripts).get()?.pkgManager).toBe(renamed);
+    expect(getDb().select().from(systemScriptOverrides).get()?.operationKey).toBe(`${renamed}/check_updates`);
     const system = getDb().select().from(systems).where(eq(systems.id, systemId)).get();
-    expect(system?.pkgManager).toBe("deb-get-custom");
-    expect(JSON.parse(system?.detectedPkgManagers ?? "[]")).toEqual(["apt", "deb-get-custom"]);
-    expect(JSON.parse(system?.pkgManagerConfigs ?? "{}")).toEqual({ "deb-get-custom": { token: "x" } });
+    expect(system?.pkgManager).toBe(renamed);
+    expect(JSON.parse(system?.detectedPkgManagers ?? "[]")).toEqual(["apt", renamed]);
+    expect(JSON.parse(system?.pkgManagerConfigs ?? "{}")).toEqual({ [renamed]: { token: "x" } });
 
-    // A later built-in config row named deb-get is left alone.
-    getDb().insert(customPackageManagers).values({ name: "deb-get", label: "deb-get" }).run();
+    // A later built-in config row with the original name is left alone.
+    getDb().insert(customPackageManagers).values({ name, label: name }).run();
     closeDatabase();
     initDatabase(dbPath);
     expect(getDb().select().from(customPackageManagers).all().map((row) => row.name).sort())
-      .toEqual(["deb-get", "deb-get-custom"]);
+      .toEqual([name, renamed]);
   });
 });
