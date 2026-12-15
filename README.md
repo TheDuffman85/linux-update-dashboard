@@ -552,6 +552,8 @@ Telegram notification setup:
 
 Bindings use single-use deep links that expire after 10 minutes and show `unbound`, `pending`, or `bound` status. Changing the bot token clears the binding.
 
+The notification list shows what to fix when a channel cannot deliver. If Telegram rejects the bot token, polling stops until you save the notification, create a new link, or restart the dashboard. Other connection problems are retried automatically, with delays of up to 5 minutes. Use a separate bot for each dashboard instance: Telegram lets only one of them receive messages at a time.
+
 Optional commands are private-chat-only, disabled by default, scoped to the channel's systems, and backed by an auto-generated API token that can check for and apply updates. The token is revoked when commands are disabled, the chat is unlinked, the channel is deleted, or the bot token changes. Supported commands are `/help`, `/version`, `/menu`, `/status`, `/refresh <system-id|all>`, `/packages <system-id>`, `/upgrade <system-id|all>`, `/fullupgrade <system-id|all>`, and `/upgradepkg <system-id> <package>`. Mutating commands require confirmation buttons that expire after 5 minutes.
 
 ### Webhooks

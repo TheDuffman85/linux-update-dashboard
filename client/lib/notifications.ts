@@ -68,6 +68,8 @@ export interface TelegramConfig extends NotificationConfig {
   commandTokenCreatedAt?: string;
   commandTokenLastUsedAt?: string;
   commandTokenExpiresAt?: string;
+  /** What Telegram last answered for the saved bot token. Missing until it was checked. */
+  botStatus?: "ok" | "invalid-token" | "conflict" | "unreachable";
 }
 
 export interface MqttConfig extends NotificationConfig {
@@ -119,6 +121,33 @@ export interface NotificationChannel {
   updatedAt: string;
 }
 
+export type TelegramIssue = "missingToken" | "invalidToken" | "conflict" | "unreachable" | "notLinked";
+
+/** The first thing to fix before an enabled Telegram channel can deliver. */
+export function getTelegramIssue(
+  channel: Pick<NotificationChannel, "type" | "enabled" | "config">,
+): TelegramIssue | null {
+  if (channel.type !== "telegram" || !channel.enabled) return null;
+  const config = channel.config as TelegramConfig;
+  if (!config.telegramBotToken) return "missingToken";
+  if (config.botStatus === "invalid-token") return "invalidToken";
+  if (config.botStatus === "conflict") return "conflict";
+  if (config.botStatus === "unreachable") return "unreachable";
+  return config.chatId ? null : "notLinked";
+}
+
+/**
+ * A bot can fail, recover, or get its chat linked without any action on the page,
+ * so enabled Telegram channels are always refreshed, and faster while one needs fixing.
+ */
+export function getNotificationsRefetchInterval(
+  channels: Array<Pick<NotificationChannel, "type" | "enabled" | "config">> | undefined,
+): number | false {
+  const telegram = channels?.filter((channel) => channel.type === "telegram" && channel.enabled) ?? [];
+  if (telegram.length === 0) return false;
+  return telegram.some((channel) => getTelegramIssue(channel) !== null) ? 10_000 : 30_000;
+}
+
 export function useNotifications() {
   return useQuery({
     queryKey: ["notifications"],
@@ -126,6 +155,7 @@ export function useNotifications() {
       apiFetch<{ notifications: NotificationChannel[] }>("/notifications").then(
         (r) => r.notifications
       ),
+    refetchInterval: (query) => getNotificationsRefetchInterval(query.state.data),
   });
 }
 
@@ -256,7 +286,8 @@ export function useCreateTelegramLink() {
       apiFetch<{ url: string; expiresAt: string }>(`/notifications/${id}/telegram/link`, {
         method: "POST",
       }),
-    onSuccess: () => {
+    // A failed attempt can reveal that the bot token is invalid.
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });

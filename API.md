@@ -305,6 +305,11 @@ Email channels also accept an optional `config.emailFormat`: `"html"` (default) 
 an HTML body with a plain-text alternative, and `"text"` sends plain text only, with
 the dashboard or release link appended to the message.
 
+Telegram channels return a read-only `config.botStatus` once the bot token was checked:
+`"ok"`, `"invalid-token"` (Telegram rejected the token; polling is stopped), `"conflict"`
+(another app or instance polls the same bot), or `"unreachable"`. The last two are
+retried automatically. Saving a channel with a rejected token succeeds and is reported here.
+
 ## Schedules
 
 | Method | Endpoint                 | Description        |

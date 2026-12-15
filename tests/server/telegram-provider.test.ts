@@ -74,7 +74,7 @@ describe("telegram provider sending", () => {
     );
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain("not bound");
+    expect(result.error).toContain("No Telegram chat is linked yet");
   });
 
   test("posts sendMessage when bound", async () => {

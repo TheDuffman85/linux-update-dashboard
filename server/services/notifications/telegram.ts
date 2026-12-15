@@ -4,6 +4,13 @@ import { apiTokens } from "../../db/schema";
 import { getEncryptor, looksLikeEncryptedValue } from "../../security";
 import { decorateNotificationTitle } from "./presentation";
 import { resolveNotificationLinkLabel, resolveNotificationLinkUrl } from "./link-target";
+import {
+  getTelegramBotStatus,
+  isInvalidTelegramTokenStatus,
+  TELEGRAM_INVALID_TOKEN_MESSAGE,
+  TELEGRAM_NOT_LINKED_MESSAGE,
+  type TelegramBotStatus,
+} from "./telegram-bot-status";
 import type {
   NotificationConfig,
   NotificationPayload,
@@ -23,6 +30,7 @@ const MANAGED_KEYS = new Set([
   "commandApiTokenId",
 ]);
 const DERIVED_KEYS = new Set([
+  "botStatus",
   "commandTokenStatus",
   "commandTokenName",
   "commandTokenCreatedAt",
@@ -58,6 +66,7 @@ export interface TelegramConfig {
   commandTokenCreatedAt?: string;
   commandTokenLastUsedAt?: string;
   commandTokenExpiresAt?: string;
+  botStatus?: TelegramBotStatus;
 }
 
 function maybeDecrypt(value: string): string {
@@ -200,6 +209,9 @@ export function maskTelegramConfig(config: TelegramConfig): TelegramConfig {
     ...config,
     ...getTelegramCommandTokenState(config),
   };
+  const botToken = resolveTelegramBotToken(config as NotificationConfig);
+  const botStatus = botToken ? getTelegramBotStatus(botToken) : undefined;
+  if (botStatus) masked.botStatus = botStatus;
   for (const key of SENSITIVE_KEYS) {
     const typedKey = key as keyof TelegramConfig;
     if (masked[typedKey]) {
@@ -305,6 +317,13 @@ async function sendTelegramMessage(
   });
 
   if (!res.ok) {
+    if (isInvalidTelegramTokenStatus(res.status)) {
+      return {
+        success: false,
+        error: TELEGRAM_INVALID_TOKEN_MESSAGE,
+        statusCode: res.status,
+      };
+    }
     const body = await res.text().catch(() => "");
     return {
       success: false,
@@ -379,7 +398,12 @@ export const telegramProvider: NotificationProvider = {
       return { success: false, error: "Telegram bot token is not configured" };
     }
     if (!telegram.chatId) {
-      return { success: false, error: "Telegram chat is not bound yet" };
+      // Linking needs a working bot, so a rejected token is the thing to fix first.
+      const tokenRejected = getTelegramBotStatus(botToken) === "invalid-token";
+      return {
+        success: false,
+        error: tokenRejected ? TELEGRAM_INVALID_TOKEN_MESSAGE : TELEGRAM_NOT_LINKED_MESSAGE,
+      };
     }
 
     const message = [
