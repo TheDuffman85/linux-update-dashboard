@@ -1091,7 +1091,7 @@ export default function Dashboard() {
           canEdit={!isReadOnly}
           onToggleEditMode={() => setDashboardGroupEditMode((current) => !current)}
           onCreateGroup={handleCreateDashboardGroup}
-          onAddSystem={isReadOnly ? undefined : () => changeSystemAction({ kind: "add" })}
+          onAddSystem={isReadOnly ? undefined : (group) => changeSystemAction({ kind: "add", group })}
           onSystemAction={isReadOnly ? undefined : (action) => void handleSystemAction(action)}
           loadingSystemId={loadingEditSystemId}
           onRenameGroup={handleRenameDashboardGroup}

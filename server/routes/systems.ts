@@ -1043,6 +1043,21 @@ systems.post("/", async (c) => {
     return c.json({ error: "checkForUpdates must be a boolean" }, 400);
   }
   const checkForUpdates = body.checkForUpdates !== false;
+  let dashboardGroupId: number | null | undefined;
+  if (body.dashboardGroupId === null) {
+    dashboardGroupId = null;
+  } else if (body.dashboardGroupId !== undefined) {
+    const groupId = parseId(String(body.dashboardGroupId));
+    if (!groupId) return c.json({ error: "dashboardGroupId must be a positive integer or null" }, 400);
+    // Grouping systems has its own permission, which adding one must not get around.
+    if (isApiTokenRequest(c) && !c.get("apiTokenPermissions")?.includes("systems:organize")) {
+      return c.json({ error: "This token needs the systems:organize permission to set dashboardGroupId" }, 403);
+    }
+    if (!systemService.getDashboardGroup(groupId)) {
+      return c.json({ error: "Dashboard group not found" }, 400);
+    }
+    dashboardGroupId = groupId;
+  }
   const parsedConfig = parseConnectionConfig(body);
   if (!parsedConfig.config) {
     return c.json({ error: parsedConfig.error || "Invalid connection config" }, 400);
@@ -1119,6 +1134,7 @@ systems.post("/", async (c) => {
       serviceRestartNeedrestart,
       readOnly,
       sourceSystemId,
+      dashboardGroupId,
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
     if (body.scriptOverrides !== undefined) {

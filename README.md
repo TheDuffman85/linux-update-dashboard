@@ -489,7 +489,7 @@ The dashboard tracks directly installed deb-get apps separately from APT. **Upgr
 
 The dashboard opens in **List view** so you can compare systems by column. Use the view switch beside the search field to choose **Grid view** for individual cards. **Edit mode** keeps the selected view. On desktop, click the arrow beside the app name to collapse the sidebar to icons. Your browser remembers both the view and the sidebar layout.
 
-Use **Add System** to place a new system at the end of **Ungrouped**. To organize systems, clear the search field and select **Edit mode**. Create groups, drag groups into place, or move systems within and between groups. The system pickers in schedules and notifications use the same display order. Upgrade priorities control execution order separately.
+Use **Add System** to place a new system at the end of **Ungrouped**. To organize systems, clear the search field and select **Edit mode**. There, the plus button in a group's header adds a new system to the end of that group. Create groups, drag groups into place, or move systems within and between groups. The system pickers in schedules and notifications use the same display order. Upgrade priorities control execution order separately.
 
 In **Edit mode**, use the pencil on a row or card to edit the system. The arrow beside it opens the same menu as on the system page, including **Package managers**, **Scripts**, **Sudoers setup**, **Repository sources**, **Custom links**, **Duplicate system**, and **Delete system**. A duplicate appears immediately after the original in the same group with the same upgrade priority.
 

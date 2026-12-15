@@ -355,6 +355,7 @@
   "pages.customLinks.error.descriptionTooLong": "Описание может содержать не более {max} символов",
   "pages.dashboard.addGroup": "Добавить группу",
   "pages.dashboard.addSystem": "Добавить систему",
+  "pages.dashboard.addSystemToName": "Добавить систему в {name}",
   "pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel": "Применить {updates} {updateLabel} к {systems} {systemLabel}?",
   "pages.dashboard.cacheClearedRefreshingAllSystems": "Кэш очищен. Обновление всех систем...",
   "pages.dashboard.cancel": "Отмена",

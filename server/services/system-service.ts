@@ -963,12 +963,17 @@ export function createSystem(data: {
   serviceRestartNeedrestart?: boolean;
   readOnly?: boolean;
   sourceSystemId?: number;
+  /** The dashboard group the system goes to the end of; null for Ungrouped. */
+  dashboardGroupId?: number | null;
   trustedHostKeyData?: ApprovedHostKeyInput;
 }): number {
   const encryptor = getEncryptor();
   const db = getDb();
   const nextSortOrder = getNextSortOrder();
   const source = data.sourceSystemId ? getSystem(data.sourceSystemId) : undefined;
+  // A duplicate sits right after its source, in the same dashboard group and with the
+  // same upgrade priority there, unless it was given a group of its own.
+  const neighbor = data.dashboardGroupId === undefined ? source : undefined;
   const credential = resolveSystemCredential(data.credentialId);
   if (!credential) {
     throw new Error("Selected credential is not valid for system SSH access");
@@ -983,11 +988,10 @@ export function createSystem(data: {
 
   const values: Record<string, unknown> = {
     sortOrder: nextSortOrder,
-    // A duplicate sits right after its source, in the same dashboard group and
-    // with the same upgrade priority there. Other new systems go to the end of Ungrouped.
-    dashboardGroupId: source?.dashboardGroupId ?? null,
-    dashboardOrder: source ? source.dashboardOrder + 1 : getNextDashboardOrder(),
-    ...(source ? { updatePriority: source.updatePriority } : {}),
+    // Without a neighbor, the system goes to the end of its group or of Ungrouped.
+    dashboardGroupId: neighbor ? neighbor.dashboardGroupId : data.dashboardGroupId ?? null,
+    dashboardOrder: neighbor ? neighbor.dashboardOrder + 1 : getNextDashboardOrder(),
+    ...(neighbor ? { updatePriority: neighbor.updatePriority } : {}),
     name: data.name,
     hostname: data.hostname,
     port: data.port,
@@ -1053,7 +1057,7 @@ export function createSystem(data: {
 
   try {
     return db.transaction((tx) => {
-      if (source) {
+      if (neighbor) {
         // Make room right after the source in its section.
         tx.update(systems)
           .set({
@@ -1062,10 +1066,10 @@ export function createSystem(data: {
           })
           .where(
             and(
-              source.dashboardGroupId === null
+              neighbor.dashboardGroupId === null
                 ? isNull(systems.dashboardGroupId)
-                : eq(systems.dashboardGroupId, source.dashboardGroupId),
-              gt(systems.dashboardOrder, source.dashboardOrder),
+                : eq(systems.dashboardGroupId, neighbor.dashboardGroupId),
+              gt(systems.dashboardOrder, neighbor.dashboardOrder),
             ),
           )
           .run();

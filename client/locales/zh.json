@@ -355,6 +355,7 @@
   "pages.customLinks.error.descriptionTooLong": "描述最多 {max} 个字符",
   "pages.dashboard.addGroup": "添加组",
   "pages.dashboard.addSystem": "添加系统",
+  "pages.dashboard.addSystemToName": "将系统添加到 {name}",
   "pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel": "将 {updates} 个{updateLabel}应用到 {systems} 个{systemLabel}？",
   "pages.dashboard.cacheClearedRefreshingAllSystems": "缓存已清除。正在刷新所有系统...",
   "pages.dashboard.cancel": "取消",
