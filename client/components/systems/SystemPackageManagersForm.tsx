@@ -23,7 +23,7 @@ import {
 import { useSettingsResponse } from "../../lib/settings";
 import { useDetectSystemPackageManagers, type System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
-import { isContainerEngine, type ContainerDetectionWarning } from "../../../shared/containers";
+import { isContainerEngine, MAX_IMAGE_AGE_DAYS, type ContainerDetectionWarning } from "../../../shared/containers";
 import { usesPinnedUpdates } from "../../../shared/pinned-updates";
 
 export interface SystemPackageManagersData {
@@ -466,6 +466,29 @@ export function SystemPackageManagersForm({
                       </code>
                     )}
                   </div>
+                  {usesWatchtower && (
+                    <label className="ms-6 block">
+                      <span className="block text-sm text-slate-700 dark:text-slate-200">
+                        {t("components.systemForm.watchtowerMinImageAge")}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={MAX_IMAGE_AGE_DAYS}
+                        step={1}
+                        placeholder="0"
+                        value={pkgManagerConfigs[manager]?.watchtowerMinImageAgeDays ?? ""}
+                        onChange={event => setManagerConfig(manager, {
+                          ...pkgManagerConfigs[manager],
+                          watchtowerMinImageAgeDays: event.target.value === "" ? undefined : Number(event.target.value),
+                        })}
+                        className={`${inputClass} mt-1 max-w-32`}
+                      />
+                      <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+                        {t("components.systemForm.watchtowerMinImageAgeDescription")}
+                      </span>
+                    </label>
+                  )}
                   {usesWatchtower && (
                     <p className="ms-6 text-xs text-amber-700 dark:text-amber-400">
                       {t("components.systemForm.watchtowerWarning")}

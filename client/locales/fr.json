@@ -211,6 +211,8 @@
   "components.systemForm.watchtowerRequired": "Nécessaire pour rechercher et installer les mises à jour des conteneurs.",
   "components.systemForm.watchtowerOff": "Sans Watchtower, la recherche et l’installation des mises à jour ne fonctionnent pas pour ces conteneurs. Le tableau de bord liste uniquement les conteneurs actifs et arrêtés.",
   "components.systemForm.watchtowerPull": "Le tableau de bord lance temporairement Watchtower pour chaque vérification et chaque mise à jour. Si cette image n’est pas encore sur le système, elle est téléchargée depuis son registre.",
+  "components.systemForm.watchtowerMinImageAge": "Âge minimal de l’image (jours)",
+  "components.systemForm.watchtowerMinImageAgeDescription": "Les mises à jour attendent que la nouvelle image ait cet âge, compté depuis sa date de build. Cela retarde aussi les correctifs de sécurité. Laissez vide pour ne pas fixer de minimum.",
   "components.systemForm.watchtowerWarning": "Watchtower accède au socket du moteur. Les vérifications peuvent télécharger des images. Les mises à jour nécessitent jq et peuvent recréer des conteneurs.",
   "components.systemForm.refreshAppstreamDataDuringChecks": "Actualiser les données appstream pendant les vérifications",
   "components.systemForm.refreshAppstreamDataDuringChecksDescription": "La désactivation ignore l’étape d’actualisation appstream et vérifie les mises à jour avec les métadonnées locales actuelles uniquement.",

@@ -58,6 +58,107 @@ describe.each(["docker", "podman"])("%s", engine => {
     expect(parser.getUpgradePackagesCommand(["web.1", "db"], enabled)).toContain("'web[.]1' 'db'");
   });
 
+  test("accepts a minimum image age in whole days, with 0 meaning none", () => {
+    const config = { [engine]: { ...enabled, watchtowerMinImageAgeDays: 3 } };
+    expect(validatePackageManagerConfigsInput(config)).toBeNull();
+    expect(normalizePackageManagerConfigs(config)).toEqual(config);
+    expect(normalizeClient(config)).toEqual(config);
+    const none = { [engine]: { ...enabled, watchtowerMinImageAgeDays: 0 } };
+    expect(validatePackageManagerConfigsInput(none)).toBeNull();
+    expect(normalizePackageManagerConfigs(none)).toEqual({ [engine]: enabled });
+    for (const days of [-1, 1.5, 3651, "3", "3; id", null]) {
+      expect(validatePackageManagerConfigsInput({ [engine]: { watchtowerMinImageAgeDays: days } }), String(days)).toBeTruthy();
+      expect(normalizePackageManagerConfigs({ [engine]: { ...enabled, watchtowerMinImageAgeDays: days } })).toEqual({ [engine]: enabled });
+    }
+  });
+
+  test("has no minimum image age by default", () => {
+    for (const command of [parser.getCheckCommands(enabled)[0], parser.getUpgradeAllCommand(enabled)]) {
+      expect(command).not.toContain("image inspect");
+      expect(command).not.toContain("--cooldown-delay");
+      expect(command.match(/--name ludash-watchtower-/g)).toHaveLength(1);
+    }
+  });
+
+  test.skipIf(spawnSync("jq", ["--version"]).status !== 0)("holds back images younger than the minimum age", () => {
+    const aged = { ...enabled, watchtowerMinImageAgeDays: 3 };
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const row = (name: string, id: string, update_available = true) =>
+      ({ name, image: `${name}:latest`, image_id: "0ld", latest_image_id: id, state: update_available ? "Stale" : "Fresh", update_available });
+    const pending = JSON.stringify({ containers: [
+      row("web.1", "aaa"), row("db", "bbb"), row("odd", "ccc"), row("gone", "ddd"), row("cache", "aaa", false),
+    ] }, null, 2);
+    const created = { aaa: daysAgo(2), bbb: daysAgo(4), ccc: "0001-01-01T00:00:00Z" };
+    const stub = `${engine}() {
+      if [ "$1 $2" = "image inspect" ]; then case "$3" in
+        ${Object.entries(created).map(([id, date]) => `${id}) printf '[\\n    {\\n        "Created": "${date}",\\n    }\\n]\\n' ;;`).join("\n")}
+        *) return 1 ;;
+      esac; return; fi
+      case "$*" in
+        *--monitor-only*) printf '%s\\n' '${pending}' ;;
+        *) echo "args: $*" >&2; echo '{"containers":[{"name":"db","state":"Updated"}]}' ;;
+      esac
+    }`;
+    const run = (command: string) =>
+      spawnSync("sh", ["-c", `${stub}\n${command.replace(/^test -S .*$/m, "")}`], { encoding: "utf8" });
+
+    const check = run(parser.getCheckCommands(aged)[0]);
+    expect(check.status, check.stderr).toBe(0);
+    expect(parser.getCheckErrorMessage?.(check.stdout, "", 0)).toBeNull();
+    expect(parser.parseCheckOutput(check.stdout, "", 0).map(update => update.packageName)).toEqual(["db"]);
+    // A held back update is expected, but an unreadable age needs attention.
+    const warning = parser.getCheckWarningMessage?.({ stdout: check.stdout, command: "", stderr: "", exitCode: 0 });
+    expect(warning).toMatch(/odd: .*gone: /);
+    expect(warning).not.toContain("web.1");
+
+    const all = run(parser.getUpgradeAllCommand(aged));
+    expect(all.status, all.stderr).toBe(0);
+    expect(all.stderr).toContain("--cooldown-delay 3d --disable-containers=web[.]1,odd,gone");
+    expect(all.stdout).toContain("Not updated because of the minimum image age: web.1,odd,gone");
+    expect(all.stdout).not.toContain("Watchtower skipped");
+
+    const selected = run(parser.getUpgradePackagesCommand(["web.1", "db"], aged));
+    expect(selected.status).not.toBe(0);
+    expect(selected.stderr).toContain("Not updated or fresh: web.1");
+  });
+
+  // Docker keeps the offset of the build date.
+  test.each([
+    [71, "Z", true], [71, "-05:00", true], [71, "+05:30", true],
+    [73, "Z", false], [73, "-05:00", false], [73, "+05:30", false],
+  ])("compares an image built %i hours ago with offset %s as an instant", (hours, offset, held) => {
+    const [, sign, h, m] = offset.match(/^([+-])(\d\d):(\d\d)$/) ?? ["", "+", "0", "0"];
+    const shift = Number(`${sign}1`) * (Number(h) * 60 + Number(m)) * 60_000;
+    const created = new Date(Date.now() - hours * 3_600_000 + shift).toISOString().replace("Z", `456789${offset}`);
+    const report = JSON.stringify({ containers: [
+      { name: "web", image: "web:latest", image_id: "0ld", latest_image_id: "aaa", state: "Stale", update_available: true },
+    ] });
+    const stub = `${engine}() {
+      case "$*" in
+        "image inspect"*) printf '[\\n    {\\n        "Created": "${created}",\\n    }\\n]\\n' ;;
+        *--monitor-only*) echo '${report}' ;;
+        *) echo "args: $*" >&2; echo '{"containers":[]}' ;;
+      esac
+    }`;
+    const run = (command: string) =>
+      spawnSync("sh", ["-c", `${stub}\n${command.replace(/^test -S .*$/m, "")}`], { encoding: "utf8" });
+    const aged = { ...enabled, watchtowerMinImageAgeDays: 3 };
+    const check = run(parser.getCheckCommands(aged)[0]);
+    expect(check.status, check.stderr).toBe(0);
+    expect(parser.parseCheckOutput(check.stdout, "", 0), created).toHaveLength(held ? 0 : 1);
+    if (spawnSync("jq", ["--version"]).status !== 0) return;
+    const upgrade = run(parser.getUpgradeAllCommand(aged));
+    expect(upgrade.status, upgrade.stderr).toBe(0);
+    expect(upgrade.stderr.includes("--disable-containers=web"), created).toBe(held);
+  });
+
+  test("stops every helper of an upgrade with a minimum image age", () => {
+    const command = parser.getUpgradeAllCommand({ ...enabled, watchtowerMinImageAgeDays: 3 });
+    const names = [...command.matchAll(/--name (\S+)/g)].map(match => match[1]);
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) expect(watchtowerCleanup(engine, command)).toContain(`${engine} stop -t 10 ${name}`);
+  });
+
   test("runs the image set in the environment", () => {
     vi.stubEnv("LUDASH_WATCHTOWER_IMAGE", "registry.example.com/watchtower");
     vi.stubEnv("LUDASH_WATCHTOWER_TAG", "1.2.3");

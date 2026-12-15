@@ -211,6 +211,8 @@
   "components.systemForm.watchtowerRequired": "Требуется для поиска и установки обновлений контейнеров.",
   "components.systemForm.watchtowerOff": "Без Watchtower поиск и установка обновлений для этих контейнеров не работают. Панель только показывает запущенные и остановленные контейнеры.",
   "components.systemForm.watchtowerPull": "Панель временно запускает Watchtower для каждой проверки и каждого обновления. Если этого образа ещё нет в системе, он загружается из своего реестра.",
+  "components.systemForm.watchtowerMinImageAge": "Минимальный возраст образа (дни)",
+  "components.systemForm.watchtowerMinImageAgeDescription": "Обновления откладываются, пока новый образ не достигнет этого возраста, считая с даты сборки. Исправления безопасности тоже задерживаются. Оставьте пустым, чтобы не задавать минимум.",
   "components.systemForm.watchtowerWarning": "Watchtower получает доступ к сокету движка. При проверке могут загружаться образы. Для обновлений нужен jq. Контейнеры могут быть пересозданы.",
   "components.systemForm.refreshAppstreamDataDuringChecks": "Обновлять данные appstream при проверках",
   "components.systemForm.refreshAppstreamDataDuringChecksDescription": "Если отключено, шаг обновления appstream пропускается, а проверка использует текущие локальные метаданные.",
