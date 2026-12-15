@@ -24,6 +24,8 @@ import {
 } from "../../lib/host-key-status";
 import { useScripts } from "../../lib/scripts";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
+import { ContainerDetectionWarnings } from "./ContainerDetectionWarnings";
+import type { ContainerDetectionWarning } from "../../../shared/containers";
 import { PACKAGE_MANAGER_ORDER } from "../../lib/system-package-managers";
 import { useI18n } from "../../lib/i18n";
 
@@ -114,6 +116,7 @@ export function SystemForm({
     message: string;
     debugRef?: string;
     serverBanner?: string;
+    detectionWarnings?: ContainerDetectionWarning[];
   } | null>(null);
   const [validatedConfigToken, setValidatedConfigToken] = useState<string | null>(null);
   const [name, setName] = useState(initial?.name || "");
@@ -377,6 +380,7 @@ export function SystemForm({
             message: data.message,
             debugRef: data.debugRef,
             serverBanner: data.serverBanner,
+            detectionWarnings: data.detectionWarnings,
           });
           setPendingTrustChallenge(null);
           if (data.success && data.validatedConfigToken) {
@@ -925,6 +929,8 @@ export function SystemForm({
             )}
           </div>
         )}
+
+        <ContainerDetectionWarnings warnings={testResult?.detectionWarnings} />
 
         <div className="flex items-center justify-between gap-3 pt-2">
           <div className="min-w-0">

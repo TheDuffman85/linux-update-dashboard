@@ -160,6 +160,17 @@ function parsePacmanPackages(stdout: string): InstalledPackage[] {
   return packages;
 }
 
+function containerInventory(engine: "docker" | "podman"): BuiltinInstalledPackageDefinition {
+  // Split opening braces across shell quotes to avoid dashboard template expansion.
+  const format = ["Names", "Image", "", "", "Status"]
+    .map(field => field ? `{''{.${field}}}` : "")
+    .join("\t");
+  return {
+    command: `${engine} ps -a --format '${format}'`,
+    parse: stdout => parseTabularPackages(engine, stdout, { summaryIndex: 4 }),
+  };
+}
+
 const BUILTIN_INSTALLED_PACKAGE_DEFINITIONS: Record<string, BuiltinInstalledPackageDefinition> = {
   "deb-get": {
     command: debGetInstalledPackagesCommand(),
@@ -190,6 +201,8 @@ const BUILTIN_INSTALLED_PACKAGE_DEFINITIONS: Record<string, BuiltinInstalledPack
     command: "apk list --installed 2>/dev/null",
     parse: parseApkPackages,
   },
+  docker: containerInventory("docker"),
+  podman: containerInventory("podman"),
   flatpak: {
     command: "flatpak list --columns=application,version,arch,origin,description 2>/dev/null",
     parse: (stdout) => parseTabularPackages("flatpak", stdout, { repositoryIndex: 3, summaryIndex: 4 }),

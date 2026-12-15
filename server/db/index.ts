@@ -1069,6 +1069,8 @@ export function initDatabase(
 
   migrateCustomManagerName("deb-get", BUILTIN_DEB_GET_MIGRATION_KEY);
   migrateCustomManagerName("pkg", "builtin_pkg_name_migrated");
+  migrateCustomManagerName("docker", "builtin_docker_name_migrated");
+  migrateCustomManagerName("podman", "builtin_podman_name_migrated");
   migrateCustomPackageManagerConfigKeys();
   migrateLegacyAptAutoHideIntoPackageManagerConfigs();
   migrateHiddenUpdateHideReasons();

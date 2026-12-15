@@ -190,6 +190,8 @@ describe("script service", () => {
       pacman: { refreshDatabasesOnCheck: true },
       apk: { refreshIndexesOnCheck: true },
       flatpak: { refreshAppstreamOnCheck: true },
+      docker: { watchtowerEnabled: true },
+      podman: { watchtowerEnabled: true },
     };
 
     for (const script of getBuiltinScripts()) {
@@ -207,6 +209,18 @@ describe("script service", () => {
       }
     }
   });
+
+  test.each(["check_updates", "upgrade_all", "upgrade_selected"] as const)(
+    "permits independent Docker %s scripts with Watchtower off", operation => {
+      insertSystem(15);
+      const script = createScript({
+        name: "Custom Docker", type: "package_manager", operation, pkgManager: "docker",
+        steps: [{ label: "Custom", command: "my-script" }],
+      });
+      setSystemOverrides(15, { [buildOperationKey(operation, "docker")]: script.id });
+      expect(resolveRuntimeSteps({ systemId: 15, operation, pkgManager: "docker" })).toMatchObject([{ command: "my-script" }]);
+    },
+  );
 
   test("preserves compact custom script commands after placeholder rendering", () => {
     insertSystem(15);

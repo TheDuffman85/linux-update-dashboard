@@ -5,10 +5,11 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { systems, updateCache, updateHistory } from "../../server/db/schema";
+import { installedPackageCache, systems, updateCache, updateHistory } from "../../server/db/schema";
 import { getEncryptor, initEncryptor } from "../../server/security";
-import { initSSHManager } from "../../server/ssh/connection";
-import { applyAutoremove, applyFullUpgradeAll, applyUpgradeAll, applyUpgradePackages, checkUpdates, getAutoremoveSupport } from "../../server/services/update-service";
+import { updateSystemPackageManagers } from "../../server/services/system-service";
+import { EXIT_CANCELLED, initSSHManager } from "../../server/ssh/connection";
+import { applyAutoremove, applyFullUpgradeAll, applyUpgradeAll, applyUpgradePackages, checkUpdates, getAutoremoveSupport, validateSelectedPackageUpgradeRequest } from "../../server/services/update-service";
 import { SYSTEM_INFO_CMD } from "../../server/ssh/system-info";
 
 const SYSTEM_INFO_OUTPUT = `===OS===
@@ -71,6 +72,129 @@ describe("update service package manager configs", () => {
       pkgManagerConfigs: data.pkgManagerConfigs ? JSON.stringify(data.pkgManagerConfigs) : null,
     }).returning({ id: systems.id }).get().id;
   }
+
+  test.each(["docker", "podman"])("%s inventories stopped containers without invoking Watchtower", async engine => {
+    const systemId = insertSystem({ pkgManager: engine });
+    const ssh = initSSHManager(1, 1, 1, getEncryptor());
+    const commands: string[] = [];
+    (ssh as any).connect = async () => ({});
+    (ssh as any).disconnect = () => {};
+    (ssh as any).runCommand = async (_conn: unknown, command: string) => {
+      commands.push(command);
+      const stdout = command === SYSTEM_INFO_CMD ? SYSTEM_INFO_OUTPUT
+        : command.includes(`${engine} ps -a`) ? "web.1\tnginx:stable\t\t\tExited (0)\n"
+        : command.includes(`command -v ${engine} `) ? "found" : "";
+      return { stdout, stderr: "", exitCode: 0 };
+    };
+    expect(await checkUpdates(systemId)).toEqual([]);
+    expect(commands.join("\n")).not.toMatch(/watchtower|\/v1\/(update|check)/i);
+    expect(getDb().select().from(installedPackageCache).all()).toMatchObject([{
+      packageName: "web.1", currentVersion: "nginx:stable", pkgManager: engine, summary: "Exited (0)",
+    }]);
+  });
+
+  function dockerSystem() {
+    const systemId = insertSystem({ pkgManager: "docker", pkgManagerConfigs: { docker: { watchtowerEnabled: true } } });
+    getDb().insert(updateCache).values({ systemId, pkgManager: "docker", packageName: "web", newVersion: "new" }).run();
+    const ssh = initSSHManager(1, 1, 1, getEncryptor());
+    (ssh as any).connect = async () => ({});
+    (ssh as any).disconnect = () => {};
+    return { systemId, ssh };
+  }
+
+  test("disabling Watchtower only evicts that engine's cached updates", () => {
+    const { systemId } = dockerSystem();
+    getDb().insert(updateCache).values({ systemId, pkgManager: "apt", packageName: "curl", newVersion: "2" }).run();
+    updateSystemPackageManagers(systemId, { pkgManagerConfigs: null });
+    expect(getDb().select().from(updateCache).all()).toMatchObject([{ pkgManager: "apt" }]);
+  });
+
+  test("an in-flight check cannot restore disabled updates", async () => {
+    const { systemId, ssh } = dockerSystem();
+    let disabled = false;
+    (ssh as any).runCommand = async (_conn: unknown, command: string) => {
+      let stdout = command === SYSTEM_INFO_CMD ? SYSTEM_INFO_OUTPUT : "";
+      if (command.includes("--monitor-only")) {
+        updateSystemPackageManagers(systemId, { pkgManagerConfigs: null });
+        disabled = true;
+        stdout = JSON.stringify({ containers: [{ name: "web", state: "Stale", update_available: true }] });
+      }
+      return { stdout, stderr: "", exitCode: 0 };
+    };
+    expect(await checkUpdates(systemId)).toEqual([]);
+    expect(disabled).toBe(true);
+    expect(getDb().select().from(updateCache).all()).toEqual([]);
+  });
+
+  test("uses a long check timeout and cleans up the same helper after timeout", async () => {
+    const { systemId, ssh } = dockerSystem();
+    const commands: [string, number][] = [];
+    (ssh as any).runCommand = async (_conn: unknown, command: string, timeout: number) => {
+      commands.push([command, timeout]);
+      if (command.includes("--monitor-only")) return { stdout: "", stderr: "Command timed out after 3600s", exitCode: -1 };
+      const stdout = command === SYSTEM_INFO_CMD ? SYSTEM_INFO_OUTPUT : command.includes("command -v docker ") ? "found" : "";
+      return { stdout, stderr: "", exitCode: 0 };
+    };
+    await expect(checkUpdates(systemId)).rejects.toThrow(/Watchtower check/);
+    const [check, timeout] = commands.find(([command]) => command.includes("--monitor-only"))!;
+    expect(timeout).toBe(3600);
+    const name = check.match(/--name (\S+)/)![1];
+    expect(commands.some(([command]) => command.includes(`docker wait ${name}`))).toBe(true);
+  });
+
+  test.each(["all", "selected"])("stops and waits before confirming cancellation of %s", async mode => {
+    const { systemId, ssh } = dockerSystem();
+    let helper = "";
+    let cleanup = "";
+    (ssh as any).runPersistentCommand = async (_conn: unknown, command: string) => {
+      helper = command.match(/--name (\S+)/)![1];
+      return { stdout: "", stderr: "cancelled", exitCode: EXIT_CANCELLED };
+    };
+    (ssh as any).runCommand = async (_conn: unknown, command: string) => {
+      cleanup = command;
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+    const result = await (mode === "all" ? applyUpgradeAll(systemId) : applyUpgradePackages(systemId, ["web"]));
+    expect(result.cancelled).toBe(true);
+    expect(cleanup).toContain(`docker stop -t 10 ${helper}`);
+    expect(cleanup).toContain(`docker wait ${helper}`);
+  });
+
+  test("reports an unknown upgrade state if the engine cannot confirm cancellation", async () => {
+    const { systemId, ssh } = dockerSystem();
+    (ssh as any).runPersistentCommand = async () => ({ stdout: "", stderr: "cancelled", exitCode: EXIT_CANCELLED });
+    (ssh as any).runCommand = async () => ({ stdout: "", stderr: "unreachable", exitCode: 1 });
+    expect(await applyUpgradeAll(systemId)).toMatchObject({
+      success: false, cancelled: false, stateUnknown: true, output: expect.stringContaining("Could not confirm"),
+    });
+    expect(getDb().select().from(updateHistory).all()).toMatchObject([{ status: "failed" }]);
+  });
+
+  test("records skipped containers as an upgrade warning", async () => {
+    const { systemId, ssh } = dockerSystem();
+    (ssh as any).runPersistentCommand = async () => ({ stdout: "Watchtower skipped web: pull refused\n", stderr: "", exitCode: 0 });
+    (ssh as any).runCommand = async (_conn: unknown, command: string) => ({
+      stdout: command === SYSTEM_INFO_CMD ? SYSTEM_INFO_OUTPUT : command.includes("--monitor-only") ? '{"containers":[]}' : "",
+      stderr: "", exitCode: 0,
+    });
+    expect(await applyUpgradeAll(systemId)).toMatchObject({ success: true, warning: true });
+    expect(getDb().select().from(updateHistory).all()).toContainEqual(expect.objectContaining({ status: "warning" }));
+  });
+
+  test("refuses stale and ambiguous container selections", () => {
+    const systemId = insertSystem({ pkgManager: "docker" });
+    const row = { systemId, packageName: "nginx", newVersion: "new" };
+    const db = getDb();
+    db.insert(updateCache).values({ ...row, pkgManager: "docker" }).run();
+    const select = () => validateSelectedPackageUpgradeRequest(systemId, ["nginx"]);
+    expect(select).toThrow(/Watchtower is disabled/);
+    db.update(systems).set({
+      pkgManagerConfigs: JSON.stringify({ docker: { watchtowerEnabled: true } }),
+    }).where(eq(systems.id, systemId)).run();
+    expect(select()).toEqual({ packageNames: ["nginx"] });
+    db.insert(updateCache).values({ ...row, pkgManager: "apt" }).run();
+    expect(select).toThrow(/Multiple managers/);
+  });
 
   test("applyUpgradeAll uses configured apt and dnf upgrade defaults", async () => {
     const db = getDb();

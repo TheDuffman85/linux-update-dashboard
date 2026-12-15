@@ -14,6 +14,8 @@ export type SettingsResponse = {
   passwordLoginFallback?: boolean;
   /** OIDC auto-login is enabled and SSO is the only sign-in method. */
   oidcAutoLoginActive?: boolean;
+  /** The Watchtower image and tag that container checks and upgrades run. Only sent to administrators. */
+  watchtowerImage?: string;
   numericSettingRules: NumericSettingRules;
   timeZone: string | null;
 };

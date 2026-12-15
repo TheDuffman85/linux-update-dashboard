@@ -20,7 +20,7 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 
 ## Features
 
-- Check for updates across APT, DNF, YUM, Pacman, APK, pkg, Flatpak, Snap, deb-get, and [custom package managers](#supported-package-managers). See security updates, installed packages, reboot requirements, and [distribution support](#distribution-lifecycle-warnings).
+- Check for updates across APT, DNF, YUM, Pacman, APK, pkg, Flatpak, Snap, deb-get, Docker, Podman, and [custom package managers](#supported-package-managers). See security updates, installed packages, reboot requirements, and [distribution support](#distribution-lifecycle-warnings).
 - Group systems, filter by status, and [roll out upgrades in priority order](#dashboard-groups-and-upgrade-all-priorities). Choose individual packages or monitor [read-only systems](#read-only-systems).
 - Review [repository changes](#repository-sources), [restart affected services](#service-restarts), and follow live command output and activity history.
 - [Schedule maintenance](#scheduling-and-upgrade-all-priorities), run [custom scripts](#script-customization-and-sudoers), and send [notifications](#notifications) via email, Gotify, MQTT, ntfy, Telegram, or webhooks.
@@ -237,6 +237,8 @@ spec:
 | `LUDASH_MAX_CONCURRENT_CONNECTIONS` | No | `5` | Startup default for simultaneous SSH connections. User settings can override runtime behavior. |
 | `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES` | No | `5` | Minimum interval accepted for cron schedules. |
 | `VITE_MIN_SCHEDULE_INTERVAL_MINUTES` | No | `5` | Build-time client hint for schedule interval warnings; set it to match `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES` when customizing. |
+| `LUDASH_WATCHTOWER_IMAGE` | No | `docker.io/nickfedor/watchtower` | Registry and name of the Watchtower image used for [Docker and Podman](#docker-and-podman) updates, without a tag (for example `registry.example.com/nickfedor/watchtower`). Include the registry, because Podman may not resolve short names. An invalid value stops startup. |
+| `LUDASH_WATCHTOWER_TAG` | No | `1.25.0` | Tag of the Watchtower image. An invalid value stops startup. |
 | `LUDASH_EOL_CATALOG_FILE` | No | - | Custom distribution lifecycle catalog used by `pnpm run generate:eol` and `pnpm run build`. |
 | `NODE_EXTRA_CA_CERTS` | No | - | Additional PEM CA bundle for outbound TLS targets such as OIDC, SMTP, Gotify, ntfy, or webhooks. |
 | `NODE_ENV` | No | - | Set to `production` to serve the built SPA from the backend. |
@@ -423,6 +425,7 @@ Either way, the database is first copied to a `before-restore-<time>` folder nex
 | Flatpak | Any cross-distribution host |
 | Snap | Any cross-distribution host |
 | [deb-get](https://github.com/wimpysworld/deb-get) | Debian and Ubuntu hosts with deb-get installed |
+| Docker, Podman | Container inventory with optional [Watchtower updates](#docker-and-podman) |
 | Custom | User-defined scripts and parser rules |
 
 The connection test and first update check detect package managers over SSH. Open **Package managers** on a system to enable or disable managers, change upgrade modes, or choose **Detect again** and **Save**. Changes to detector scripts or manager defaults trigger detection at the next check.
@@ -432,6 +435,23 @@ Per-system options include APT `upgrade` or `full-upgrade`, DNF `upgrade` or `di
 A missing configured manager stays visible as **Not detected**. Removing it here deletes its settings, secret assignments, and script choices. Removing it under **Scripts** resets only its script choices.
 
 Held or pinned updates are marked as kept back. Auto-hide excludes them from pending counts until the hold is lifted. They cannot be upgraded individually. If a lookup fails, check the warning in the activity log. Previously detected pins remain in effect until a successful check.
+
+### Docker and Podman
+
+The dashboard runs the built-in Docker and Podman commands as the SSH user without sudo. The generated sudoers file grants no engine access. Detection runs `docker ps` and `podman ps` independently when the respective CLI is installed. If either command fails, the dashboard skips that engine and shows a warning during connection tests, manual detection, or automatic detection in the activity log. After fixing access, use **Package managers → Detect again** and save the result.
+
+- **Docker** requires access to the daemon socket. Check the SSH user's socket permissions and group membership. On a standard rootful installation, [membership in the docker group grants root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/). Reconnect after changing group membership.
+- **Podman** keeps rootless containers separate for each user. Connect as the account that owns the containers. Another user's `podman ps` can succeed with an empty list.
+
+By default, inventory runs `docker ps -a` or `podman ps -a`. **Installed packages** lists each container by name, with its image reference and status, including stopped containers. If `docker` is an alias for Podman, disable one manager to avoid duplicate inventories.
+
+To check for newer images and install container updates, select **Use Watchtower** under **Package managers → Docker or Podman**. Without it, update checks and upgrades do not work for containers. [Watchtower](https://github.com/nicholas-fedor/watchtower) is off by default. When enabled, the dashboard starts `docker.io/nickfedor/watchtower:1.25.0` with `--run-once` and removes the helper when it exits. This grants the helper control of the local engine. If the image is not on the host, the engine pulls it from its registry. The tag is pinned. To use another tag or a mirror, set `LUDASH_WATCHTOWER_TAG` or `LUDASH_WATCHTOWER_IMAGE` ([Environment Variables](#environment-variables)). Docker uses `/var/run/docker.sock`. Podman requires its Docker-compatible socket at `/run/podman/podman.sock` for root or `$XDG_RUNTIME_DIR/podman/podman.sock` for the SSH user. Checks use [monitor-only mode](https://watchtower.nickfedor.com/configuration/update-behavior/#monitor-only), which may pull images. By default only running containers are monitored.
+
+The helper does not receive the SSH user’s registry credentials. Images that require a private registry login may be skipped. On SELinux hosts, verify that policy permits access to the socket. The dashboard leaves container labeling enabled. Custom scripts without Watchtower placeholders run independently of this setting.
+
+Install `jq` on the SSH host for upgrades. Pending updates show image IDs because the image tag can stay the same. **Upgrade selected** targets container names. If another manager has a pending update with the same name, the dashboard rejects the ambiguous selection. **Upgrade all**, including scheduled runs, applies to the full Watchtower scope. Upgrades can recreate containers and their dependents. Review [Podman recreation limits](https://watchtower.nickfedor.com/configuration/docker-connection/#recreating-containers-on-podman) before enabling updates.
+
+Existing custom managers named `docker` or `podman` move to `docker-custom` or `podman-custom`, with a numeric suffix if needed.
 
 ### FreeBSD and pfSense
 

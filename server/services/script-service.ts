@@ -23,7 +23,7 @@ import {
   type CustomPackageManagerConfigEntry,
   type PackageManagerConfigValue,
 } from "../package-manager-configs";
-import { getPackageManagerDetectionCommands } from "../ssh/detector";
+import { containerDetectionMessage, containerDetectionWarning, getPackageManagerDetectionCommands } from "../ssh/detector";
 import { getBuiltinPackageInfoScriptCommand } from "../ssh/package-info";
 import {
   getBuiltinInstalledPackageCommand,
@@ -31,6 +31,8 @@ import {
   parseBuiltinInstalledPackages,
   type InstalledPackage,
 } from "../ssh/installed-packages";
+import { isContainerEngine, type ContainerDetectionWarning } from "../../shared/containers";
+import { watchtowerCommand, watchtowerEnabled } from "../ssh/parsers/containers";
 import { getParser, type ParsedUpdate } from "../ssh/parsers";
 import { APT_DPKG_AUDIT_SCRIPT, APT_UPDATE_COMMAND } from "../ssh/parsers/apt";
 import { debGetCheckScript } from "../ssh/parsers/deb-get";
@@ -233,6 +235,8 @@ const MANAGER_LABELS: Record<string, string> = {
   flatpak: "Flatpak",
   snap: "Snap",
   "deb-get": "deb-get",
+  docker: "Docker",
+  podman: "Podman",
 };
 
 const MAX_SCRIPT_STEPS = 8;
@@ -937,6 +941,12 @@ export function renderCommandTemplate(
     );
   }
   const config = withConfigDefaults(context.pkgManager, context.config);
+  if (isContainerEngine(context.pkgManager)) {
+    const engine = context.pkgManager;
+    command = command.replace(/\{\{config\.watchtower(Check|All|Selected)\}\}/g, (_, operation) =>
+      watchtowerCommand(engine, operation === "Check" ? "check" : operation === "All" ? "all" : "selected", context.config, packages),
+    );
+  }
   let rendered = command
     .replaceAll("{{manager}}", context.pkgManager ?? "")
     .replaceAll("{{service}}", context.service ?? "")
@@ -1214,6 +1224,9 @@ function maybeRefreshScript(
 
 function builtinCheckSteps(manager: string): ScriptStep[] {
   switch (manager) {
+    case "docker":
+    case "podman":
+      return [{ label: "Checking container images with Watchtower", command: "{{config.watchtowerCheck}}" }];
     case "apt":
       return [
         {
@@ -1366,6 +1379,9 @@ function builtinRepairIssueCommand(manager: string): string | null {
 
 function builtinUpgradeAllCommand(manager: string): string {
   switch (manager) {
+    case "docker":
+    case "podman":
+      return "{{config.watchtowerAll}}";
     case "apt":
       return aptUpgradeModeScript("upgrade");
     case "dnf":
@@ -1441,6 +1457,9 @@ function builtinAutoremoveCommand(manager: string): string | null {
 
 function builtinUpgradeSelectedCommand(manager: string): string {
   switch (manager) {
+    case "docker":
+    case "podman":
+      return "{{config.watchtowerSelected}}";
     case "apt":
       return commandLines(
         "# Upgrade only the selected APT packages.",
@@ -1491,7 +1510,9 @@ function builtinScriptsForManager(manager: string): ScriptDefinition[] {
       [{
         label: `Detect ${managerLabel(manager)}`,
         command: commentedCommand(
-          `Check whether the ${managerLabel(manager)} command exists on the remote system.`,
+          isContainerEngine(manager)
+            ? `Check whether the SSH user can list ${managerLabel(manager)} containers.`
+            : `Check whether the ${managerLabel(manager)} command exists on the remote system.`,
           detection.command,
         ),
       }],
@@ -3038,6 +3059,8 @@ function withConfigDefaults(
     ? config as Record<string, unknown>
     : {};
   const builtinDefaults: Record<string, Record<string, unknown>> = {
+    docker: { watchtowerEnabled: false },
+    podman: { watchtowerEnabled: false },
     apt: {
       defaultUpgradeMode: "upgrade",
     },
@@ -3096,6 +3119,10 @@ export function buildMaintenanceCommand(steps: ScriptStep[]): string | null {
   ].join("\n")).join("\n");
 }
 
+export function requiresWatchtower(script: ScriptDefinition | null): boolean {
+  return !!script?.steps.some(step => /\{\{config\.watchtower(Check|All|Selected)\}\}/.test(step.command));
+}
+
 export function resolveRuntimeSteps(args: {
   systemId: number;
   operation: ScriptOperation;
@@ -3106,6 +3133,8 @@ export function resolveRuntimeSteps(args: {
 }): RuntimeScriptStep[] {
   const script = resolveScript(args.systemId, args.operation, args.pkgManager);
   if (!script) return [];
+  if (isContainerEngine(args.pkgManager) && !watchtowerEnabled(args.pkgManagerConfig)
+    && requiresWatchtower(script)) return [];
   const outputRules = getOutputRuleScope(script.operation) ? script.outputRules : [];
   return script.steps.map((step) => ({
     label: step.label,
@@ -3147,6 +3176,7 @@ export function activityTimestamp(): string {
 
 export interface PackageManagerDetection {
   detected: string[];
+  detectionWarnings?: ContainerDetectionWarning[];
   /** Managers whose detection could not run or finish; their answer is unknown. */
   unanswered: string[];
 }
@@ -3168,6 +3198,7 @@ export async function detectPackageManagersWithScripts(
 ): Promise<PackageManagerDetection> {
   const detected: string[] = [];
   const unanswered: string[] = [];
+  const detectionWarnings: ContainerDetectionWarning[] = [];
   const definitions = listPackageManagerDefinitions();
   const savedConfigs = serializedConfigs === undefined
     ? getDb().select({ configs: systems.pkgManagerConfigs }).from(systems).where(eq(systems.id, systemId)).get()?.configs
@@ -3207,25 +3238,28 @@ export async function detectPackageManagersWithScripts(
     }
     const { stdout, exitCode } = result;
     const found = exitCode === 0 && stdout.includes("found");
+    const warning = containerDetectionWarning(name, result);
+    if (warning) detectionWarnings.push(warning);
     if (exitCode === -1) unanswered.push(name);
     const kept = !found && exitCode === -1 && previous.includes(name);
     if (found || kept) {
       detected.push(name);
     }
+    const error = exitCode === -1
+      ? `Detection could not run or finish; ${kept ? "the manager is kept" : "the manager stays undetected"} until the next check.`
+      : warning ? containerDetectionMessage(warning) : null;
     reporter?.finished({
       ...started,
-      output: found ? "Found" : exitCode === -1 ? null : "Not found",
-      error: exitCode === -1
-        ? `Detection could not run or finish; ${kept ? "the manager is kept" : "the manager stays undetected"} until the next check.`
-        : null,
-      status: exitCode === -1 ? "warning" : "success",
+      output: error ? null : found ? "Found" : "Not found",
+      error,
+      status: error ? "warning" : "success",
       completedAt: activityTimestamp(),
     });
   }
   if (detected.includes("dnf") && detected.includes("yum")) {
     detected.splice(detected.indexOf("yum"), 1);
   }
-  return { detected, unanswered };
+  return { detected, unanswered, detectionWarnings: detectionWarnings.length ? detectionWarnings : undefined };
 }
 
 export function isCustomPackageManager(name: string): boolean {

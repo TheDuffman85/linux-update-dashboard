@@ -147,7 +147,7 @@ function getBuiltinSteps(
       packages: options.packages,
       service: options.service,
     }),
-  })) ?? [];
+  })).filter(step => step.command.trim()) ?? [];
 }
 
 function stripShellRedirects(command: string): string {

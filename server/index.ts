@@ -23,6 +23,7 @@ import * as upgradeBatchService from "./services/upgrade-batch-service";
 import { migrateEncryptionSalt, migrateLegacyAuthTags } from "./encryption-migration";
 import { applyPendingRestore, recordRestoreOutcome, setRestartHandler } from "./services/backup-service";
 import { syncSSHManagerWithSettings } from "./services/settings-service";
+import { getWatchtowerImage } from "./watchtower-image";
 import {
   startSessionSocketRecheck,
   stopSessionSocketRecheck,
@@ -38,7 +39,8 @@ if (!hasConfiguredBaseUrl()) {
   });
 }
 
-// Validate deployment-managed auth settings before touching any state.
+// Validate environment overrides before touching any state.
+getWatchtowerImage();
 initAuthConfig();
 {
   const managedAuthSettings = Object.values(getManagedAuthSettings());

@@ -313,10 +313,18 @@ const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
   "upgrade_selected",
 ];
 const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "service_restart_scan", "needrestart_scan", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
+const WATCHTOWER_KEYS = [
+  { key: "watchtowerEnabled", descriptionKey: "components.systemForm.useWatchtower", description: "Use Watchtower" },
+  { key: "watchtowerCheck", descriptionKey: "pages.scripts.operation.checkUpdates", description: "Check updates" },
+  { key: "watchtowerAll", descriptionKey: "pages.scripts.operation.upgradeAll", description: "Upgrade all" },
+  { key: "watchtowerSelected", descriptionKey: "pages.scripts.operation.upgradeSelected", description: "Upgrade selected" },
+];
 const PACKAGE_MANAGER_CONFIG_KEYS: Record<
   string,
   Array<{ key: string; descriptionKey: string; description: string }>
 > = {
+  docker: WATCHTOWER_KEYS,
+  podman: WATCHTOWER_KEYS,
   apt: [
     { key: "defaultUpgradeMode", descriptionKey: "pages.scripts.configDescription.defaultUpgradeModeApt", description: "upgrade or full-upgrade" },
     { key: "autoHideKeptBackUpdates", descriptionKey: "pages.scripts.configDescription.autoHideKeptBackUpdates", description: "true when kept-back updates are auto-hidden" },

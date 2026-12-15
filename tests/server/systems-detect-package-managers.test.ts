@@ -103,6 +103,37 @@ describe("detecting a system's package managers again", () => {
     expect(calls).toEqual({ connect: 1, disconnect: 1 });
   });
 
+  test("manual detection and connection tests warn about inaccessible engines without exposing stderr", async () => {
+    const id = createSystem(["apt"]);
+    const { sshManager } = fakeHost();
+    const run = sshManager.runCommand.bind(sshManager);
+    sshManager.runCommand = async (conn, command) => {
+      if (command.includes("command -v docker ")) {
+        return { stdout: "", stderr: "permission denied on /private/path\nLUDASH_ENGINE_PROBE_FAILED\n", exitCode: 1 };
+      }
+      if (command.includes("command -v podman ")) {
+        return { stdout: "", stderr: "connection refused\nLUDASH_ENGINE_PROBE_FAILED\n", exitCode: 1 };
+      }
+      return run(conn, command);
+    };
+    const detectionWarnings = [
+      { engine: "docker", reason: "permission_denied" },
+      { engine: "podman", reason: "unavailable" },
+    ];
+    const preview = await (await detect(id)).json();
+    expect(preview).toEqual({ detected: ["apt"], detectionRevision: expect.any(String), detectionWarnings });
+
+    (sshManager as any).testConnection = async () => ({ success: true, message: "Connection successful" });
+    const res = await app.request("/api/systems/test-connection", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hostname: "host.example", port: 22, credentialId: storedSystem(id).credentialId }),
+    });
+    const body = await res.json();
+    expect(body).toMatchObject({ success: true, detectedManagers: ["apt"], detectionWarnings });
+    expect(JSON.stringify(body)).not.toContain("/private/path");
+  });
+
   test("reports an unreachable system as an error, never as no managers", async () => {
     const id = createSystem(["apt"]);
     const { sshManager } = fakeHost();

@@ -1,3 +1,5 @@
+import { containerConfig, isContainerEngine, type ContainerConfig } from "../shared/containers";
+
 export type AptDefaultUpgradeMode = "upgrade" | "full-upgrade";
 export type DnfDefaultUpgradeMode = "upgrade" | "distro-sync";
 
@@ -47,6 +49,8 @@ export interface DebGetPackageManagerConfig {
 }
 
 export interface BuiltinPackageManagerConfigs {
+  docker?: ContainerConfig;
+  podman?: ContainerConfig;
   apt?: AptPackageManagerConfig;
   dnf?: DnfPackageManagerConfig;
   yum?: YumPackageManagerConfig;
@@ -97,6 +101,8 @@ const SUPPORTED_CONFIG_MANAGERS = [
   "flatpak",
   "snap",
   "deb-get",
+  "docker",
+  "podman",
 ] as const satisfies SupportedPackageManagerConfigName[];
 
 const CUSTOM_CONFIG_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
@@ -148,6 +154,8 @@ const BUILTIN_CONFIG_KEYS: Record<string, string[]> = {
   pacman: ["refreshDatabasesOnCheck", "autoHideKeptBackUpdates"],
   pkg: ["autoHideKeptBackUpdates", "allowPfSenseFirmwareUpgrade", "pfSenseUpgradeAction"],
   apk: ["refreshIndexesOnCheck", "autoHideKeptBackUpdates"],
+  docker: ["watchtowerEnabled", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
+  podman: ["watchtowerEnabled", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
   flatpak: ["refreshAppstreamOnCheck", "autoHideKeptBackUpdates"],
   snap: ["autoHideKeptBackUpdates"],
   "deb-get": ["githubToken", "autoHideKeptBackUpdates"],
@@ -371,6 +379,14 @@ export function normalizePackageManagerConfigs(
     mergeCustomConfig(next, "deb-get", customValues, customManagerMap, true);
   }
 
+  for (const engine of ["docker", "podman"] as const) {
+    const raw = value[engine];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const config = containerConfig(raw);
+    if (Object.keys(config).length) next[engine] = config;
+    mergeCustomConfig(next, engine, raw as Record<string, unknown>, customManagerMap);
+  }
+
   for (const [manager, rawConfig] of Object.entries(value)) {
     if (SUPPORTED_CONFIG_MANAGERS.includes(manager as SupportedPackageManagerConfigName)) continue;
     if (!isRecord(rawConfig)) continue;
@@ -500,6 +516,18 @@ export function validatePackageManagerConfigsInput(
       .find((key) => keys.includes(key));
     if (secretKey) {
       return `pkgManagerConfigs.${manager}.${secretKey} is a secret entry; assign a secret credential instead`;
+    }
+    if (isContainerEngine(manager)) {
+      if ("watchtowerEnabled" in rawConfig && typeof rawConfig.watchtowerEnabled !== "boolean") {
+        return `pkgManagerConfigs.${manager}.watchtowerEnabled must be a boolean`;
+      }
+      for (const key of keys) {
+        if (key === "watchtowerEnabled") continue;
+        if (!customConfigKeys.has(key) || typeof rawConfig[key] !== "string") {
+          return `pkgManagerConfigs.${manager}.${key} is not supported`;
+        }
+      }
+      continue;
     }
     if (!isBuiltinManager && customManager) {
       for (const key of keys) {

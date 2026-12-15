@@ -10,6 +10,8 @@ import {
   type PersistentCommandInfo,
   type PersistentCommandResult,
 } from "../ssh/connection";
+import { isContainerEngine } from "../../shared/containers";
+import { watchtowerCleanup, watchtowerEnabled } from "../ssh/parsers/containers";
 import { getParser, type ParsedUpdate } from "../ssh/parsers";
 import type { CheckCommandResult } from "../ssh/parsers/types";
 import { sudo, validatePackageName } from "../ssh/parsers/types";
@@ -62,6 +64,7 @@ import {
   parseUpdatesWithScript,
   parseInstalledPackagesWithScript,
   resolveGroupUpgradeScript,
+  requiresWatchtower,
   resolveRuntimeSteps,
   resolveScript,
   hasCustomRestartScript,
@@ -691,13 +694,15 @@ function classifyMaintenanceCommand(args: {
     );
     return { success: false, status: "failed", stepError: outcome.message, output: `[${pmName}] ${outcome.message}` };
   }
-  const warning = outcome.status === "warning" ? outcome.message : null;
+  const skips = isContainerEngine(pmName) ? stdout.match(/^Watchtower skipped .+$/gm)?.join("\n") : null;
+  const ruleWarning = outcome.status === "warning" ? outcome.message : null;
+  const warning = ruleWarning || skips || null;
   if (warning) outputStream.publish(systemId, { type: "warning", message: warning });
   return {
     success: true,
     status: warning || args.reconnectionUsed ? "warning" : "success",
     stepError: warning,
-    output: `[${pmName}] ${appendLine(stdout, warning)}`,
+    output: `[${pmName}] ${appendLine(stdout, ruleWarning)}`,
   };
 }
 
@@ -842,6 +847,26 @@ function resolveSelectedPackageUpgrades(
     throw new Error(
       `Selected package updates are no longer available: ${missingNames.join(", ")}`,
     );
+  }
+
+  // The selection API identifies packages by name alone. An engine and an OS
+  // manager can both have an update called e.g. "nginx".
+  const containerUpdates = selectedUpdates.filter(update => isContainerEngine(update.pkgManager));
+  if (containerUpdates.length) {
+    const system = systemService.getSystem(systemId);
+    const configs = system && getSystemPackageManagerConfigs(system);
+    const active = system ? systemService.getActivePkgManagers(system) : [];
+    for (const pkgManager of new Set(containerUpdates.map(update => update.pkgManager))) {
+      if (!active.includes(pkgManager) || (!watchtowerEnabled(configs?.[pkgManager])
+        && requiresWatchtower(resolveScript(systemId, "upgrade_selected", pkgManager)))) {
+        throw new Error(`Watchtower is disabled for ${pkgManager}. Check for updates again.`);
+      }
+    }
+    for (const { packageName, pkgManager } of containerUpdates) {
+      if (selectedUpdates.some(other => other.packageName === packageName && other.pkgManager !== pkgManager)) {
+        throw new Error(`Multiple managers have an update named ${packageName}. The container cannot be selected unambiguously.`);
+      }
+    }
   }
 
   const pinnedNames = Array.from(new Set(
@@ -1325,7 +1350,7 @@ async function checkUpdatesUnlocked(
 
   const sshManager = getSSHManager();
   const signal = getCancellationSignal(systemId);
-  const allUpdates: ParsedUpdate[] = [];
+  let allUpdates: ParsedUpdate[] = [];
   const allCommands: string[] = [];
   const allSteps: ActivityStep[] = [];
   const checkErrors: string[] = [];
@@ -1406,9 +1431,11 @@ async function checkUpdatesUnlocked(
 
     for (const pmName of pkgManagers) {
       throwIfActiveOperationCancelled(systemId);
-      try {
+      const managerConfig = getManagerConfig(pkgManagerConfigs, pmName);
+      const inventoryOnly = isContainerEngine(pmName) && !watchtowerEnabled(managerConfig)
+        && requiresWatchtower(resolveScript(systemId, "check_updates", pmName));
+      if (!inventoryOnly) try {
         const parser = getParser(pmName);
-        const managerConfig = getManagerConfig(pkgManagerConfigs, pmName);
         const steps = resolveRuntimeSteps({
           systemId,
           operation: "check_updates",
@@ -1431,15 +1458,22 @@ async function checkUpdatesUnlocked(
           const stepStartedAt = getCurrentTimestamp();
           pub({ type: "started", command: commands[i], pkgManager: pmName, startedAt: stepStartedAt });
           pub({ type: "phase", phase: label });
+          const cleanup = watchtowerCleanup(pmName, commands[i]);
           const result = await sshManager.runCommand(
             conn,
             commands[i],
-            undefined,
+            cleanup ? 3600 : undefined,
             sudoPassword,
             capture.onData,
             signal,
             { secretInput }
           );
+          if (cleanup && result.exitCode < 0 && !await stopWatchtower(systemId, conn, cleanup)) {
+            const message = "Could not confirm that the Watchtower check stopped. Check the engine.";
+            pub({ type: "warning", message });
+            if (isCancelledResult(result.exitCode)) throw new OperationCancelledError(message);
+            throw new Error(message);
+          }
           const stepCompletedAt = getCurrentTimestamp();
           const combinedOutput = capture.forDisplay(result.stdout + result.stderr);
           checkOutput += combinedOutput;
@@ -1586,7 +1620,7 @@ async function checkUpdatesUnlocked(
 
       let lastInventoryStepIndex: number | null = null;
       try {
-        const secretInput = resolveSecretInput(system, pmName);
+        const secretInput = isContainerEngine(pmName) ? null : resolveSecretInput(system, pmName);
         const commandResults: CheckCommandResult[] = [];
         const activityStepIndexes: number[] = [];
         for (const [stepIndex, step] of installedPackageSteps.entries()) {
@@ -1678,6 +1712,10 @@ async function checkUpdatesUnlocked(
           pmName,
           installedPackages,
         );
+        if (inventoryOnly) {
+          successfulChecks++;
+          successfulPkgManagers.push(pmName);
+        }
         // Versions may have changed, so the next details lookup should read the host again.
         invalidatePackageInfoCache(systemId);
         const lastActivityStepIndex = activityStepIndexes.at(-1);
@@ -1735,8 +1773,17 @@ async function checkUpdatesUnlocked(
   }
 
   installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, pkgManagers);
-  const ownedUpdates = applyPackageOwnershipClaims(systemId, pkgManagers, allUpdates);
-  allUpdates.splice(0, allUpdates.length, ...ownedUpdates);
+  // An image pull can outlast a settings change. Do not repopulate the
+  // cache with Watchtower results cleared while this check was running.
+  if (allUpdates.some(update => isContainerEngine(update.pkgManager))) {
+    const current = systemService.getSystem(systemId);
+    const configs = current && getSystemPackageManagerConfigs(current);
+    allUpdates = allUpdates.filter(({ pkgManager }) =>
+      !isContainerEngine(pkgManager) || !watchtowerEnabled(pkgManagerConfigs?.[pkgManager])
+      || watchtowerEnabled(configs?.[pkgManager])
+    );
+  }
+  allUpdates = applyPackageOwnershipClaims(systemId, pkgManagers, allUpdates);
 
   // Store in cache
   cacheService.invalidateCache(systemId);
@@ -2775,6 +2822,32 @@ export async function applyFullUpgradeAll(systemId: number): Promise<OperationRe
   return runUpgradeAll(systemId, "full_upgrade_all");
 }
 
+const WATCHTOWER_STOP_UNCONFIRMED =
+  "Could not confirm that Watchtower stopped. Check the engine before starting another upgrade.";
+
+async function stopWatchtower(
+  systemId: number,
+  conn: import("ssh2").Client | null | undefined,
+  cleanup: string,
+): Promise<boolean> {
+  const ssh = getSSHManager();
+  let temporary;
+  try {
+    if (!conn) {
+      const system = systemService.getSystem(systemId);
+      if (!system) return false;
+      temporary = await ssh.connect(system as Record<string, unknown>, { systemId });
+    }
+    // Cancellation has already fired. Cleanup must finish independently.
+    const result = await ssh.runCommand(conn ?? temporary!, cleanup, 30);
+    return result.exitCode === 0;
+  } catch {
+    return false;
+  } finally {
+    if (temporary) ssh.disconnect(temporary);
+  }
+}
+
 /**
  * The steps of an upgrade of everything for one manager. Managers without a
  * full upgrade (most but APT and DNF) use their normal upgrade instead.
@@ -2832,15 +2905,20 @@ async function runUpgradeAll(
     );
 
     const db = getDb();
-    const pkgManagers = getUpgradeAllPkgManagers(systemId, system);
+    const candidates = getUpgradeAllPkgManagers(systemId, system);
+    const pkgManagers = candidates.filter(manager =>
+      !isContainerEngine(manager) || manager === options?.resume?.pkgManager ||
+      (systemService.getActivePkgManagers(system).includes(manager) && resolveUpgradeAllSteps(
+        systemId, operation, manager, getManagerConfig(pkgManagerConfigs, manager),
+      ).length > 0)
+    );
 
     if (!pkgManagers.length) {
-      if (options?.queuedHistoryId) {
-        finishEntry(options.queuedHistoryId, "failed", {
-          error: "No package manager detected",
-        });
-      }
-      return { success: false, output: "No package manager detected" };
+      const message = candidates.length
+        ? `Watchtower is disabled for ${candidates.join(", ")}. Check for updates again.`
+        : "No package manager detected";
+      if (options?.queuedHistoryId) finishEntry(options.queuedHistoryId, "failed", { error: message });
+      return { success: false, output: message };
     }
 
     const allCommands: string[] = [];
@@ -2997,10 +3075,14 @@ async function runUpgradeAll(
         }
 
         if (isCancelledResult(exitCode)) {
-          const message = hooks.postBlockedReason ? stderr : "Operation cancelled";
+          const cleanup = watchtowerCleanup(pmName, cmd);
+          const unconfirmed = cleanup && !await stopWatchtower(systemId, conn, cleanup);
+          if (unconfirmed) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
+          const message = unconfirmed ? WATCHTOWER_STOP_UNCONFIRMED : hooks.postBlockedReason ? stderr : "Operation cancelled";
+          const status = unconfirmed ? "failed" : "cancelled";
           const stepCompletedAt = getCurrentTimestamp();
           const combinedOutput = capture.forDisplay(stdout || stderr);
-          finishEntry(histId, "cancelled", {
+          finishEntry(histId, status, {
             // With what a check after a reboot ran before it was cancelled.
             steps: [...createSingleStepHistory({
               label: null,
@@ -3008,7 +3090,7 @@ async function runUpgradeAll(
               command: cmd,
               output: combinedOutput,
               error: message,
-              status: "cancelled",
+              status,
               startedAt: stepStartedAt,
               completedAt: stepCompletedAt,
             }), ...reconnectionRecheckSteps],
@@ -3020,7 +3102,7 @@ async function runUpgradeAll(
             sshManager.disconnect(conn);
             conn = undefined;
           }
-          return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: true });
+          return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: !unconfirmed });
         }
 
         const stepCompletedAt = getCurrentTimestamp();
@@ -3507,10 +3589,14 @@ export async function applyUpgradePackages(
           }
 
           if (isCancelledResult(exitCode)) {
-            const message = hooks.postBlockedReason ? stderr : "Operation cancelled";
+            const cleanup = watchtowerCleanup(pmName, cmd);
+            const unconfirmed = cleanup && !await stopWatchtower(systemId, conn, cleanup);
+            if (unconfirmed) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
+            const message = unconfirmed ? WATCHTOWER_STOP_UNCONFIRMED : hooks.postBlockedReason ? stderr : "Operation cancelled";
+            const status = unconfirmed ? "failed" : "cancelled";
             const stepCompletedAt = getCurrentTimestamp();
             const combinedOutput = capture.forDisplay(stdout || stderr);
-            finishEntry(histId, "cancelled", {
+            finishEntry(histId, status, {
               packageCount: selected.packageNames.length,
               packages: selectedPackagesJson,
               steps: [...createSingleStepHistory({
@@ -3519,7 +3605,7 @@ export async function applyUpgradePackages(
                 command: cmd,
                 output: combinedOutput,
                 error: message,
-                status: "cancelled",
+                status,
                 startedAt: stepStartedAt,
                 completedAt: stepCompletedAt,
               }), ...reconnectionRecheckSteps],
@@ -3531,7 +3617,7 @@ export async function applyUpgradePackages(
               sshManager.disconnect(conn);
               conn = null;
             }
-            return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: true });
+            return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: !unconfirmed });
           }
 
           const stepCompletedAt = getCurrentTimestamp();

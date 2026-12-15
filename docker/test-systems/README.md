@@ -4,7 +4,7 @@ The [FreeBSD pkg fixture](../../scripts/freebsd/README.md) runs separately in QE
 
 Run the commands below from the [repository root](../../README.md#development). The [Compose file](docker-compose.yml) defines the test containers and their ports.
 
-`./run.sh test` stops running services, builds and starts 19 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. For a dashboard running on the host, use `localhost` and the matching SSH port. From a container, use `host.docker.internal` or the Docker bridge gateway on Linux.
+`./run.sh test` stops running services, builds and starts 21 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. For a dashboard running on the host, use `localhost` and the matching SSH port. From a container, use `host.docker.internal` or the Docker bridge gateway on Linux.
 
 Shared credentials:
 
@@ -33,8 +33,33 @@ Shared credentials:
 | `ludash-test-custom-package-managers` | 2017 | All custom package-manager examples | Ubuntu 24.04 |
 | `ludash-test-deb-get` | 2018 | deb-get stand-in with local `.deb` apps, least-privilege sudoers | Debian 12 |
 | `ludash-test-service-restart` | 2019 | Service restart detection with systemd; extra logins per scan result | Ubuntu 24.04 |
+| `ludash-test-docker` | 2020 | Docker and Watchtower stand-ins | Debian 12 |
+| `ludash-test-podman` | 2021 | Podman and Watchtower stand-ins | Debian 12 |
 
 Fixtures pin older package versions from archived or local repositories while current repos stay active, so package-manager checks report deterministic pending updates. Special fixtures cover kept-back packages, partial multi-manager failures, DNF GPG prompts, DNF EULA prompts, interrupted dpkg repair, root-login behavior, and custom package manager examples in [`examples/`](../../examples/).
+
+## Docker and Podman
+
+Start the two test systems from the repository root.
+
+```bash
+docker compose -f docker/test-systems/docker-compose.yml up -d --build docker podman
+LUDASH_RUN_DOCKER_INTEGRATION=1 pnpm vitest run tests/server/containers.integration.test.ts
+```
+
+These fixtures bind SSH to the host's loopback interface only. Use a dashboard running on the host. Each fixture provides a simulated engine CLI with one-shot Watchtower responses and a local Unix socket for the preflight check. The tests exercise real SSH, jq and upgrade commands. They do not pull images, run nested engines or mount the host engine socket.
+
+1. Add `127.0.0.1:2020` for Docker or `127.0.0.1:2021` for Podman with `testuser` / `testpass`. Disable APT to isolate the container results.
+2. With Watchtower disabled, check for updates. **Installed packages** lists three running containers (`web.1`, `web-1` and `cache`) and one stopped container (`archived`). No container updates appear.
+3. Under **Package managers**, select **Use Watchtower** for the detected engine and save.
+4. Check again. Both web containers have updates. Upgrade `web.1` and verify that `web-1` still has an update. **Upgrade all** clears the remaining update.
+
+The integration tests reset each fixture before and after each test. To restore pending updates manually, run the matching command and check again.
+
+```bash
+docker exec -u testuser ludash-test-docker /opt/containers/fixture.py reset
+docker exec -u testuser ludash-test-podman /opt/containers/fixture.py reset
+```
 
 ## Custom package managers
 
