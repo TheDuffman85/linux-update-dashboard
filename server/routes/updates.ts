@@ -1,6 +1,5 @@
 import { Hono, type Context } from "hono";
 import * as updateService from "../services/update-service";
-import * as cacheService from "../services/cache-service";
 import * as hiddenUpdateService from "../services/hidden-update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
 import * as scriptService from "../services/script-service";
@@ -387,9 +386,9 @@ updates.post("/systems/:id/upgrade-packages", async (c) => {
   return c.json({ status: "started", jobId });
 });
 
-// Refresh all cache
+// Refresh all cache. The known updates stay until each check replaces them: clearing
+// them here would show every system as up to date while it is being checked.
 updates.post("/cache/refresh", async (c) => {
-  cacheService.invalidateCache();
   updateService.checkAllSystems().catch((error) => {
     logger.error("Cache refresh check-all failed", { error: String(error) });
   });

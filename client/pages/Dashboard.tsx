@@ -671,7 +671,7 @@ export default function Dashboard() {
 
   const handleRefresh = () => {
     refreshCache.mutate(undefined, {
-      onSuccess: () => addToast(t("pages.dashboard.cacheClearedRefreshingAllSystems"), "info"),
+      onSuccess: () => addToast(t("pages.dashboard.refreshingAllSystems"), "info"),
       onError: (err) => addToast(err.message, "danger"),
     });
   };
