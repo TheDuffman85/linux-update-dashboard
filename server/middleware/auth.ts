@@ -121,8 +121,14 @@ export const authMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
         return c.json({ error: "Invalid or expired API token" }, 401);
       }
 
-      // Block management endpoints — tokens are for data API only
-      if (MANAGEMENT_PREFIXES.some((p) => path.startsWith(p))) {
+      // Credential reads are part of the read API; mutations remain management-only.
+      const isCredentialRead =
+        c.req.method === "GET" &&
+        (path === "/api/credentials" || path.startsWith("/api/credentials/"));
+      if (
+        MANAGEMENT_PREFIXES.some((p) => path.startsWith(p)) &&
+        !isCredentialRead
+      ) {
         return c.json({ error: "API tokens cannot access management endpoints" }, 403);
       }
 

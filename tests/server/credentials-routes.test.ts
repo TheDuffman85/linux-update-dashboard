@@ -73,8 +73,22 @@ describe("credentials routes", () => {
     return cookie;
   }
 
-  test("blocks read-only and write-capable bearer tokens from credential management", async () => {
+  test("allows bearer tokens to read credentials with secrets masked but blocks credential management", async () => {
     const protectedApp = createProtectedApp();
+    const credentialId = createCredential({
+      name: "API credential",
+      kind: "usernamePassword",
+      payload: { username: "api-user", password: "secret" },
+    });
+    const sshCredentialId = createCredential({
+      name: "API SSH credential",
+      kind: "sshKey",
+      payload: {
+        username: "api-user",
+        privateKey: "private-key",
+        passphrase: "key-passphrase",
+      },
+    });
     const incoming = {
       socket: {
         remoteAddress: "127.0.0.1",
@@ -84,25 +98,44 @@ describe("credentials routes", () => {
     };
     const requests = [
       { path: "/api/credentials", method: "GET" },
-      { path: "/api/credentials/1", method: "GET" },
+      { path: `/api/credentials/${credentialId}`, method: "GET" },
+      { path: `/api/credentials/${sshCredentialId}`, method: "GET" },
       { path: "/api/credentials", method: "POST" },
-      { path: "/api/credentials/1", method: "PUT" },
+      { path: `/api/credentials/${credentialId}`, method: "PUT" },
       { path: "/api/credentials/reorder", method: "PUT" },
-      { path: "/api/credentials/1", method: "DELETE" },
+      { path: `/api/credentials/${credentialId}`, method: "DELETE" },
     ];
 
     for (const readOnly of [true, false]) {
       const token = await createBearerToken(readOnly);
-      for (const request of requests) {
+      for (const request of requests.slice(0, 3)) {
+        const res = await protectedApp.request(request.path, {
+          headers: { "Authorization": `Bearer ${token}` },
+        }, { incoming });
+
+        expect(res.status).toBe(200);
+        const body = await res.json();
+        if (request.path === "/api/credentials") {
+          expect(body.credentials).toHaveLength(2);
+          expect(body.credentials[0].name).toBe("API credential");
+        } else if (body.credential.id === credentialId) {
+          expect(body.credential.id).toBe(credentialId);
+          expect(body.credential.payload.password).toBe("(stored)");
+        } else {
+          expect(body.credential.id).toBe(sshCredentialId);
+          expect(body.credential.payload.privateKey).toBe("(stored)");
+          expect(body.credential.payload.passphrase).toBe("(stored)");
+        }
+      }
+
+      for (const request of requests.slice(3)) {
         const res = await protectedApp.request(request.path, {
           method: request.method,
           headers: {
             "Authorization": `Bearer ${token}`,
             "Content-Type": "application/json",
           },
-          body: request.method === "POST" || request.method === "PUT"
-            ? JSON.stringify({})
-            : undefined,
+          body: JSON.stringify({}),
         }, { incoming });
 
         expect(res.status).toBe(403);

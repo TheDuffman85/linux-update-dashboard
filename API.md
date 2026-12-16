@@ -4,7 +4,7 @@ All API routes are served below `/api` and return JSON unless a route explicitly
 
 All HTTP endpoints require authentication unless noted. `GET /api/health` bypasses auth only for loopback requests, which is used by the Docker health check. Auth setup/login routes are intentionally public so first-run setup and login can work.
 
-State-changing browser requests are protected by CSRF middleware. Bearer token requests are stateless and do not use CSRF, but tokens cannot access management endpoints.
+State-changing browser requests are protected by CSRF middleware. Bearer token requests are stateless and do not use CSRF; token access is limited to data endpoints, except for credential reads described below.
 
 ## API Tokens
 
@@ -14,7 +14,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Expiry options: 30, 60, 90, 365 days, or never.
 - Storage: only the SHA-256 token hash is stored; the plain token is shown once.
 - Limit: 25 tokens per user.
-- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/credentials`, `/api/users`, or `/api/account`.
+- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, or `/api/account`. They can read credentials with `GET /api/credentials` and `GET /api/credentials/:id`, but cannot create, update, reorder, or delete them.
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
 - SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
@@ -409,6 +409,7 @@ characters, `url` at most 2000, and `description` at most 200. A link that canno
 | DELETE | `/api/credentials/:id`     | Delete a credential.                   |
 
 Credential kinds are `usernamePassword`, `sshKey`, `certificate`, and `secret`.
+Bearer API tokens can call the two `GET` endpoints above. Credential mutations require a signed-in browser session.
 A `secret` credential has a single `value` field. It must be one line of at
 most 4096 characters, and responses mask it as `(stored)`. A credential that a
 system references, either for SSH or for a secret config entry, cannot be
