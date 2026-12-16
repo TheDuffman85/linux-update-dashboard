@@ -2615,18 +2615,16 @@ export default function SystemDetail() {
   return <SystemDetailPage key={id} />;
 }
 
-/** An upgrade button's label; phones show an arrow and the number of packages instead. */
+/** An upgrade button's arrow and label; phones show the number of packages instead of the label. */
 function UpgradeLabel({ label, count }: { label: string; count: number }) {
   return (
-    <>
-      <span className="flex items-center gap-1.5 sm:hidden" aria-hidden="true">
-        <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2">
-          <path d="M12 20V4m-7 7 7-7 7 7" />
-        </svg>
-        {count}
-      </span>
+    <span className="flex items-center justify-center gap-1.5">
+      <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+        <path d="M12 20V4m-7 7 7-7 7 7" />
+      </svg>
+      <span className="sm:hidden" aria-hidden="true">{count}</span>
       <span className="max-sm:sr-only">{label}</span>
-    </>
+    </span>
   );
 }
 
@@ -3438,7 +3436,7 @@ function SystemDetailPage() {
               {checking ? (
                 <span className="spinner spinner-sm" />
               ) : (
-                <svg className="size-4 sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+                <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
                   <path d="M3 11a9 9 0 0 1 16-5l2 3M21 3v6h-6M21 13a9 9 0 0 1-16 5l-2-3M3 21v-6h6" />
                 </svg>
               )}
