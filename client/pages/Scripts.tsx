@@ -2646,10 +2646,12 @@ export default function Scripts() {
             className="hidden"
             onChange={handleImportPackageManager}
           />
-          <button onClick={openPackageManagerModal} className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
-            {t("pages.scripts.newPackageManager")}
+          <button onClick={openPackageManagerModal} className="px-2 sm:px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
+            {/* Phones get a shorter label, so the buttons fit beside the title. */}
+            <span className="sm:hidden" aria-hidden="true">{t("pages.scripts.newManager")}</span>
+            <span className="max-sm:sr-only">{t("pages.scripts.newPackageManager")}</span>
           </button>
-          <button onClick={() => setEditing(emptyScript(t))} className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors">
+          <button onClick={() => setEditing(emptyScript(t))} className="px-2 sm:px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors">
             {t("pages.scripts.newScript")}
           </button>
         </>

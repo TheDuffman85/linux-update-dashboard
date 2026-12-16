@@ -858,6 +858,7 @@
   "pages.scripts.key": "Clave",
   "pages.scripts.managerKey": "Clave del gestor",
   "pages.scripts.nameAssignments": "Asignaciones de {name}",
+  "pages.scripts.newManager": "Nuevo gestor",
   "pages.scripts.newPackageManager": "Nuevo gestor de paquetes",
   "pages.scripts.newScript": "Nuevo script",
   "pages.scripts.noDescription": "Sin descripción",

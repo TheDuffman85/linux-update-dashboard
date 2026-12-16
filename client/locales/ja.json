@@ -933,6 +933,7 @@
   "pages.scripts.nameAssignments": "{name} の割り当て",
   "pages.scripts.nameCopy": "{name} (コピー)",
   "pages.scripts.nameScript": "{name} スクリプト",
+  "pages.scripts.newManager": "新しいマネージャー",
   "pages.scripts.newPackageManager": "新しいパッケージマネージャー",
   "pages.scripts.newScript": "新しいスクリプト",
   "pages.scripts.noConfigKeysForPackageManager": "このパッケージマネージャーには設定キーがまだ定義されていません。",

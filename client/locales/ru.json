@@ -858,6 +858,7 @@
   "pages.scripts.key": "Ключ",
   "pages.scripts.managerKey": "Ключ менеджера",
   "pages.scripts.nameAssignments": "Назначения {name}",
+  "pages.scripts.newManager": "Новый менеджер",
   "pages.scripts.newPackageManager": "Новый менеджер пакетов",
   "pages.scripts.newScript": "Новый скрипт",
   "pages.scripts.noDescription": "Нет описания",

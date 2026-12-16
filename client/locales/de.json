@@ -858,6 +858,7 @@
   "pages.scripts.key": "Schlüssel",
   "pages.scripts.managerKey": "Manager-Schlüssel",
   "pages.scripts.nameAssignments": "{name}-Zuweisungen",
+  "pages.scripts.newManager": "Neuer Manager",
   "pages.scripts.newPackageManager": "Neuer Paketmanager",
   "pages.scripts.newScript": "Neues Skript",
   "pages.scripts.noDescription": "Keine Beschreibung",

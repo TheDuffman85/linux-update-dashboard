@@ -858,6 +858,7 @@
   "pages.scripts.key": "键",
   "pages.scripts.managerKey": "管理器键",
   "pages.scripts.nameAssignments": "{name} 分配",
+  "pages.scripts.newManager": "新管理器",
   "pages.scripts.newPackageManager": "新包管理器",
   "pages.scripts.newScript": "新脚本",
   "pages.scripts.noDescription": "无描述",

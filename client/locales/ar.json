@@ -858,6 +858,7 @@
   "pages.scripts.key": "المفتاح",
   "pages.scripts.managerKey": "مفتاح المدير",
   "pages.scripts.nameAssignments": "تعيينات {name}",
+  "pages.scripts.newManager": "مدير جديد",
   "pages.scripts.newPackageManager": "مدير حزم جديد",
   "pages.scripts.newScript": "سكريبت جديد",
   "pages.scripts.noDescription": "لا يوجد وصف",

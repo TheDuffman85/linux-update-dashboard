@@ -858,6 +858,7 @@
   "pages.scripts.key": "कुंजी",
   "pages.scripts.managerKey": "मैनेजर कुंजी",
   "pages.scripts.nameAssignments": "{name} असाइनमेंट",
+  "pages.scripts.newManager": "नया मैनेजर",
   "pages.scripts.newPackageManager": "नया पैकेज मैनेजर",
   "pages.scripts.newScript": "नई स्क्रिप्ट",
   "pages.scripts.noDescription": "कोई विवरण नहीं",

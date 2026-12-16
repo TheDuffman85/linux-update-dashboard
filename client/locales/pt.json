@@ -933,6 +933,7 @@
   "pages.scripts.nameAssignments": "{name} assignments",
   "pages.scripts.nameCopy": "{name} (Cópia)",
   "pages.scripts.nameScript": "{name} script",
+  "pages.scripts.newManager": "Novo gerenciador",
   "pages.scripts.newPackageManager": "Novo gerenciador de pacotes",
   "pages.scripts.newScript": "Novo script",
   "pages.scripts.noConfigKeysForPackageManager": "Nenhuma chave de configuração foi definida para este gerenciador de pacotes ainda.",
