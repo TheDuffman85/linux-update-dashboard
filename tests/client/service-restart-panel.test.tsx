@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ServiceRestartPanel } from "../../client/components/systems/ServiceRestartPanel";
+import { ServiceRestartPanel, getServiceRestartPanelSignature } from "../../client/components/systems/ServiceRestartPanel";
 import { ToastProvider } from "../../client/context/ToastContext";
 import type { System } from "../../client/lib/systems";
 import type { ServiceRestartInfo } from "../../shared/service-restart";
@@ -42,7 +42,6 @@ describe("ServiceRestartPanel", () => {
     const html = render({ ...empty, stale: true });
     expect(html).toContain("Service restart check did not finish");
     expect(html).toContain("Refresh the system");
-    expect(html).toContain("rounded-xl");
   });
 
   test("leaves an incomplete scan to the warning banner on the system page", () => {
@@ -72,5 +71,22 @@ describe("ServiceRestartPanel", () => {
     expect(html).toContain("Skipped services (1)");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("dbus.service");
+  });
+});
+
+describe("getServiceRestartPanelSignature", () => {
+  const service = (unit: string, ...pids: number[]) => ({ unit, processes: pids.map((pid) => ({ pid, comm: unit })), files: [] });
+  const signature = (...services: ReturnType<typeof service>[]) =>
+    getServiceRestartPanelSignature({ ...empty, services });
+
+  test("stays the same while the same services wait for a restart", () => {
+    expect(signature(service("nginx", 10, 11), service("cron", 5))).toBe(signature(service("cron", 5), service("nginx", 42, 10)));
+  });
+
+  test("changes for another service, a restarted service, and an unfinished scan", () => {
+    const before = signature(service("nginx", 10));
+    expect(signature(service("nginx", 10), service("cron", 5))).not.toBe(before);
+    expect(signature(service("nginx", 900))).not.toBe(before);
+    expect(getServiceRestartPanelSignature({ ...empty, services: [service("nginx", 10)], stale: true })).not.toBe(before);
   });
 });

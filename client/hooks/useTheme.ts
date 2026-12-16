@@ -3,8 +3,12 @@ import { isThemePreference, type ThemePreference } from "../../shared/user-prefe
 
 const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
-/** Keep the old browser setting until the user saves a theme on their account. */
-export function resolveThemePreference(saved?: string): ThemePreference {
+/**
+ * Keep the old browser setting until the user saves a theme on their account.
+ * Signed out there is no account to ask, so the pages follow the system.
+ */
+export function resolveThemePreference(saved?: string, signedOut = false): ThemePreference {
+  if (signedOut) return "system";
   if (isThemePreference(saved)) return saved;
   try {
     const legacy = localStorage.getItem("theme");
@@ -15,8 +19,8 @@ export function resolveThemePreference(saved?: string): ThemePreference {
   return "system";
 }
 
-export function useTheme(saved?: string) {
-  const preference = resolveThemePreference(saved);
+export function useTheme(saved?: string, signedOut = false) {
+  const preference = resolveThemePreference(saved, signedOut);
 
   useLayoutEffect(() => {
     const root = document.documentElement;

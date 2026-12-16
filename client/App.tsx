@@ -173,7 +173,7 @@ export default function App() {
   const { t } = useI18n();
   const pageTopRef = useRef<HTMLDivElement | null>(null);
   const { data: settings } = useSettingsResponse(Boolean(user));
-  useTheme(user ? settings?.preferences?.theme : undefined);
+  useTheme(user ? settings?.preferences?.theme : undefined, !user && !loading);
   useDocumentBranding();
 
   if (loading) {

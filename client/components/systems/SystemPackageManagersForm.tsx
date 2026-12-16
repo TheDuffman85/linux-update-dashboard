@@ -4,7 +4,7 @@ import { CredentialForm } from "../credentials/CredentialForm";
 import { Modal } from "../Modal";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 import { ContainerDetectionWarnings } from "./ContainerDetectionWarnings";
-import { RegistryCredentials, registryLogins, withRegistryLogins, type RegistryLogin } from "./RegistryCredentials";
+import { RegistryCredentials, registryCredentialKinds, registryLogins, withRegistryLogins, type RegistryLogin } from "./RegistryCredentials";
 import { useCreateCredential, useCredentials, type CredentialKind } from "../../lib/credentials";
 import {
   getLegacyCustomConfigKey,
@@ -922,7 +922,9 @@ export function SystemPackageManagersForm({
         dismissible={!createCredential.isPending}
       >
         <CredentialForm
-          kinds={[creatingRegistryLogin ? "usernamePassword" : "secret"]}
+          kinds={createSecretTarget && "registryIndex" in createSecretTarget
+            ? registryCredentialKinds(registryEdits[createSecretTarget.manager]?.[createSecretTarget.registryIndex]?.host ?? "")
+            : ["secret"]}
           onSubmit={handleCreateSecret}
           onCancel={() => setCreateSecretTarget(null)}
           loading={createCredential.isPending}

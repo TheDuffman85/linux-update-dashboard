@@ -238,7 +238,8 @@ assigns credentials by ID. Secret config entries such as
 `{ "deb-get": { "githubToken": 12 } }` require a credential of kind `secret`.
 For Watchtower, use `{ "docker": { "registry:docker.io": 7, "registry:ghcr.io": 8 }, "podman": { "registry:mirror.local:5000": 9 } }`.
 Each `registry:` key takes a lowercase host with an optional port and a
-`usernamePassword` credential ID. API tokens get `403` for `registry:` keys, also when sending back a
+`usernamePassword` credential ID, or a `secret` one that holds only an access token. A secret is sent
+with the username `token` and is rejected for Docker Hub, which needs the account name. API tokens get `403` for `registry:` keys, also when sending back a
 `GET` response. Registry assignments stay as they are when a token updates a system,
 and are not copied when it duplicates one with `sourceSystemId`.
 Send `{}` to clear all other assignments, or with a login session all of them. Omit

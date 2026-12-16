@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { Badge } from "../Badge";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Modal } from "../Modal";
+import { BannerContent, type BannerSeverity } from "../BannerStack";
 import { useI18n } from "../../lib/i18n";
 import { useToast } from "../../context/ToastContext";
 import {
@@ -16,11 +18,9 @@ import {
   isServiceSkipped,
   normalizeServiceSkipPatterns,
   resolveServiceSkipPatterns,
+  type ServiceRestartInfo,
   type ServiceRestartService,
 } from "../../../shared/service-restart";
-
-const WARNING_ICON_PATH =
-  "M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z";
 
 function describeProcesses(service: ServiceRestartService): string {
   const byName = new Map<string, number[]>();
@@ -31,6 +31,41 @@ function describeProcesses(service: ServiceRestartService): string {
   return [...byName.entries()]
     .map(([name, pids]) => `${name} (${pids.slice(0, 3).join(", ")}${pids.length > 3 ? ", …" : ""})`)
     .join(", ");
+}
+
+function hasRestartFindings(info: ServiceRestartInfo): boolean {
+  return info.services.length > 0 || info.managerNeedsReexec || info.otherProcesses.length > 0;
+}
+
+/** How prominent the panel is, or null when it shows nothing. */
+export function getServiceRestartPanelSeverity(
+  system: Pick<System, "serviceRestartInfo" | "serviceRestartSkipPatterns">,
+): Extract<BannerSeverity, "warning" | "info"> | null {
+  const info = system.serviceRestartInfo;
+  if (!info) return null;
+  if (hasRestartFindings(info)) {
+    const skipPatterns = resolveServiceSkipPatterns(system.serviceRestartSkipPatterns);
+    return info.services.some((service) => !isServiceSkipped(service.unit, skipPatterns)) ? "warning" : "info";
+  }
+  if (info.stale === true) return "warning";
+  return isNeedrestartProblem(info.needrestart) ? "info" : null;
+}
+
+/**
+ * Changes when the panel has something new to say, so a dismissed panel shows
+ * again. The lowest process ID tells a service that was restarted and needs it
+ * again from one that still waits, without reacting to its worker processes.
+ */
+export function getServiceRestartPanelSignature(info: ServiceRestartInfo): string {
+  return JSON.stringify([
+    info.services
+      .map((service) => [service.unit, Math.min(...service.processes.map((process) => process.pid), Infinity)].join(":"))
+      .sort(),
+    info.managerNeedsReexec,
+    info.otherProcesses.length > 0,
+    info.stale === true,
+    isNeedrestartProblem(info.needrestart) ? info.needrestart : null,
+  ]);
 }
 
 /**
@@ -83,39 +118,24 @@ export function ServiceRestartPanel({
   const restarting = restartServices.isPending || system.activeOperation?.type === "restart_services";
   // After a restart whose follow-up scan did not finish, the list needs a refresh first.
   const stale = info.stale === true;
-  const hasFindings = services.length > 0 || info.managerNeedsReexec || info.otherProcesses.length > 0;
+  const hasFindings = hasRestartFindings(info);
   const needrestartProblem = isNeedrestartProblem(info.needrestart) ? info.needrestart : null;
-  // Not dismissable: turning needrestart off in the system settings ends the note.
   const needrestartNote = needrestartProblem
     ? t(`pages.systemDetail.serviceRestart.needrestart.${needrestartProblem}`)
     : null;
 
-  // An incomplete scan has its own dismissable warning on the system page.
+  // An incomplete scan has its own warning on the system page.
   if (!hasFindings) {
     if (!stale && needrestartNote) {
-      return (
-        <div className="flex items-start gap-3 px-4 py-3 mb-6 rounded-xl border border-border bg-slate-50 dark:bg-slate-800/40 text-slate-600 dark:text-slate-300 text-sm">
-          <svg className="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={WARNING_ICON_PATH} />
-          </svg>
-          <p className="min-w-0 flex-1">{needrestartNote}</p>
-        </div>
-      );
+      return <BannerContent icon="warning"><p>{needrestartNote}</p></BannerContent>;
     }
     // Every listed service restarted, but the check afterwards did not finish:
     // the host may still need restarts, so ask for a refresh instead of hiding.
-    // Not dismissable: it explains why restarts are blocked until the refresh.
     if (!stale) return null;
     return (
-      <div className="flex items-start gap-3 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-sm">
-        <svg className="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={WARNING_ICON_PATH} />
-        </svg>
-        <div className="min-w-0 flex-1">
-          <p className="font-medium">{t("pages.systemDetail.serviceRestart.staleTitle")}</p>
-          <p className="mt-1 text-amber-700 dark:text-amber-400">{t("pages.systemDetail.serviceRestart.staleDescription")}</p>
-        </div>
-      </div>
+      <BannerContent icon="warning" title={t("pages.systemDetail.serviceRestart.staleTitle")}>
+        <p>{t("pages.systemDetail.serviceRestart.staleDescription")}</p>
+      </BannerContent>
     );
   }
 
@@ -206,24 +226,14 @@ export function ServiceRestartPanel({
     saveSkipList(normalized.patterns);
   };
 
-  const highlighted = restartable.length > 0;
-  const tone = highlighted
-    ? "border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400"
-    : "border-border bg-slate-50 dark:bg-slate-800/40 text-slate-600 dark:text-slate-300";
-
   return (
-    <div className={`mb-6 rounded-xl border text-sm ${tone}`}>
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={WARNING_ICON_PATH} />
-        </svg>
-        <span className="font-medium">
-          {highlighted
-            ? t("pages.systemDetail.serviceRestart.title", { count: restartable.length })
-            : t("pages.systemDetail.serviceRestart.titleNoneRestartable")}
-        </span>
-        <span className="flex-1 min-w-[12rem] opacity-90">{t("pages.systemDetail.serviceRestart.description")}</span>
-        {!readOnly && (
+    <div className="text-sm">
+      <BannerContent
+        icon="warning"
+        title={restartable.length > 0
+          ? t("pages.systemDetail.serviceRestart.title", { count: restartable.length })
+          : t("pages.systemDetail.serviceRestart.titleNoneRestartable")}
+        actions={!readOnly && (
           <>
             <button
               onClick={openSkipList}
@@ -248,7 +258,9 @@ export function ServiceRestartPanel({
             )}
           </>
         )}
-      </div>
+      >
+        <p>{t("pages.systemDetail.serviceRestart.description")}</p>
+      </BannerContent>
 
       {restartableServices.length > 0 && (
         <ul className="border-t border-current/15 divide-y divide-current/10">
@@ -313,77 +325,83 @@ export function ServiceRestartPanel({
         </div>
       )}
 
-      <ConfirmDialog
-        open={confirmOpen}
-        onClose={() => setConfirmOpen(false)}
-        onConfirm={handleRestart}
-        title={t("pages.systemDetail.serviceRestart.confirmTitle")}
-        message={t("pages.systemDetail.serviceRestart.confirmMessage", {
-          count: selectedUnits.length,
-          systemName: system.name,
-        })}
-        confirmLabel={t("pages.systemDetail.serviceRestart.restart")}
-        danger
-        loading={restarting}
-      >
-        <ul className="max-h-48 overflow-y-auto rounded-lg border border-border px-3 py-2 font-mono text-xs space-y-0.5">
-          {selectedUnits.map((unit) => (
-            <li key={unit} className="flex items-center gap-2">
-              <span className="break-all">{unit}</span>
-              {isServiceSkipped(unit, skipPatterns) && (
-                <Badge variant="warning" small>{t("pages.systemDetail.serviceRestart.skipped")}</Badge>
-              )}
-            </li>
-          ))}
-        </ul>
-      </ConfirmDialog>
+      {/* Outside the panel, so an open dialog stays when the page shows another banner. */}
+      {(confirmOpen || skipListOpen) && createPortal(
+        <>
+          <ConfirmDialog
+            open={confirmOpen}
+            onClose={() => setConfirmOpen(false)}
+            onConfirm={handleRestart}
+            title={t("pages.systemDetail.serviceRestart.confirmTitle")}
+            message={t("pages.systemDetail.serviceRestart.confirmMessage", {
+              count: selectedUnits.length,
+              systemName: system.name,
+            })}
+            confirmLabel={t("pages.systemDetail.serviceRestart.restart")}
+            danger
+            loading={restarting}
+          >
+            <ul className="max-h-48 overflow-y-auto rounded-lg border border-border px-3 py-2 font-mono text-xs space-y-0.5">
+              {selectedUnits.map((unit) => (
+                <li key={unit} className="flex items-center gap-2">
+                  <span className="break-all">{unit}</span>
+                  {isServiceSkipped(unit, skipPatterns) && (
+                    <Badge variant="warning" small>{t("pages.systemDetail.serviceRestart.skipped")}</Badge>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </ConfirmDialog>
 
-      <Modal
-        open={skipListOpen}
-        onClose={() => setSkipListOpen(false)}
-        title={t("pages.systemDetail.serviceRestart.skipListTitle")}
-      >
-        <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
-          {t("pages.systemDetail.serviceRestart.skipListDescription")}
-        </p>
-        {system.serviceRestartSkipPatterns === null && (
-          <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-            {t("pages.systemDetail.serviceRestart.skipListUsingDefaults")}
-          </p>
-        )}
-        <textarea
-          value={skipListDraft}
-          onChange={(event) => setSkipListDraft(event.target.value)}
-          rows={12}
-          spellCheck={false}
-          className="w-full rounded-lg border border-border bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
-        />
-        <div className="mt-4 flex flex-wrap justify-end gap-3">
-          <button
-            onClick={() => {
-              setSkipListDraft(DEFAULT_SERVICE_RESTART_SKIP_PATTERNS.join("\n"));
-              saveSkipList(null);
-            }}
-            disabled={updateSkipPatterns.isPending}
-            className="mr-auto px-4 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+          <Modal
+            open={skipListOpen}
+            onClose={() => setSkipListOpen(false)}
+            title={t("pages.systemDetail.serviceRestart.skipListTitle")}
           >
-            {t("pages.systemDetail.serviceRestart.resetToDefaults")}
-          </button>
-          <button
-            onClick={() => setSkipListOpen(false)}
-            className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            onClick={handleSaveSkipList}
-            disabled={updateSkipPatterns.isPending}
-            className="px-4 py-2 text-sm rounded-lg text-white bg-blue-600 hover:bg-blue-700 transition-colors disabled:opacity-50"
-          >
-            {updateSkipPatterns.isPending ? <span className="spinner spinner-sm" /> : t("common.save")}
-          </button>
-        </div>
-      </Modal>
+            <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
+              {t("pages.systemDetail.serviceRestart.skipListDescription")}
+            </p>
+            {system.serviceRestartSkipPatterns === null && (
+              <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
+                {t("pages.systemDetail.serviceRestart.skipListUsingDefaults")}
+              </p>
+            )}
+            <textarea
+              value={skipListDraft}
+              onChange={(event) => setSkipListDraft(event.target.value)}
+              rows={12}
+              spellCheck={false}
+              className="w-full rounded-lg border border-border bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
+            />
+            <div className="mt-4 flex flex-wrap justify-end gap-3">
+              <button
+                onClick={() => {
+                  setSkipListDraft(DEFAULT_SERVICE_RESTART_SKIP_PATTERNS.join("\n"));
+                  saveSkipList(null);
+                }}
+                disabled={updateSkipPatterns.isPending}
+                className="mr-auto px-4 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+              >
+                {t("pages.systemDetail.serviceRestart.resetToDefaults")}
+              </button>
+              <button
+                onClick={() => setSkipListOpen(false)}
+                className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                onClick={handleSaveSkipList}
+                disabled={updateSkipPatterns.isPending}
+                className="px-4 py-2 text-sm rounded-lg text-white bg-blue-600 hover:bg-blue-700 transition-colors disabled:opacity-50"
+              >
+                {updateSkipPatterns.isPending ? <span className="spinner spinner-sm" /> : t("common.save")}
+              </button>
+            </div>
+          </Modal>
+        </>,
+        document.body,
+      )}
     </div>
   );
 }

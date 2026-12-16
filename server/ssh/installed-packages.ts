@@ -160,6 +160,16 @@ function parsePacmanPackages(stdout: string): InstalledPackage[] {
   return packages;
 }
 
+/**
+ * Reduce a `docker ps` or `podman ps` status to the state, such as "Running (healthy)"
+ * or "Exited (0)". The inventory is a snapshot, so a duration would soon be wrong.
+ */
+function containerState(status: string): string {
+  const up = /^Up\b[^(]*(\(.*\))?$/.exec(status);
+  if (up) return up[1] === "(Paused)" ? "Paused" : ["Running", up[1]].filter(Boolean).join(" ");
+  return status.replace(/^(\w+ \(-?\d+\)) .* ago\b/, "$1");
+}
+
 function containerInventory(engine: "docker" | "podman"): BuiltinInstalledPackageDefinition {
   // Split opening braces across shell quotes to avoid dashboard template expansion.
   const format = ["Names", "Image", "", "", "Status"]
@@ -167,7 +177,8 @@ function containerInventory(engine: "docker" | "podman"): BuiltinInstalledPackag
     .join("\t");
   return {
     command: `${engine} ps -a --format '${format}'`,
-    parse: stdout => parseTabularPackages(engine, stdout, { summaryIndex: 4 }),
+    parse: stdout => parseTabularPackages(engine, stdout, { summaryIndex: 4 })
+      .map(pkg => ({ ...pkg, summary: pkg.summary ? containerState(pkg.summary) : null })),
   };
 }
 

@@ -38,6 +38,11 @@ export function isRegistryRef(manager: string, key: string): boolean {
     && isRegistryHost(key.slice(REGISTRY_PREFIX.length));
 }
 
+/** Docker Hub checks the account name, so a token alone cannot sign in there. */
+export function registryNeedsUsername(host: string): boolean {
+  return /(^|\.)docker\.io(:|$)/.test(host);
+}
+
 export function containerConfig(value: unknown): ContainerConfig {
   const { watchtowerEnabled, watchtowerMinImageAgeDays } = (value ?? {}) as ContainerConfig;
   return {

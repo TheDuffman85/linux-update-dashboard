@@ -4,7 +4,7 @@ import {
   parsePackageManagerSecretRefs,
   type PackageManagerSecretRefs,
 } from "../package-manager-configs";
-import { isRegistryRef, REGISTRY_PREFIX } from "../../shared/containers";
+import { isRegistryRef, REGISTRY_PREFIX, registryNeedsUsername } from "../../shared/containers";
 import { getEncryptor } from "../security";
 import { SecretInput, type SecretEnvEntry } from "../ssh/secret-input";
 import { WATCHTOWER_CONFIG_VAR } from "../ssh/parsers/containers";
@@ -23,12 +23,43 @@ export interface SudoEnvKeepEntry {
   key: string;
 }
 
+// Docker rejects a login without a username. Registries that accept a token alone
+// ignore this value.
+const TOKEN_USERNAME = "token";
+const REGISTRY_TOKEN_ERROR = "Docker Hub needs a username, so assign a username/password credential with the token as the password";
+
 interface SecretRefSystem {
   pkgManagerSecretRefs?: string | null;
 }
 
 export function getSystemSecretRefs(system: SecretRefSystem | null | undefined): PackageManagerSecretRefs | null {
   return parsePackageManagerSecretRefs(system?.pkgManagerSecretRefs ?? null, listPackageManagerDefinitions());
+}
+
+function resolveRegistryLogin(host: string, id: number): { username: string; password: string } {
+  if (getCredentialRow(id)?.kind === "secret") {
+    if (registryNeedsUsername(host)) throw new Error(`Registry credential for ${host}: ${REGISTRY_TOKEN_ERROR}`);
+    let token: string | null;
+    try {
+      token = resolveSecretCredentialValue(id);
+    } catch {
+      throw new Error(`Registry credential for ${host} could not be decrypted`);
+    }
+    if (!token) throw new Error(`Invalid registry credential for ${host}`);
+    return { username: TOKEN_USERNAME, password: token };
+  }
+  const credential = resolveSystemCredential(id);
+  if (credential?.kind !== "usernamePassword" || !credential.encryptedPassword) {
+    throw new Error(`Invalid registry credential for ${host}`);
+  }
+  if (credential.username.includes(":")) {
+    throw new Error(`Registry credential for ${host}: ${REGISTRY_USERNAME_ERROR}`);
+  }
+  try {
+    return { username: credential.username, password: getEncryptor().decrypt(credential.encryptedPassword) };
+  } catch {
+    throw new Error(`Registry credential for ${host} could not be decrypted`);
+  }
 }
 
 /**
@@ -57,20 +88,8 @@ export function resolveSecretInput(
     for (const [key, id] of Object.entries(refs)) {
       if (!isRegistryRef(pkgManager, key)) continue;
       const host = key.slice(REGISTRY_PREFIX.length);
-      const credential = resolveSystemCredential(id);
-      if (credential?.kind !== "usernamePassword" || !credential.encryptedPassword) {
-        throw new Error(`Invalid registry credential for ${host}`);
-      }
-      if (credential.username.includes(":")) {
-        throw new Error(`Registry credential for ${host}: ${REGISTRY_USERNAME_ERROR}`);
-      }
-      let password: string;
-      try {
-        password = getEncryptor().decrypt(credential.encryptedPassword);
-      } catch {
-        throw new Error(`Registry credential for ${host} could not be decrypted`);
-      }
-      const auth = Buffer.from(`${credential.username}:${password}`).toString("base64");
+      const { username, password } = resolveRegistryLogin(host, id);
+      const auth = Buffer.from(`${username}:${password}`).toString("base64");
       auths[host === "docker.io" ? "https://index.docker.io/v1/" : host] = { auth };
       redactions.push(auth, password);
     }
@@ -128,7 +147,12 @@ export function validateSecretRefCredentials(refs: PackageManagerSecretRefs | nu
       const row = getCredentialRow(id);
       if (!row) return `Secret credential ${id} does not exist`;
       if (isRegistryRef(manager, key)) {
-        if (row.kind !== "usernamePassword") return `Registry credential ${id} must be a username/password credential`;
+        if (row.kind === "secret") {
+          if (registryNeedsUsername(key.slice(REGISTRY_PREFIX.length))) return `Registry credential ${id}: ${REGISTRY_TOKEN_ERROR}`;
+          if (!parseCredentialPayload(row.payload).value) return `Invalid registry credential ${id}`;
+          continue;
+        }
+        if (row.kind !== "usernamePassword") return `Registry credential ${id} must be a username/password or secret credential`;
         const { username, password } = parseCredentialPayload(row.payload);
         if (username?.includes(":")) return `Registry credential ${id}: ${REGISTRY_USERNAME_ERROR}`;
         if (!username || !password) return `Invalid registry credential ${id}`;

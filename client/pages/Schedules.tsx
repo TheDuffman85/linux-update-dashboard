@@ -1,7 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import Sortable from "sortablejs";
-import { SearchField } from "../components/SearchField";
-import { filterBySearch } from "../lib/list-search";
+import { useEffect, useMemo, useState } from "react";
+import { SortableList } from "../components/SortableList";
 import { Cron } from "croner";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Layout } from "../components/Layout";
@@ -74,14 +72,6 @@ const CRON_PRESETS: { label: string; labelKey: string; value: string }[] = [
 ];
 
 type Translate = ReturnType<typeof useI18n>["t"];
-
-function moveSchedule<T>(items: T[], fromIndex: number, toIndex: number): T[] {
-  if (fromIndex === toIndex) return items;
-  const nextItems = [...items];
-  const [movedItem] = nextItems.splice(fromIndex, 1);
-  nextItems.splice(toIndex, 0, movedItem);
-  return nextItems;
-}
 
 function formatDate(
   value: string | null,
@@ -770,17 +760,6 @@ export default function Schedules() {
   const [duplicateSchedule, setDuplicateSchedule] = useState<Schedule | null>(null);
   const [editSchedule, setEditSchedule] = useState<Schedule | null>(null);
   const [deleteId, setDeleteId] = useState<number | null>(null);
-  const [search, setSearch] = useState("");
-  const searchActive = search.trim().length > 0;
-  const reorderDisabled = searchActive || reorderSchedules.isPending;
-  const [orderedSchedules, setOrderedSchedules] = useState<Schedule[]>([]);
-  const orderedSchedulesRef = useRef<Schedule[]>([]);
-  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
-  const sortableRef = useRef<Sortable | null>(null);
-
-  useEffect(() => {
-    setOrderedSchedules(schedules ?? []);
-  }, [schedules]);
 
   useEffect(() => {
     if (!editSchedule) return;
@@ -793,57 +772,6 @@ export default function Schedules() {
       setEditSchedule(refreshed);
     }
   }, [schedules, editSchedule]);
-
-  useEffect(() => {
-    orderedSchedulesRef.current = orderedSchedules;
-  }, [orderedSchedules]);
-
-  useEffect(() => {
-    const tbody = tbodyRef.current;
-    if (!tbody || orderedSchedules.length <= 1 || searchActive) {
-      sortableRef.current?.destroy();
-      sortableRef.current = null;
-      return;
-    }
-
-    sortableRef.current?.destroy();
-    sortableRef.current = new Sortable(tbody, {
-      disabled: reorderDisabled,
-      animation: 150,
-      handle: ".drag-handle",
-      ghostClass: "sortable-ghost",
-      chosenClass: "sortable-chosen",
-      onEnd: (evt) => {
-        if (reorderDisabled) return;
-        if (
-          evt.oldIndex === undefined ||
-          evt.newIndex === undefined ||
-          evt.oldIndex === evt.newIndex
-        ) {
-          return;
-        }
-
-        const previousSchedules = orderedSchedulesRef.current;
-        const nextSchedules = moveSchedule(previousSchedules, evt.oldIndex, evt.newIndex);
-        setOrderedSchedules(nextSchedules);
-        reorderSchedules.mutate(nextSchedules.map((schedule) => schedule.id), {
-          onError: (err) => {
-            setOrderedSchedules(previousSchedules);
-            addToast(err.message, "danger");
-          },
-        });
-      },
-    });
-
-    return () => {
-      sortableRef.current?.destroy();
-      sortableRef.current = null;
-    };
-  }, [orderedSchedules.length, searchActive, reorderDisabled, reorderSchedules, addToast]);
-
-  useEffect(() => {
-    sortableRef.current?.option("disabled", reorderDisabled);
-  }, [reorderDisabled]);
 
   const getSystemScopeLabel = (systemIds: number[] | null): string => {
     if (systemIds === null) return t("pages.schedules.all");
@@ -886,7 +814,7 @@ export default function Schedules() {
     return t("pages.schedules.countChannels", { count: names.length });
   };
 
-  const filteredItems = filterBySearch(orderedSchedules, search, (schedule) => [
+  const searchFields = (schedule: Schedule) => [
     schedule.name,
     t(TYPE_LABEL_KEYS[schedule.type]),
     getTargetLabel(schedule),
@@ -898,7 +826,7 @@ export default function Schedules() {
     schedule.lastRunStatus ? t(`pages.schedules.status.${schedule.lastRunStatus}`) : t("pages.schedules.none"),
     schedule.lastRunMessage,
     t(schedule.enabled ? "pages.schedules.enabled" : "common.disabled"),
-  ]);
+  ];
 
   const handleCreate = (data: ScheduleFormData) => {
     createSchedule.mutate(data, {
@@ -960,149 +888,85 @@ export default function Schedules() {
           <span className="spinner !w-6 !h-6 text-blue-500" />
         </div>
       ) : schedules && schedules.length > 0 ? (
-        <>
-          <div className="mb-4">
-            <SearchField value={search} onChange={setSearch} label={t("pages.schedules.search")} clearLabel={t("pages.schedules.clearSearch")} />
-          </div>
-        <div className="bg-white dark:bg-slate-800 rounded-xl border border-border overflow-x-auto overflow-y-hidden">
-          <table className="min-w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs text-slate-500 dark:text-slate-400 uppercase tracking-wide">
-                <th className="px-4 py-3">{t("pages.schedules.name")}</th>
-                <th className="px-4 py-3">{t("pages.schedules.type")}</th>
-                <th className="px-4 py-3 hidden md:table-cell">{t("pages.schedules.targets")}</th>
-                <th className="px-4 py-3 hidden lg:table-cell">{t("pages.schedules.schedule")}</th>
-                <th className="px-4 py-3 hidden xl:table-cell">{t("pages.schedules.lastRun")}</th>
-                <th className="px-4 py-3">{t("pages.schedules.enabled")}</th>
-                <th className="px-4 py-3 text-right">{t("pages.schedules.actions")}</th>
-              </tr>
-            </thead>
-            <tbody ref={tbodyRef}>
-              {filteredItems.length === 0 && (
-                <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">{t("pages.schedules.noMatches")}</td></tr>
-              )}
-              {filteredItems.map((schedule) => (
-                <tr
-                  key={schedule.id}
-                  className="border-b border-border last:border-0 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors"
-                >
-                  <td className="px-4 py-3">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <span
-                        className={`drag-handle shrink-0 rounded-md p-1 text-slate-400 transition-colors ${
-                          reorderDisabled || orderedSchedules.length < 2
-                            ? "cursor-not-allowed opacity-40"
-                            : "cursor-grab hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700"
-                        }`}
-                        aria-disabled={reorderDisabled || orderedSchedules.length < 2}
-                        title={searchActive ? undefined : t("pages.schedules.dragToReorder")}
-                        aria-label={t("pages.schedules.dragToReorderName", { name: schedule.name })}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" />
-                        </svg>
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">{schedule.name}</div>
-                        {schedule.lastRunMessage && (
-                          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                            {schedule.lastRunMessage}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                    {t(TYPE_LABEL_KEYS[schedule.type])}
-                  </td>
-                  <td className="px-4 py-3 hidden md:table-cell text-slate-500 dark:text-slate-400">
-                    <span className="block max-w-md truncate" title={getTargetLabel(schedule)}>
-                      {getTargetLabel(schedule)}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 hidden lg:table-cell text-slate-500 dark:text-slate-400">
-                    <div>
-                      <div>
-                        {describeSchedule(
-                          schedule,
-                          t,
-                          language,
-                          resolvedTimeFormat === "24h",
-                          actionNames,
-                        )}
-                      </div>
-                      {(() => {
-                        const cron = getScheduleCron(schedule);
-                        return cron ? <ScheduleMinimumWarning cron={cron} /> : null;
-                      })()}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 hidden xl:table-cell">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2 py-0.5 rounded-full text-xs ${statusClass(schedule.lastRunStatus)}`}>
-                        {schedule.lastRunStatus
-                          ? t(`pages.schedules.status.${schedule.lastRunStatus}`)
-                          : t("pages.schedules.none")}
-                      </span>
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {formatDate(schedule.lastRunAt, t, formatDateTime)}
-                      </span>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <button
-                      onClick={() => handleToggleEnabled(schedule)}
-                      className={`relative w-9 h-5 rounded-full transition-colors ${
-                        schedule.enabled ? "bg-blue-500" : "bg-slate-300 dark:bg-slate-600"
-                      }`}
-                    >
-                      <span
-                        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                          schedule.enabled ? "translate-x-4" : ""
-                        }`}
-                      />
-                    </button>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-1">
-                      <button
-                        onClick={() => {
-                          setDuplicateSchedule(schedule);
-                          setShowForm(true);
-                        }}
-                        className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                        title={t("pages.schedules.copySchedule")}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                        </svg>
-                      </button>
-                      <button
-                        onClick={() => setEditSchedule(schedule)}
-                        className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                        title={t("pages.schedules.editSchedule")}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                        </svg>
-                      </button>
-                      <button
-                        onClick={() => setDeleteId(schedule.id)}
-                        className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500 transition-colors"
-                        title={t("pages.schedules.deleteSchedule")}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                        </svg>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        </>
+        <SortableList
+          page="schedules"
+          items={schedules}
+          reorder={reorderSchedules}
+          searchFields={searchFields}
+          typeLabel={(schedule) => t(TYPE_LABEL_KEYS[schedule.type])}
+          subtitle={(schedule) => schedule.lastRunMessage}
+          details={[
+            {
+              label: t("pages.schedules.targets"),
+              listClassName: "hidden md:table-cell",
+              render: getTargetLabel,
+            },
+            {
+              label: t("pages.schedules.schedule"),
+              listClassName: "hidden lg:table-cell",
+              render: (schedule) => {
+                const cron = getScheduleCron(schedule);
+                return (
+                  <>
+                    {describeSchedule(schedule, t, language, resolvedTimeFormat === "24h", actionNames)}
+                    {cron && <ScheduleMinimumWarning cron={cron} />}
+                  </>
+                );
+              },
+            },
+            {
+              label: t("pages.schedules.lastRun"),
+              listClassName: "hidden xl:table-cell",
+              render: (schedule) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2 py-0.5 rounded-full text-xs ${statusClass(schedule.lastRunStatus)}`}>
+                    {schedule.lastRunStatus
+                      ? t(`pages.schedules.status.${schedule.lastRunStatus}`)
+                      : t("pages.schedules.none")}
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {formatDate(schedule.lastRunAt, t, formatDateTime)}
+                  </span>
+                </div>
+              ),
+            },
+          ]}
+          onToggleEnabled={handleToggleEnabled}
+          actions={(schedule) => (
+            <>
+              <button
+                onClick={() => {
+                  setDuplicateSchedule(schedule);
+                  setShowForm(true);
+                }}
+                className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                title={t("pages.schedules.copySchedule")}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                </svg>
+              </button>
+              <button
+                onClick={() => setEditSchedule(schedule)}
+                className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                title={t("pages.schedules.editSchedule")}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                </svg>
+              </button>
+              <button
+                onClick={() => setDeleteId(schedule.id)}
+                className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500 transition-colors"
+                title={t("pages.schedules.deleteSchedule")}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+              </button>
+            </>
+          )}
+        />
       ) : (
         <div className="text-center py-16">
           <p className="text-slate-500 dark:text-slate-400 mb-4">

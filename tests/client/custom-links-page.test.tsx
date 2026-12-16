@@ -64,7 +64,8 @@ describe("Custom links page", () => {
     expect(html).toContain("1 system");
     expect(html).toContain('aria-label="Stop offering Grafana on all systems"');
     expect(html).toContain('aria-label="Offer SSH on all systems"');
-    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(html).toMatch(/aria-label="Stop offering Grafana on all systems" aria-pressed="true"/);
+    expect(html).toMatch(/aria-label="Offer SSH on all systems" aria-pressed="false"/);
     expect(html).toContain("Offered on a, b");
   });
 
@@ -78,6 +79,30 @@ describe("Custom links page", () => {
     expect(html).toContain('aria-label="Drag to reorder Zabbix"');
     expect(html).toContain('aria-label="Drag to reorder Grafana"');
     expect(html).not.toContain('aria-disabled="true"');
+  });
+
+  test("defaults to list view and restores the grid preference", () => {
+    mockUseCustomLinks.mockReturnValue({
+      isLoading: false,
+      data: [link({ id: 1, description: "Host metrics" }), link({ id: 2, name: "Zabbix" })],
+    });
+    const list = renderToStaticMarkup(<CustomLinks />);
+    expect(list).toContain('aria-label="List view" aria-pressed="true"');
+    expect(list).toContain("<table");
+    vi.stubGlobal("window", {
+      localStorage: { getItem: (key: string) => key === "ludash.customLinks.grid-view" ? "true" : null },
+    });
+    try {
+      const grid = renderToStaticMarkup(<CustomLinks />);
+      expect(grid).toContain('aria-label="Grid view" aria-pressed="true"');
+      expect(grid).not.toContain("<table");
+      expect(grid.match(/<article/g)).toHaveLength(2);
+      expect(grid).toContain("Host metrics");
+      expect(grid).toContain("https://grafana/d?host={{hostname}}");
+      expect(grid).toContain('aria-label="Edit Zabbix"');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test("cannot drag a single link", () => {

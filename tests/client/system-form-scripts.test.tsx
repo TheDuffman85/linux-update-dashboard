@@ -192,21 +192,27 @@ describe("system package manager and script dialogs", () => {
     });
   });
 
-  test("shows assigned username/password credentials and filters out keys and secrets", () => {
+  test("shows assigned registry credentials and filters out SSH keys", () => {
     mockUseCredentials.mockReturnValue({ data: [
       { id: 1, name: "Robot token", kind: "usernamePassword" },
       { id: 2, name: "SSH key", kind: "sshKey" },
       { id: 3, name: "Secret value", kind: "secret" },
     ] });
-    const html = renderToStaticMarkup(<SystemPackageManagersForm
+    const form = (refs: Record<string, number>) => renderToStaticMarkup(<SystemPackageManagersForm
       system={{ ...managers({ detectedPkgManagers: ["podman"], pkgManagerConfigs: { podman: { watchtowerEnabled: true } } }),
-        pkgManagerSecretRefs: { podman: { "registry:ghcr.io": 1 } } }}
+        pkgManagerSecretRefs: { podman: refs } }}
       onSubmit={vi.fn()} onCancel={vi.fn()}
     />);
+    const html = form({ "registry:ghcr.io": 1 });
     expect(html).toContain('value="ghcr.io"');
     expect(html).toMatch(/<option[^>]*selected[^>]*>Robot token/);
     expect(html).toContain("New Credential");
-    expect(html).not.toMatch(/SSH key|Secret value/);
+    expect(html).not.toContain("SSH key");
+    expect(form({ "registry:ghcr.io": 3 })).toMatch(/<option[^>]*selected[^>]*>Secret value/);
+    expect(form({ "registry:ghcr.io": 3 })).not.toContain("Docker Hub needs a username");
+    const hub = form({ "registry:docker.io": 3 });
+    expect(hub).toMatch(/<option[^>]*disabled[^>]*>Secret value/);
+    expect(hub).toContain("Docker Hub needs a username");
   });
 
   test("shows engine-specific access guidance only for failed probes", () => {

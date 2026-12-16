@@ -14,6 +14,11 @@ describe("theme preference", () => {
     expect(resolveThemePreference()).toBe(stored);
   });
 
+  test.each(["light", "dark"])("follows the system when signed out, even with a legacy %s setting", (stored) => {
+    vi.stubGlobal("localStorage", { getItem: () => stored });
+    expect(resolveThemePreference(undefined, true)).toBe("system");
+  });
+
   test("follows the system when storage is empty, invalid or unavailable", () => {
     for (const stored of [null, "solarized"]) {
       vi.stubGlobal("localStorage", { getItem: () => stored });

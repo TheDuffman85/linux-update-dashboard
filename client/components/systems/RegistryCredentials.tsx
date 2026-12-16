@@ -1,10 +1,16 @@
-import { isRegistryHost, isRegistryRef, REGISTRY_PREFIX, type ContainerEngine } from "../../../shared/containers";
-import type { CredentialSummary } from "../../lib/credentials";
+import { isRegistryHost, isRegistryRef, REGISTRY_PREFIX, registryNeedsUsername, type ContainerEngine } from "../../../shared/containers";
+import type { CredentialKind, CredentialSummary } from "../../lib/credentials";
+import { CREDENTIAL_KIND_LABEL_KEYS } from "../../lib/credential-form";
 import { useI18n } from "../../lib/i18n";
 
 export interface RegistryLogin {
   host: string;
   credentialId: number;
+}
+
+/** A secret holds only a token, which is not enough for every registry. */
+export function registryCredentialKinds(host: string): CredentialKind[] {
+  return registryNeedsUsername(host) ? ["usernamePassword"] : ["usernamePassword", "secret"];
 }
 
 export function registryLogins(engine: ContainerEngine, refs: Record<string, number> = {}): RegistryLogin[] {
@@ -31,7 +37,7 @@ export function RegistryCredentials({ rows, credentials, onChange, onCreate }: {
   onCreate: (index: number) => void;
 }) {
   const { t } = useI18n();
-  const choices = credentials.filter(item => item.kind === "usernamePassword");
+  const choices = credentials.filter(item => item.kind === "usernamePassword" || item.kind === "secret");
   const inputClass = "min-w-0 w-full px-2 py-1.5 rounded-lg border border-border bg-white dark:bg-slate-900 text-sm";
   const update = (index: number, patch: Partial<RegistryLogin>) =>
     onChange(rows.map((row, i) => i === index ? { ...row, ...patch } : row));
@@ -40,8 +46,10 @@ export function RegistryCredentials({ rows, credentials, onChange, onCreate }: {
     <fieldset className="ms-6 min-w-0 space-y-2">
       <legend className="text-sm text-slate-700 dark:text-slate-200">{t("components.systemForm.registryCredentials")}</legend>
       <p className="text-xs text-slate-500 dark:text-slate-400">{t("components.systemForm.registryHint")}</p>
-      {rows.map(({ host, credentialId }, index) => (
-        <div key={index} className="grid gap-2 rounded-lg border border-border p-2 sm:grid-cols-2">
+      {rows.map(({ host, credentialId }, index) => {
+        const kinds = registryCredentialKinds(host);
+        const selected = choices.find(item => item.id === credentialId);
+        return <div key={index} className="grid gap-2 rounded-lg border border-border p-2 sm:grid-cols-2">
           <input
             aria-label={t("components.systemForm.registryHost")}
             dir="ltr"
@@ -59,11 +67,20 @@ export function RegistryCredentials({ rows, credentials, onChange, onCreate }: {
             required
           >
             <option value="">{t("components.systemForm.selectCredential")}</option>
-            {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            {credentialId > 0 && !choices.some(item => item.id === credentialId) && (
+            {choices.map(item => (
+              <option key={item.id} value={item.id} disabled={!kinds.includes(item.kind)}>
+                {item.name} ({t(CREDENTIAL_KIND_LABEL_KEYS[item.kind])})
+              </option>
+            ))}
+            {credentialId > 0 && !selected && (
               <option value={credentialId}>#{credentialId}</option>
             )}
           </select>
+          {selected && !kinds.includes(selected.kind) && (
+            <p role="alert" className="text-xs text-amber-700 dark:text-amber-400 sm:col-span-2">
+              {t("components.systemForm.registryNeedsUsername")}
+            </p>
+          )}
           <div className="flex items-center justify-between gap-2 text-xs sm:col-span-2">
             <button type="button" className="text-blue-600 dark:text-blue-400 hover:underline" onClick={() => onCreate(index)}>
               {t("components.systemForm.newCredential")}
@@ -72,8 +89,8 @@ export function RegistryCredentials({ rows, credentials, onChange, onCreate }: {
               {t("components.systemPackageManagers.remove")}
             </button>
           </div>
-        </div>
-      ))}
+        </div>;
+      })}
       <button type="button" className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-700"
         onClick={() => onChange([...rows, { host: "", credentialId: 0 }])}>
         {t("components.systemForm.addRegistry")}

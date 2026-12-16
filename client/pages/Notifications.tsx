@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import Sortable from "sortablejs";
-import { SearchField } from "../components/SearchField";
-import { filterBySearch } from "../lib/list-search";
+import { useEffect, useState } from "react";
+import { SortableList } from "../components/SortableList";
 import { Cron } from "croner";
 import { Layout } from "../components/Layout";
 import { Modal } from "../components/Modal";
@@ -154,15 +152,6 @@ const SCHEDULE_PRESETS: { labelKey: string; value: string }[] = [
 ];
 
 type Translate = ReturnType<typeof useI18n>["t"];
-
-function moveNotification<T>(items: T[], fromIndex: number, toIndex: number): T[] {
-  if (fromIndex === toIndex) return items;
-
-  const nextItems = [...items];
-  const [movedItem] = nextItems.splice(fromIndex, 1);
-  nextItems.splice(toIndex, 0, movedItem);
-  return nextItems;
-}
 
 function readString(config: NotificationConfig, key: string, fallback = ""): string {
   const value = config[key];
@@ -2122,17 +2111,6 @@ export default function Notifications() {
   const [editChannel, setEditChannel] = useState<NotificationChannel | null>(null);
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const [resetDedupeId, setResetDedupeId] = useState<number | null>(null);
-  const [search, setSearch] = useState("");
-  const searchActive = search.trim().length > 0;
-  const reorderDisabled = searchActive || reorderNotifications.isPending;
-  const [orderedChannels, setOrderedChannels] = useState<NotificationChannel[]>([]);
-  const orderedChannelsRef = useRef<NotificationChannel[]>([]);
-  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
-  const sortableRef = useRef<Sortable | null>(null);
-
-  useEffect(() => {
-    setOrderedChannels(channels ?? []);
-  }, [channels]);
 
   useEffect(() => {
     if (!editChannel) return;
@@ -2145,58 +2123,6 @@ export default function Notifications() {
       setEditChannel(refreshed);
     }
   }, [channels, editChannel]);
-
-  useEffect(() => {
-    orderedChannelsRef.current = orderedChannels;
-  }, [orderedChannels]);
-
-  useEffect(() => {
-    const tbody = tbodyRef.current;
-    if (!tbody || orderedChannels.length <= 1 || searchActive) {
-      sortableRef.current?.destroy();
-      sortableRef.current = null;
-      return;
-    }
-
-    sortableRef.current?.destroy();
-    sortableRef.current = new Sortable(tbody, {
-      disabled: reorderDisabled,
-      animation: 150,
-      handle: ".drag-handle",
-      ghostClass: "sortable-ghost",
-      chosenClass: "sortable-chosen",
-      onEnd: (evt) => {
-        if (reorderDisabled) return;
-        if (
-          evt.oldIndex === undefined ||
-          evt.newIndex === undefined ||
-          evt.oldIndex === evt.newIndex
-        ) {
-          return;
-        }
-
-        const previousChannels = orderedChannelsRef.current;
-        const nextChannels = moveNotification(previousChannels, evt.oldIndex, evt.newIndex);
-
-        setOrderedChannels(nextChannels);
-        reorderNotifications.mutate(nextChannels.map((channel) => channel.id), {
-          onError: (err) => {
-            setOrderedChannels(previousChannels);
-            addToast(err.message, "danger");
-          },
-        });
-      },
-    });
-
-    return () => {
-      sortableRef.current?.destroy();
-      sortableRef.current = null;
-    };
-  }, [orderedChannels.length, searchActive, reorderDisabled, reorderNotifications, addToast]);
-
-  useEffect(() => {
-    sortableRef.current?.option("disabled", reorderDisabled);
-  }, [reorderDisabled]);
 
   const handleCreate = (data: {
     name: string;
@@ -2316,7 +2242,7 @@ export default function Notifications() {
   const canResetUpdateDedupe = (channel: NotificationChannel): boolean =>
     channel.notifyOn.includes("updates");
 
-  const filteredItems = filterBySearch(orderedChannels, search, (channel) => [
+  const searchFields = (channel: NotificationChannel) => [
     channel.name,
     TYPE_LABELS[channel.type] ? t(TYPE_LABELS[channel.type]) : channel.type,
     getEventLabel(channel),
@@ -2330,7 +2256,7 @@ export default function Notifications() {
     channel.lastDeliveryStatus,
     channel.lastDeliveryMessage,
     t(channel.enabled ? "pages.notifications.enabled" : "common.disabled"),
-  ]);
+  ];
 
   return (
     <Layout
@@ -2349,169 +2275,107 @@ export default function Notifications() {
           <span className="spinner !w-6 !h-6 text-blue-500" />
         </div>
       ) : channels && channels.length > 0 ? (
-        <>
-          <div className="mb-4">
-            <SearchField value={search} onChange={setSearch} label={t("pages.notifications.search")} clearLabel={t("pages.notifications.clearSearch")} />
-          </div>
-        <div className="bg-white dark:bg-slate-800 rounded-xl border border-border overflow-x-auto overflow-y-hidden">
-          <table className="min-w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs text-slate-500 dark:text-slate-400 uppercase tracking-wide">
-                <th className="px-4 py-3">{t("pages.notifications.name")}</th>
-                <th className="px-4 py-3">{t("pages.notifications.type")}</th>
-                <th className="px-4 py-3 hidden sm:table-cell">{t("pages.notifications.events")}</th>
-                <th className="px-4 py-3 hidden md:table-cell">{t("pages.notifications.systems")}</th>
-                <th className="px-4 py-3 hidden lg:table-cell">{t("pages.notifications.delivery")}</th>
-                <th className="px-4 py-3">{t("pages.notifications.enabled")}</th>
-                <th className="px-4 py-3 text-right">{t("pages.notifications.actions")}</th>
-              </tr>
-            </thead>
-            <tbody ref={tbodyRef}>
-              {filteredItems.length === 0 && (
-                <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">{t("pages.notifications.noMatches")}</td></tr>
-              )}
-              {filteredItems.map((channel) => (
-                <tr
-                  key={channel.id}
-                  className="border-b border-border last:border-0 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors"
-                >
-                  <td className="px-4 py-3">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <span
-                        className={`drag-handle shrink-0 rounded-md p-1 text-slate-400 transition-colors ${
-                          reorderDisabled || orderedChannels.length < 2
-                            ? "cursor-not-allowed opacity-40"
-                            : "cursor-grab hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700"
-                        }`}
-                        aria-disabled={reorderDisabled || orderedChannels.length < 2}
-                        title={searchActive ? undefined : t("pages.notifications.dragToReorder")}
-                        aria-label={t("pages.notifications.dragToReorderName", { name: channel.name })}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" />
-                        </svg>
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">{channel.name}</div>
-                        <TelegramIssueHint channel={channel} />
-                        {describeDelivery(channel, formatDateTime) && (
-                          <div
-                            className="max-w-md truncate text-xs text-slate-500 dark:text-slate-400"
-                            title={describeDelivery(channel, formatDateTime) ?? undefined}
-                          >
-                            {t("pages.notifications.lastDeliveryDelivery", {
-                              delivery: describeDelivery(channel, formatDateTime) ?? "",
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                    {TYPE_LABELS[channel.type] ? t(TYPE_LABELS[channel.type]) : channel.type}
-                  </td>
-                  <td className="px-4 py-3 hidden sm:table-cell text-slate-500 dark:text-slate-400">
-                    <span className="block max-w-md truncate" title={getEventLabel(channel)}>
-                      {getEventLabel(channel)}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 hidden md:table-cell text-slate-500 dark:text-slate-400">
-                    <span className="block max-w-md truncate" title={getSystemScopeLabel(channel.systemIds)}>
-                      {getSystemScopeLabel(channel.systemIds)}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 hidden lg:table-cell text-slate-500 dark:text-slate-400">
-                    <span className="block max-w-md truncate" title={describeNotificationSchedule(channel, t)}>
-                      {describeNotificationSchedule(channel, t)}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <button
-                      onClick={() => handleToggleEnabled(channel)}
-                      className={`relative w-9 h-5 rounded-full transition-colors ${
-                        channel.enabled ? "bg-blue-500" : "bg-slate-300 dark:bg-slate-600"
-                      }`}
-                    >
-                      <span
-                        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                          channel.enabled ? "translate-x-4" : ""
-                        }`}
-                      />
-                    </button>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-1">
-                      <button
-                        onClick={() => handleTest(channel.id)}
-                        disabled={testNotification.isPending}
-                        className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                        title={t("pages.notifications.sendTestNotification")}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                        </svg>
-                      </button>
-                      <button
-                        onClick={() => setResetDedupeId(channel.id)}
-                        disabled={!canResetUpdateDedupe(channel) || resetNotificationUpdateDedupe.isPending}
-                        className={`p-1.5 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                          canResetUpdateDedupe(channel)
-                            ? "hover:bg-slate-100 dark:hover:bg-slate-700"
-                            : "text-slate-400 dark:text-slate-500"
-                        }`}
-                        title={
-                          canResetUpdateDedupe(channel)
-                            ? t("pages.notifications.resetUpdateDedupe")
-                            : t("pages.notifications.updateDedupeResetIsOnlyAvailableForChannels")
-                        }
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={1.8}
-                            d="M3 12a9 9 0 0115.3-6.364M18.3 5.636H14.5V1.8M21 12a9 9 0 01-15.3 6.364M5.7 18.364h3.8V22.2"
-                          />
-                        </svg>
-                      </button>
-                      <button
-                        onClick={() => {
-                          setDuplicateChannel(channel);
-                          setShowForm(true);
-                        }}
-                        className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                        title={t("pages.notifications.copyNotification")}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                        </svg>
-                      </button>
-                      <button
-                        onClick={() => setEditChannel(channel)}
-                        className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                        title={t("pages.notifications.editNotification")}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                        </svg>
-                      </button>
-                      <button
-                        onClick={() => setDeleteId(channel.id)}
-                        className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500 transition-colors"
-                        title={t("pages.notifications.deleteNotification")}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                        </svg>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        </>
+        <SortableList
+          page="notifications"
+          items={channels}
+          reorder={reorderNotifications}
+          searchFields={searchFields}
+          typeLabel={(channel) => TYPE_LABELS[channel.type] ? t(TYPE_LABELS[channel.type]) : channel.type}
+          subtitle={(channel) => {
+            const delivery = describeDelivery(channel, formatDateTime);
+            return (
+              <>
+                <TelegramIssueHint channel={channel} />
+                {delivery && <span title={delivery}>{t("pages.notifications.lastDeliveryDelivery", { delivery })}</span>}
+              </>
+            );
+          }}
+          details={[
+            {
+              label: t("pages.notifications.events"),
+              listClassName: "hidden sm:table-cell",
+              render: getEventLabel,
+            },
+            {
+              label: t("pages.notifications.systems"),
+              listClassName: "hidden md:table-cell",
+              render: (channel) => getSystemScopeLabel(channel.systemIds),
+            },
+            {
+              label: t("pages.notifications.delivery"),
+              listClassName: "hidden lg:table-cell",
+              render: (channel) => describeNotificationSchedule(channel, t),
+            },
+          ]}
+          onToggleEnabled={handleToggleEnabled}
+          actions={(channel) => (
+            <>
+              <button
+                onClick={() => handleTest(channel.id)}
+                disabled={testNotification.isPending}
+                className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                title={t("pages.notifications.sendTestNotification")}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+                </svg>
+              </button>
+              <button
+                onClick={() => setResetDedupeId(channel.id)}
+                disabled={!canResetUpdateDedupe(channel) || resetNotificationUpdateDedupe.isPending}
+                className={`p-1.5 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                  canResetUpdateDedupe(channel)
+                    ? "hover:bg-slate-100 dark:hover:bg-slate-700"
+                    : "text-slate-400 dark:text-slate-500"
+                }`}
+                title={
+                  canResetUpdateDedupe(channel)
+                    ? t("pages.notifications.resetUpdateDedupe")
+                    : t("pages.notifications.updateDedupeResetIsOnlyAvailableForChannels")
+                }
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={1.8}
+                    d="M3 12a9 9 0 0115.3-6.364M18.3 5.636H14.5V1.8M21 12a9 9 0 01-15.3 6.364M5.7 18.364h3.8V22.2"
+                  />
+                </svg>
+              </button>
+              <button
+                onClick={() => {
+                  setDuplicateChannel(channel);
+                  setShowForm(true);
+                }}
+                className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                title={t("pages.notifications.copyNotification")}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                </svg>
+              </button>
+              <button
+                onClick={() => setEditChannel(channel)}
+                className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                title={t("pages.notifications.editNotification")}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                </svg>
+              </button>
+              <button
+                onClick={() => setDeleteId(channel.id)}
+                className="p-1.5 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500 transition-colors"
+                title={t("pages.notifications.deleteNotification")}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+              </button>
+            </>
+          )}
+        />
       ) : (
         <div className="text-center py-16">
           <p className="text-slate-500 dark:text-slate-400 mb-4">

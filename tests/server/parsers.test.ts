@@ -15,6 +15,24 @@ import {
 
 describe("installed package parsers", () => {
   test.each([
+    ["Up 2 hours", "Running"],
+    ["Up About a minute (healthy)", "Running (healthy)"],
+    ["Up 5 seconds (health: starting)", "Running (health: starting)"],
+    ["Up 3 days (Paused)", "Paused"],
+    ["Exited (137) About an hour ago", "Exited (137)"],
+    ["Exited (-1) 2 days ago (unhealthy)", "Exited (-1) (unhealthy)"],
+    ["Restarting (1) Less than a second ago", "Restarting (1)"],
+    ["Created", "Created"],
+    ["", null],
+  ])("keeps the container state %j without its duration", (status, summary) => {
+    for (const engine of ["docker", "podman"]) {
+      expect(parseBuiltinInstalledPackages(engine, `web\tnginx:stable\t\t\t${status}\n`)).toMatchObject([
+        { packageName: "web", currentVersion: "nginx:stable", summary },
+      ]);
+    }
+  });
+
+  test.each([
     {
       manager: "apt",
       output: "curl\t8.0-1\tamd64\nmalformed\n",
