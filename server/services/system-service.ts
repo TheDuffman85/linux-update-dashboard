@@ -2606,6 +2606,20 @@ export function listSystemsUsingProxyJump(systemId: number): Array<{ id: number;
     .all();
 }
 
+/**
+ * The systems reached through this one, directly or over further hops, that do not verify
+ * host keys. Whoever controls this system's connection could answer in their place.
+ */
+export function listUnverifiedSystemsBehind(systemId: number) {
+  const rows = getDb().select().from(systems).all();
+  const behind = new Set([systemId]);
+  for (const id of behind) {
+    for (const row of rows) if (row.proxyJumpSystemId === id) behind.add(row.id);
+  }
+  behind.delete(systemId);
+  return rows.filter((row) => behind.has(row.id) && row.hostKeyVerificationEnabled === 0);
+}
+
 export function validateProxyJumpConfiguration(
   proxyJumpSystemId: number | null,
   systemId?: number

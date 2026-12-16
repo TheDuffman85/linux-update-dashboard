@@ -13,7 +13,7 @@ import {
   useUpdateCredential,
   useDeleteCredential,
   useReorderCredentials,
-  type CredentialKind,
+  type CredentialInput,
   type CredentialSummary,
 } from "../lib/credentials";
 import { useI18n } from "../lib/i18n";
@@ -75,11 +75,7 @@ export default function Credentials() {
       : credential.references.map((reference) => reference.name)),
   ];
 
-  const handleCreate = (data: {
-    name: string;
-    kind: CredentialKind;
-    payload: Record<string, string>;
-  }) => {
+  const handleCreate = (data: CredentialInput) => {
     createCredential.mutate(data, {
       onSuccess: () => {
         setShowCreate(false);
@@ -89,17 +85,14 @@ export default function Credentials() {
     });
   };
 
-  const handleUpdate = (data: {
-    name: string;
-    kind: CredentialKind;
-    payload: Record<string, string>;
-  }) => {
+  const handleUpdate = (data: CredentialInput) => {
     if (editId === null) return;
     updateCredential.mutate(
       {
         id: editId,
         name: data.name,
         payload: data.payload,
+        apiAccess: data.apiAccess,
       },
       {
         onSuccess: () => {
@@ -147,6 +140,7 @@ export default function Credentials() {
           reorder={reorderCredentials}
           searchFields={searchFields}
           typeLabel={(credential) => t(CREDENTIAL_KIND_LABEL_KEYS[credential.kind])}
+          subtitle={(credential) => credential.apiAccess ? t("pages.credentials.apiAccess") : null}
           details={[
             {
               label: t("pages.credentials.references"),

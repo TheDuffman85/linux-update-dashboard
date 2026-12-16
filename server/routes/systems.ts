@@ -46,7 +46,7 @@ import {
   type DashboardGroupColor,
   isDashboardGroupColor,
 } from "../../shared/dashboard-group-colors";
-import { resolveSystemCredential } from "../services/credential-service";
+import { findCredentialClosedToApi, resolveSystemCredential } from "../services/credential-service";
 import { getActivityHistoryLimit, isCustomLinksEnabled } from "../services/settings-service";
 import {
   clearTrustChallenge,
@@ -111,6 +111,64 @@ function getApiTokenFieldDenial(
   }
   const field = FIELDS_CLOSED_TO_API_TOKENS.find((key) => body[key] !== undefined);
   return field ? `API tokens cannot set ${field}` : null;
+}
+
+type SystemRow = NonNullable<ReturnType<typeof systemService.getSystem>>;
+
+function listSecretRefIds(refs: PackageManagerSecretRefs | null | undefined): number[] {
+  return Object.values(refs ?? {}).flatMap((entries) => Object.values(entries));
+}
+
+/** The credentials the dashboard sends to a system or uses on it. */
+function listSystemCredentialIds(system: SystemRow | null | undefined): number[] {
+  if (!system) return [];
+  return [
+    ...(system.credentialId ? [system.credentialId] : []),
+    ...listSecretRefIds(getSystemSecretRefs(system)),
+  ];
+}
+
+/**
+ * Why an API token may not use these credentials, or null when it may. Each one must
+ * allow use by API, or a token could have the dashboard send it to a host of its choice.
+ */
+function getApiTokenCredentialDenial(c: Context<SystemsEnv>, credentialIds: number[]): string | null {
+  if (!isApiTokenRequest(c)) return null;
+  const id = findCredentialClosedToApi(credentialIds);
+  return id === null
+    ? null
+    : `Credential ${id} does not allow use by API. An administrator can allow it on the Credentials page.`;
+}
+
+/**
+ * The credentials an update needs to be allowed to use. Changing the connection needs all
+ * of them, before and after: the system's stored sudo password goes along too. Otherwise
+ * only newly assigned ones count, so a system can still be renamed.
+ */
+function listCredentialIdsForUpdate(
+  existing: SystemRow,
+  config: SystemConnectionConfig,
+  secretRefs: PackageManagerSecretRefs | null | undefined,
+  trustsNewHostKey: boolean,
+): number[] {
+  const before = listSystemCredentialIds(existing);
+  const after = [
+    config.credentialId,
+    ...listSecretRefIds(secretRefs === undefined ? getSystemSecretRefs(existing) : secretRefs),
+  ];
+  const connectionChanged =
+    trustsNewHostKey ||
+    config.hostname !== existing.hostname ||
+    config.port !== existing.port ||
+    config.credentialId !== existing.credentialId ||
+    (config.proxyJumpSystemId ?? null) !== existing.proxyJumpSystemId ||
+    (config.hostKeyVerificationEnabled === false && existing.hostKeyVerificationEnabled !== 0);
+  if (!connectionChanged) return after.filter((id) => !before.includes(id));
+  return [
+    ...before,
+    ...after,
+    ...systemService.listUnverifiedSystemsBehind(existing.id).flatMap(listSystemCredentialIds),
+  ];
 }
 
 function logApiTokenSystemChange(
@@ -1106,6 +1164,14 @@ systems.post("/", async (c) => {
     if (isApiTokenRequest(c) && sourceSystemId && pkgManagerSecretRefs === undefined) {
       pkgManagerSecretRefs = filterRegistryRefs(getSystemSecretRefs(systemService.getSystem(sourceSystemId)), false);
     }
+    // A duplicate also takes over the source's sudo password, which goes with its login.
+    const sourceCredentialId = sourceSystemId ? systemService.getSystem(sourceSystemId)?.credentialId : null;
+    const credentialDenial = getApiTokenCredentialDenial(c, [
+      parsedConfig.config.credentialId,
+      ...listSecretRefIds(pkgManagerSecretRefs),
+      ...(sourceCredentialId ? [sourceCredentialId] : []),
+    ]);
+    if (credentialDenial) return c.json({ error: credentialDenial }, 403);
     const autoHideKeptBackUpdates =
       typeof body.autoHideKeptBackUpdates === "boolean" ? body.autoHideKeptBackUpdates : undefined;
     if (autoHideKeptBackUpdates !== undefined) {
@@ -1323,6 +1389,11 @@ systems.put("/:id", async (c) => {
       for (const [manager, refs] of Object.entries(registries)) merged[manager] = { ...merged[manager], ...refs };
       pkgManagerSecretRefs = merged;
     }
+    const existing = systemService.getSystem(id);
+    const credentialDenial = existing && getApiTokenCredentialDenial(c, listCredentialIdsForUpdate(
+      existing, parsedConfig.config, pkgManagerSecretRefs, !!validatedConfig?.approvedTargetHostKey,
+    ));
+    if (credentialDenial) return c.json({ error: credentialDenial }, 403);
     const autoHideKeptBackUpdates =
       typeof body.autoHideKeptBackUpdates === "boolean" ? body.autoHideKeptBackUpdates : undefined;
     if (autoHideKeptBackUpdates !== undefined) {
@@ -1786,6 +1857,13 @@ systems.post("/test-connection", async (c) => {
   ) {
     return c.json({ error: "This token needs the systems:edit permission for existing systems" }, 403);
   }
+  // Trusting a new key for a system decides where that system's credentials go.
+  const credentialDenial = getApiTokenCredentialDenial(c, [
+    parsedConfig.config.credentialId,
+    ...approvedHostKeys.flatMap((approval) =>
+      approval.systemId ? listSystemCredentialIds(systemService.getSystem(approval.systemId)) : []),
+  ]);
+  if (credentialDenial) return c.json({ error: credentialDenial }, 403);
 
   const system: Record<string, unknown> = {
     hostname: parsedConfig.config.hostname,

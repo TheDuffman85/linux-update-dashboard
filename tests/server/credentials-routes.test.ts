@@ -106,8 +106,11 @@ describe("credentials routes", () => {
         }, { incoming });
 
         expect(res.status).toBe(403);
+        // Reading is open to tokens that can add or edit systems, which these cannot.
         expect(await res.json()).toEqual({
-          error: "API tokens cannot access management endpoints",
+          error: request.method === "GET"
+            ? "This token needs the systems:add or systems:edit permission"
+            : "API tokens cannot access management endpoints",
         });
       }
     }
@@ -252,6 +255,30 @@ describe("credentials routes", () => {
       expect(getSystem(id)).toMatchObject({
         serviceRestartInfo: null, serviceRestartCount: 0, serviceRestartNeedrestart: 0, pkgManagersDetectionStale: 1,
       });
+    }
+  });
+
+  test("allows use by API only when it is turned on, and keeps the setting when it is left out", async () => {
+    const payload = { username: "ops", password: "secret" };
+    const request = (method: string, path: string, body: unknown) => app.request(`/api/credentials${path}`, {
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const created = await request("POST", "", { name: "Ops", kind: "usernamePassword", payload });
+    const { id } = await created.json();
+    const apiAccess = async () => (await (await app.request(`/api/credentials/${id}`)).json()).credential.apiAccess;
+    expect(await apiAccess()).toBe(false);
+
+    const stored = { name: "Ops", payload: { username: "ops", password: "(stored)" } };
+    expect((await request("PUT", `/${id}`, { ...stored, apiAccess: true })).status).toBe(200);
+    expect(await apiAccess()).toBe(true);
+    expect((await request("PUT", `/${id}`, stored)).status).toBe(200);
+    expect(await apiAccess()).toBe(true);
+    expect((await request("PUT", `/${id}`, { ...stored, apiAccess: false })).status).toBe(200);
+    expect(await apiAccess()).toBe(false);
+
+    for (const invalid of ["true", 1, null]) {
+      expect((await request("PUT", `/${id}`, { ...stored, apiAccess: invalid })).status).toBe(400);
+      expect((await request("POST", "", { name: "X", kind: "usernamePassword", payload, apiAccess: invalid })).status).toBe(400);
     }
   });
 

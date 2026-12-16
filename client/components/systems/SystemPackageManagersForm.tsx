@@ -5,7 +5,7 @@ import { Modal } from "../Modal";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 import { ContainerDetectionWarnings } from "./ContainerDetectionWarnings";
 import { RegistryCredentials, registryCredentialKinds, registryLogins, withRegistryLogins, type RegistryLogin } from "./RegistryCredentials";
-import { useCreateCredential, useCredentials, type CredentialKind } from "../../lib/credentials";
+import { useCreateCredential, useCredentials, type CredentialInput } from "../../lib/credentials";
 import {
   getLegacyCustomConfigKey,
   normalizePackageManagerConfigs,
@@ -290,11 +290,7 @@ export function SystemPackageManagersForm({
     });
   };
 
-  const handleCreateSecret = (data: {
-    name: string;
-    kind: CredentialKind;
-    payload: Record<string, string>;
-  }) => {
+  const handleCreateSecret = (data: CredentialInput) => {
     if (!createSecretTarget) return;
     const target = createSecretTarget;
     createCredential.mutate(data, {

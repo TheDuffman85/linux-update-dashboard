@@ -114,6 +114,8 @@ export const credentials = sqliteTable("credentials", {
   name: text("name").notNull(),
   kind: text("kind").notNull(),
   payload: text("payload").notNull(),
+  /** 1 when API tokens may see this credential and use it for the hosts they choose. */
+  apiAccess: integer("api_access").notNull().default(0),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),

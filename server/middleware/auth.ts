@@ -2,7 +2,7 @@ import { createMiddleware } from "hono/factory";
 import { eq, count } from "drizzle-orm";
 import { getSession, refreshSessionIfNeeded, type SessionData } from "../auth/session";
 import { validateToken } from "../auth/api-token";
-import { getTokenWriteDenial } from "../auth/api-token-access";
+import { getTokenCredentialReadDenial, getTokenWriteDenial, isCredentialRead } from "../auth/api-token-access";
 import type { ApiTokenPermission } from "../../shared/api-token-permissions";
 import { refreshSessionSockets } from "../services/session-sockets";
 import { getDb } from "../db";
@@ -122,7 +122,10 @@ export const authMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
       }
 
       // Block management endpoints — tokens are for data API only
-      if (MANAGEMENT_PREFIXES.some((p) => path.startsWith(p))) {
+      if (isCredentialRead(c.req.method, path)) {
+        const denial = getTokenCredentialReadDenial(tokenData.permissions);
+        if (denial) return c.json({ error: denial }, 403);
+      } else if (MANAGEMENT_PREFIXES.some((p) => path.startsWith(p))) {
         return c.json({ error: "API tokens cannot access management endpoints" }, 403);
       }
 

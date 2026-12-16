@@ -26,8 +26,17 @@ export interface CredentialSummary {
   name: string;
   kind: CredentialKind;
   summary: string;
+  /** Whether API tokens may see this credential and use it for systems. */
+  apiAccess: boolean;
   referenceCount: number;
   references: CredentialReference[];
+}
+
+export interface CredentialInput {
+  name: string;
+  kind: CredentialKind;
+  payload: Record<string, string>;
+  apiAccess: boolean;
 }
 
 export interface CredentialDetail extends CredentialSummary {
@@ -66,11 +75,7 @@ export function useCredential(id: number | null) {
 export function useCreateCredential() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: {
-      name: string;
-      kind: CredentialKind;
-      payload: Record<string, string>;
-    }) =>
+    mutationFn: (data: CredentialInput) =>
       apiFetch<{ id: number }>("/credentials", {
         method: "POST",
         body: JSON.stringify(data),
@@ -87,11 +92,7 @@ export function useUpdateCredential() {
     mutationFn: ({
       id,
       ...data
-    }: {
-      id: number;
-      name: string;
-      payload: Record<string, string>;
-    }) =>
+    }: { id: number } & Omit<CredentialInput, "kind">) =>
       apiFetch(`/credentials/${id}`, {
         method: "PUT",
         body: JSON.stringify(data),

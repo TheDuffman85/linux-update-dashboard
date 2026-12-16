@@ -299,6 +299,8 @@ Register `{LUDASH_BASE_URL}/api/auth/oidc/callback` with your provider. Configur
 
 Create tokens in **Settings > API Tokens**. Grant only the [permissions](API.md#token-permissions) the integration needs. **Protect tokens that can add or edit systems like administrator passwords.** They can direct stored SSH credentials to another host.
 
+These tokens can only use credentials with **Allow use by API** turned on under **Credentials**. It is off by default, also for credentials saved before this option existed. Without it, a token cannot see the credential, add a system with it, or change the connection of a system that uses it.
+
 See [API.md](API.md) for examples, limits, and endpoints. Back up the database before upgrading from a version without token permissions if you might need to roll back.
 
 ### Linking to systems
@@ -707,7 +709,7 @@ If a login banner is sent by the SSH server, Test Connection shows it below the 
 - State-changing API requests require a per-session CSRF token header.
 - API inputs use strict type, format, and range validation.
 - Auth endpoints are rate-limited: setup 3/min, login and WebAuthn verify 5/min, and failed bearer token attempts 20/min per IP.
-- API tokens are hash-only, limited to chosen permissions, skip CSRF as stateless bearer requests, and are blocked from management endpoints. They can only configure SSH connections with the opt-in add or edit permission.
+- API tokens are hash-only, limited to chosen permissions, skip CSRF as stateless bearer requests, and are blocked from management endpoints. They can only configure SSH connections with the opt-in add or edit permission, and only with credentials that allow use by API.
 - Password login uses timing-safe dummy-hash comparisons to reduce username enumeration risk.
 - OIDC client secrets are encrypted at rest and can use private/self-signed CAs through `NODE_EXTRA_CA_CERTS`.
 - Per-system mutexes and a semaphore-based SSH connection limit prevent conflicting or runaway SSH operations.

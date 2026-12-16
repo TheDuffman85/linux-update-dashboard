@@ -4,7 +4,9 @@ import * as credentialService from "../services/credential-service";
 import { clearPackageInfoCache } from "../services/package-info-service";
 import { asObject, parseId } from "../utils/request-input";
 
-const credentialsRouter = new Hono();
+const credentialsRouter = new Hono<{ Variables: { apiToken?: boolean } }>();
+
+const API_ACCESS_ERROR = "apiAccess must be a boolean";
 
 function parseCredentialIdList(input: unknown): number[] | null {
   if (!Array.isArray(input)) return null;
@@ -19,6 +21,7 @@ credentialsRouter.get("/", (c) => {
   const kind = c.req.query("kind");
   const credentials = credentialService.listCredentials({
     kind: kind as credentialService.CredentialKind | undefined,
+    apiAccessOnly: c.get("apiToken") === true,
   });
   return c.json({ credentials });
 });
@@ -45,7 +48,8 @@ credentialsRouter.get("/:id", (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid credential ID" }, 400);
   const credential = credentialService.getCredential(id);
-  if (!credential) return c.json({ error: "Credential not found" }, 404);
+  // A token is not told that a credential it may not use exists.
+  if (!credential || (c.get("apiToken") === true && !credential.apiAccess)) return c.json({ error: "Credential not found" }, 404);
   return c.json({ credential });
 });
 
@@ -53,6 +57,10 @@ credentialsRouter.post("/", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
   if (!body) {
     return c.json({ error: "Invalid request body" }, 400);
+  }
+
+  if (body.apiAccess !== undefined && typeof body.apiAccess !== "boolean") {
+    return c.json({ error: API_ACCESS_ERROR }, 400);
   }
 
   const kind = body.kind as credentialService.CredentialKind;
@@ -70,6 +78,7 @@ credentialsRouter.post("/", async (c) => {
     name: String(body.name),
     kind,
     payload,
+    apiAccess: body.apiAccess,
   });
   return c.json({ id }, 201);
 });
@@ -84,6 +93,9 @@ credentialsRouter.put("/:id", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
   if (!body) {
     return c.json({ error: "Invalid request body" }, 400);
+  }
+  if (body.apiAccess !== undefined && typeof body.apiAccess !== "boolean") {
+    return c.json({ error: API_ACCESS_ERROR }, 400);
   }
 
   const payload = body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
@@ -101,6 +113,7 @@ credentialsRouter.put("/:id", async (c) => {
     credentialService.updateCredential(id, {
       name: String(body.name),
       payload,
+      apiAccess: body.apiAccess,
     });
   } catch (error) {
     if (isSystemConnectionUniqueConstraintError(error)) {

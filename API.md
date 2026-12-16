@@ -4,7 +4,7 @@ All API routes are served below `/api` and return JSON unless a route explicitly
 
 All HTTP endpoints require authentication unless noted. `GET /api/health` bypasses auth only for loopback requests, which is used by the Docker health check. Auth setup/login routes are intentionally public so first-run setup and login can work.
 
-State-changing browser requests are protected by CSRF middleware. Bearer token requests are stateless and do not use CSRF, but tokens cannot access management endpoints.
+State-changing browser requests are protected by CSRF middleware. Bearer token requests are stateless and do not use CSRF, but tokens cannot access management endpoints, except for [reading credentials](#credentials) that allow it.
 
 ## API Tokens
 
@@ -14,7 +14,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Expiry options: 30, 60, 90, 365 days, or never.
 - Storage: only the SHA-256 token hash is stored; the plain token is shown once.
 - Limit: 25 tokens per user.
-- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/credentials`, `/api/users`, or `/api/account`.
+- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, or `/api/account`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
 - SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
@@ -44,9 +44,15 @@ Tokens from before permissions existed were migrated: read-only tokens have no p
 
 `systems:add` and `systems:edit` let the token choose the host a stored credential connects to, so a stored password or sudo password is sent to that host. Only grant them to tokens you protect like an administrator password.
 
+These tokens can only use credentials with **Allow use by API** (`apiAccess`) turned on, which is off by default. Requests that use another credential return `403`:
+
+- Adding a system or testing a connection needs it for every credential in the request. Duplicating with `sourceSystemId` also needs it for the source's credential.
+- Changing a system's host, port, credential, or jump host, turning off its host-key verification, or trusting a new host key needs it for every credential the system uses, including registry logins. It also needs it for the credentials of systems that connect through it without host-key verification.
+- Other changes, such as renaming a system, work with any credential the system already uses.
+
 To add a system with host-key verification:
 
-1. Call `POST /api/systems/test-connection` with `hostname`, `port`, and `credentialId`. For an unknown host, the response contains `hostKeyChallenges` and `trustChallengeToken`.
+1. Call `POST /api/systems/test-connection` with `hostname`, `port`, and `credentialId`. `GET /api/credentials` lists the credentials the token can use. For an unknown host, the response contains `hostKeyChallenges` and `trustChallengeToken`.
 2. Compare the challenge's `fingerprintSha256` with the expected fingerprint, then repeat the call with `trustChallengeToken` and the challenges as `approvedHostKeys`. The response contains `validatedConfigToken` and `detectedManagers` with its `detectionRevision`, which are left out when the connection works but detection fails or does not finish for every package manager. Send both with `detectedPkgManagers` when creating or updating the system; a system saved without a current `detectionRevision` detects its package managers again at its next check.
 3. Call `POST /api/systems` with `name`, the same connection fields, and `validatedConfigToken`.
 
@@ -410,6 +416,10 @@ characters, `url` at most 2000, and `description` at most 200. A link that canno
 | DELETE | `/api/credentials/:id`     | Delete a credential.                   |
 
 Credential kinds are `usernamePassword`, `sshKey`, `certificate`, and `secret`.
+`POST` and `PUT` accept `apiAccess` (boolean, default `false`), which allows API
+tokens to use the credential; `PUT` keeps the current value if it is left out. API
+tokens with `systems:add` or `systems:edit` can call the two `GET` routes, which then
+leave out credentials without `apiAccess`. Tokens cannot change credentials.
 A `secret` credential has a single `value` field. It must be one line of at
 most 4096 characters, and responses mask it as `(stored)`. A credential that a
 system references, either for SSH or for a secret config entry, cannot be

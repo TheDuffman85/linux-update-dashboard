@@ -295,6 +295,7 @@ export function initDatabase(
     name TEXT NOT NULL,
     kind TEXT NOT NULL,
     payload TEXT NOT NULL,
+    api_access INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
@@ -805,6 +806,9 @@ export function initDatabase(
 
   // Migration: add passkey name column
   addColumnIfMissing("webauthn_credentials", "name", "TEXT");
+
+  // Migration: API tokens may only use credentials an administrator allowed
+  addColumnIfMissing("credentials", "api_access", "INTEGER NOT NULL DEFAULT 0");
 
   // Migration: add persisted credential ordering
   addColumnIfMissing("credentials", "sort_order", "INTEGER NOT NULL DEFAULT 0");
