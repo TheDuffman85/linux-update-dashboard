@@ -38,7 +38,7 @@ import {
   type PackageManagerConfigs,
 } from "../package-manager-configs";
 import { getActivityHistoryLimit } from "./settings-service";
-import { isPinnedUpdate } from "../../shared/pinned-updates";
+import { isPinnedUpdate, isSkippedByUpgradeAll } from "../../shared/pinned-updates";
 import {
   clearActiveOperation as clearStoredActiveOperation,
   cancelActiveOperation as requestActiveOperationCancellation,
@@ -103,8 +103,15 @@ interface QueuedUpgradeResumeState {
   preUpgradeUpdateCount: number;
 }
 
+/** An available update that an upgrade of everything leaves out. */
+export interface ExcludedPackage {
+  pkgManager: string;
+  packageName: string;
+}
+
 interface UpgradeAllExecutionOptions {
   defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
+  excludedPackages?: ExcludedPackage[];
   queuedHistoryId?: number;
   resume?: QueuedUpgradeResumeState;
   onStepStarted?: (input: {
@@ -777,9 +784,44 @@ function getUpgradeAllPkgManagers(systemId: number, system: { pkgManager?: strin
       : [];
 }
 
+function isAptFullUpgrade(operation: UpgradeAllOperation, configs: PackageManagerConfigs | null): boolean {
+  return operation === "full_upgrade_all" || configs?.apt?.defaultUpgradeMode === "full-upgrade";
+}
+
+/**
+ * The packages left to upgrade for each manager that has excluded ones. Those managers
+ * upgrade by name, so what upgrading everything skips anyway is left out here as well.
+ * Managers without excluded packages are not listed and upgrade everything as usual.
+ */
+function getRemainingPackages(
+  systemId: number,
+  operation: UpgradeAllOperation,
+  configs: PackageManagerConfigs | null,
+  excludedPackages: ExcludedPackage[] = [],
+): Map<string, VisibleCachedUpdate[]> {
+  const remaining = new Map<string, VisibleCachedUpdate[]>();
+  if (excludedPackages.length === 0) return remaining;
+  const excludedNames = new Map<string, Set<string>>();
+  for (const { pkgManager, packageName } of excludedPackages) {
+    remaining.set(pkgManager, []);
+    excludedNames.set(pkgManager, (excludedNames.get(pkgManager) ?? new Set()).add(packageName));
+  }
+  const fullUpgrade = isAptFullUpgrade(operation, configs);
+  for (const update of hiddenUpdateService.getVisibleCachedUpdates(systemId)) {
+    if (excludedNames.get(update.pkgManager)?.has(update.packageName)) continue;
+    if (isSkippedByUpgradeAll(update, fullUpgrade)) continue;
+    remaining.get(update.pkgManager)?.push(update);
+  }
+  return remaining;
+}
+
+function uniquePackageNames(updates: VisibleCachedUpdate[]): string[] {
+  return Array.from(new Set(updates.map((update) => update.packageName)));
+}
+
 export function getUpgradeAllCommandSnapshot(
   systemId: number,
-  options?: { defaultUpgradeModeOverride?: DefaultUpgradeModeOverride },
+  options?: Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages">,
 ): UpgradeAllCommandSnapshot {
   const system = systemService.getSystem(systemId);
   if (!system) {
@@ -789,14 +831,18 @@ export function getUpgradeAllCommandSnapshot(
     getSystemPackageManagerConfigs(system),
     options?.defaultUpgradeModeOverride,
   );
-  const pkgManagers = getUpgradeAllPkgManagers(systemId, system);
+  const remaining = getRemainingPackages(systemId, "upgrade_all", pkgManagerConfigs, options?.excludedPackages);
+  const pkgManagers = getUpgradeAllPkgManagers(systemId, system)
+    .filter((pmName) => remaining.get(pmName)?.length !== 0);
   const commands = pkgManagers.flatMap((pmName) => {
-    const steps = resolveRuntimeSteps({
+    const updates = remaining.get(pmName);
+    const steps = resolveUpgradeAllSteps(
       systemId,
-      operation: "upgrade_all",
-      pkgManager: pmName,
-      pkgManagerConfig: getManagerConfig(pkgManagerConfigs, pmName),
-    });
+      "upgrade_all",
+      pmName,
+      getManagerConfig(pkgManagerConfigs, pmName),
+      updates && uniquePackageNames(updates),
+    );
     const command = buildMaintenanceCommand(steps);
     return command ? [{ pkgManager: pmName, command }] : [];
   });
@@ -807,6 +853,25 @@ export function getUpgradeAllCommandSnapshot(
     pkgManager: commands.map((entry) => entry.pkgManager).join(",") || pkgManagers.join(",") || "system",
     commands,
   };
+}
+
+/** Refuses excluded packages that leave a system nothing to upgrade, or that a manager cannot leave out. */
+export function validateExcludedPackages(
+  systemId: number,
+  options: Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages">,
+): void {
+  if (!options.excludedPackages?.length) return;
+  const name = systemService.getSystem(systemId)?.name ?? `System ${systemId}`;
+  const { pkgManagers, commands } = getUpgradeAllCommandSnapshot(systemId, options);
+  if (pkgManagers.length === 0) {
+    throw new Error(`${name}: no updates are left to upgrade`);
+  }
+  const unsupported = pkgManagers.find((pmName) =>
+    options.excludedPackages!.some((entry) => entry.pkgManager === pmName) &&
+    !commands.some((entry) => entry.pkgManager === pmName));
+  if (unsupported) {
+    throw new Error(`${name}: ${unsupported} cannot leave out single updates, as it has no command to upgrade selected packages`);
+  }
 }
 
 interface SelectedPackageUpgradeResolution {
@@ -2859,20 +2924,39 @@ async function stopWatchtower(
 
 /**
  * The steps of an upgrade of everything for one manager. Managers without a
- * full upgrade (most but APT and DNF) use their normal upgrade instead.
+ * full upgrade (most but APT and DNF) use their normal upgrade instead. With
+ * `packages`, only those are upgraded.
  */
 function resolveUpgradeAllSteps(
   systemId: number,
   operation: UpgradeAllOperation,
   pkgManager: string,
   pkgManagerConfig: ReturnType<typeof getManagerConfig>,
+  packages?: string[],
 ) {
+  if (packages) {
+    return resolveRuntimeSteps({ systemId, operation: "upgrade_selected", pkgManager, pkgManagerConfig, packages });
+  }
   const steps = resolveRuntimeSteps({ systemId, operation, pkgManager, pkgManagerConfig });
   if (steps.length || operation === "upgrade_all") return steps;
   return resolveRuntimeSteps({ systemId, operation: "upgrade_all", pkgManager, pkgManagerConfig });
 }
 
 type UpgradeAllOperation = "upgrade_all" | "full_upgrade_all";
+
+/**
+ * A full upgrade skips packages on hold, but naming one makes APT refuse the whole
+ * command. The update list cannot tell them from other kept-back packages, so ask the host.
+ */
+async function withoutHeldAptPackages(
+  conn: import("ssh2").Client,
+  updates: VisibleCachedUpdate[],
+): Promise<VisibleCachedUpdate[]> {
+  const { stdout } = await getSSHManager().runCommand(conn, "apt-mark showhold 2>/dev/null", 30);
+  // Packages of a foreign architecture are listed as name:arch.
+  const held = new Set(stdout.split("\n").map((line) => line.trim().split(":")[0]));
+  return updates.filter((update) => !held.has(update.packageName));
+}
 
 async function runUpgradeAll(
   systemId: number,
@@ -2914,7 +2998,10 @@ async function runUpgradeAll(
     );
 
     const db = getDb();
-    const candidates = getUpgradeAllPkgManagers(systemId, system);
+    const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
+    const candidates = getUpgradeAllPkgManagers(systemId, system).filter(manager =>
+      manager === options?.resume?.pkgManager || remaining.get(manager)?.length !== 0
+    );
     const pkgManagers = candidates.filter(manager =>
       !isContainerEngine(manager) || manager === options?.resume?.pkgManager ||
       (systemService.getActivePkgManagers(system).includes(manager) && resolveUpgradeAllSteps(
@@ -2925,7 +3012,9 @@ async function runUpgradeAll(
     if (!pkgManagers.length) {
       const message = candidates.length
         ? `Watchtower is disabled for ${candidates.join(", ")}. Check for updates again.`
-        : "No package manager detected";
+        : remaining.size
+          ? "Every available update was left out of this upgrade"
+          : "No package manager detected";
       if (options?.queuedHistoryId) finishEntry(options.queuedHistoryId, "failed", { error: message });
       return { success: false, output: message };
     }
@@ -2972,13 +3061,28 @@ async function runUpgradeAll(
 
       for (const pmName of pkgManagers.slice(startIndex)) {
         throwIfActiveOperationCancelled(systemId);
+        const isResumeStep = options?.resume?.pkgManager === pmName;
+        if (!isResumeStep && !conn) {
+          conn = await sshManager.connect(system as Record<string, unknown>, {
+            systemId,
+          });
+          throwIfActiveOperationCancelled(systemId);
+        }
+        let updates = remaining.get(pmName);
+        if (updates && !isResumeStep && pmName === "apt" && updates.some((update) => update.isKeptBack)) {
+          updates = await withoutHeldAptPackages(conn!, updates);
+          if (updates.length === 0) {
+            allOutputs.push("[apt] The packages left to upgrade are on hold");
+            continue;
+          }
+        }
         const steps = resolveUpgradeAllSteps(
           systemId,
           operation,
           pmName,
           getManagerConfig(pkgManagerConfigs, pmName),
+          updates?.length ? uniquePackageNames(updates) : undefined,
         );
-        const isResumeStep = options?.resume?.pkgManager === pmName;
         const usesWatchtower = steps.some(step => step.usesWatchtower);
         // A resumed process already has its environment; the secrets are only
         // needed to keep redacting its output.
@@ -2989,12 +3093,12 @@ async function runUpgradeAll(
         const cmd = isResumeStep
           ? options!.resume!.command
           : maintenanceCommand && withSecretEnvNote(maintenanceCommand, secretInput);
-        if (!cmd) continue;
-        if (!isResumeStep && !conn) {
-          conn = await sshManager.connect(system as Record<string, unknown>, {
-            systemId,
-          });
-          throwIfActiveOperationCancelled(systemId);
+        if (!cmd) {
+          if (updates) {
+            overallSuccess = false;
+            allOutputs.push(`[${pmName}] No selected-package upgrade script`);
+          }
+          continue;
         }
         allCommands.push(cmd);
         const stepStartedAt = getCurrentTimestamp();
@@ -3157,14 +3261,13 @@ async function runUpgradeAll(
       }
 
       if (allCommands.length === 0 && options?.queuedHistoryId) {
-        finishEntry(options.queuedHistoryId, "failed", {
-          error: "No upgrade command available",
-        });
+        const error = allOutputs.join("\n") || "No upgrade command available";
+        finishEntry(options.queuedHistoryId, "failed", { error });
         if (conn) {
           sshManager.disconnect(conn);
           conn = undefined;
         }
-        return await finalizeUpgrade(hooks, { success: false, output: "No upgrade command available" });
+        return await finalizeUpgrade(hooks, { success: false, output: error });
       }
 
       // Re-check after upgrade (skip if reconnection already ran one)

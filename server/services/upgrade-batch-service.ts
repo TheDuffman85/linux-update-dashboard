@@ -7,6 +7,7 @@ import * as systemService from "./system-service";
 import * as updateService from "./update-service";
 import type {
   DefaultUpgradeModeOverride,
+  ExcludedPackage,
   GroupUpgradeScriptProgress,
   GroupUpgradeScriptPhase,
   UpgradeHookProgress,
@@ -24,6 +25,8 @@ type ItemStatus = "queued" | "running" | "success" | "warning" | "failed" | "can
 interface BatchItemInput {
   systemId: number;
   defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
+  /** Available updates of the system that this run leaves out. */
+  excludedPackages?: ExcludedPackage[];
 }
 
 interface CreateUpgradeBatchOptions {
@@ -124,10 +127,12 @@ function validateBatchItems(items: BatchItemInput[], scheduled = false): BatchIt
     ) {
       throw new Error("defaultUpgradeModeOverride must be 'standard' or 'aggressive'");
     }
+    updateService.validateExcludedPackages(item.systemId, item);
     seen.add(item.systemId);
     normalized.push({
       systemId: item.systemId,
       defaultUpgradeModeOverride: item.defaultUpgradeModeOverride,
+      excludedPackages: item.excludedPackages?.length ? item.excludedPackages : undefined,
     });
   }
   return normalized;
@@ -231,6 +236,7 @@ export function createUpgradeBatch(items: BatchItemInput[], options?: CreateUpgr
     const groupId = group?.id ?? null;
     const snapshot = updateService.getUpgradeAllCommandSnapshot(item.systemId, {
       defaultUpgradeModeOverride: item.defaultUpgradeModeOverride,
+      excludedPackages: item.excludedPackages,
     });
     const historyId = insertQueuedHistory({
       systemId: item.systemId,
@@ -251,6 +257,7 @@ export function createUpgradeBatch(items: BatchItemInput[], options?: CreateUpgr
         // priority within its group. Equal priorities execute in parallel.
         systemSortOrder: system.updatePriority ?? 1,
         defaultUpgradeModeOverride: item.defaultUpgradeModeOverride ?? null,
+        excludedPackages: item.excludedPackages ? JSON.stringify(item.excludedPackages) : null,
         status: "queued",
         command: snapshot.command,
         pkgManager: snapshot.pkgManager,
@@ -629,6 +636,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
         item.defaultUpgradeModeOverride === "standard" || item.defaultUpgradeModeOverride === "aggressive"
           ? item.defaultUpgradeModeOverride
           : undefined,
+      excludedPackages: item.excludedPackages ? JSON.parse(item.excludedPackages) : undefined,
       queuedHistoryId: resume ? undefined : item.historyId ?? undefined,
       resume,
       // An upgrade that was already running means its pre-upgrade script is done.

@@ -282,7 +282,7 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/systems/:id/cancel`                        | Request cancellation of the running operation on a system.          |
 | POST   | `/api/systems/:id/package-issues/:issueId/solve` | Run the repair action for a package-manager issue.                  |
 | POST   | `/api/systems/check-all`                         | Check all systems in the background.                                |
-| POST   | `/api/systems/upgrade-all`                       | Queue an Upgrade All batch for selected systems.                    |
+| POST   | `/api/systems/upgrade-all`                       | Queue an Upgrade All batch with `{ items: [{ systemId, defaultUpgradeModeOverride?, excludedPackages? }] }`. `defaultUpgradeModeOverride` is `standard` or `aggressive`. `excludedPackages` (`[{ pkgManager, packageName }]`) leaves out single updates: that manager then upgrades its remaining packages by name. Returns `400` when a system has no updates left or its manager has no command to upgrade selected packages. |
 | POST   | `/api/systems/:id/upgrade`                       | Upgrade all visible packages on a system.                           |
 | POST   | `/api/systems/:id/full-upgrade`                  | Full/dist upgrade on a supported system.                            |
 | POST   | `/api/systems/:id/autoremove`                    | Remove unused packages or runtimes on a supported system.           |

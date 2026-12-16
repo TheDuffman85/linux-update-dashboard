@@ -497,6 +497,8 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   groupSortOrder: integer("group_sort_order").notNull().default(0),
   systemSortOrder: integer("system_sort_order").notNull().default(0),
   defaultUpgradeModeOverride: text("default_upgrade_mode_override"),
+  /** JSON `[{ pkgManager, packageName }]`: the updates an "upgrade" leaves out, or null for none. */
+  excludedPackages: text("excluded_packages"),
   status: text("status").notNull().default("queued"),
   command: text("command"),
   pkgManager: text("pkg_manager").notNull().default("system"),

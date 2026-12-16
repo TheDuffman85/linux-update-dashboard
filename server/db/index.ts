@@ -1006,6 +1006,8 @@ export function initDatabase(
   addColumnIfMissing("dashboard_groups", "pre_upgrade_all_systems", "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing("dashboard_groups", "post_upgrade_all_systems", "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing("upgrade_batch_items", "all_systems", "INTEGER NOT NULL DEFAULT 0");
+  // Single updates can be left out of a system's upgrade in a batch.
+  addColumnIfMissing("upgrade_batch_items", "excluded_packages", "TEXT");
   // Groups can be marked with a color on the dashboard.
   addColumnIfMissing("dashboard_groups", "color", "TEXT");
 

@@ -121,6 +121,19 @@ updates.post("/systems/check-all", async (c) => {
   return c.json({ status: "checking_all" });
 });
 
+/** The updates an Upgrade All item leaves out, or null when the list is malformed. */
+function parseExcludedPackages(value: unknown): updateService.ExcludedPackage[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+  const excluded: updateService.ExcludedPackage[] = [];
+  for (const entry of value) {
+    const { pkgManager, packageName } = asObject(entry) ?? {};
+    if (typeof pkgManager !== "string" || !pkgManager || typeof packageName !== "string" || !packageName) return null;
+    excluded.push({ pkgManager, packageName });
+  }
+  return excluded;
+}
+
 updates.post("/systems/upgrade-all", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
   if (!body || !Array.isArray(body.items)) {
@@ -139,18 +152,22 @@ updates.post("/systems/upgrade-all", async (c) => {
     ) {
       return null;
     }
+    const excludedPackages = parseExcludedPackages(raw.excludedPackages);
+    if (!excludedPackages) return null;
     return {
       systemId,
       defaultUpgradeModeOverride,
+      ...(excludedPackages.length ? { excludedPackages } : {}),
     };
   });
   if (items.some((item) => item === null)) {
-    return c.json({ error: "items must include valid systemId and defaultUpgradeModeOverride" }, 400);
+    return c.json({ error: "items must include valid systemId, defaultUpgradeModeOverride and excludedPackages" }, 400);
   }
   try {
     const { batchId } = upgradeBatchService.createUpgradeBatch(items as Array<{
       systemId: number;
       defaultUpgradeModeOverride?: "standard" | "aggressive";
+      excludedPackages?: updateService.ExcludedPackage[];
     }>);
     return c.json({ status: "queued", batchId });
   } catch (error) {

@@ -3,6 +3,8 @@ import { ApiError, apiFetch, pollJob } from "./client";
 import type { ToastType } from "../context/ToastContext";
 
 export type DefaultUpgradeModeOverride = "standard" | "aggressive";
+/** An available update that an Upgrade All run leaves out. */
+export type ExcludedPackage = { pkgManager: string; packageName: string };
 export type CheckUpdatesResult = {
   updateCount: number;
   securityCount?: number;
@@ -199,6 +201,7 @@ export function useUpgradeAllBatch() {
     mutationFn: (items: Array<{
       systemId: number;
       defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
+      excludedPackages?: ExcludedPackage[];
     }>) =>
       apiFetch<{ status: string; batchId: number }>("/systems/upgrade-all", {
         method: "POST",

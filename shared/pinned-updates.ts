@@ -27,3 +27,14 @@ export function isPinnedUpdate(update: {
 }): boolean {
   return !!update.isKeptBack && usesPinnedUpdates(update.pkgManager);
 }
+
+/**
+ * Whether upgrading everything leaves this update alone: it is pinned on the host, or
+ * APT keeps it back, which only a full upgrade resolves.
+ */
+export function isSkippedByUpgradeAll(
+  update: { pkgManager?: string | null; isKeptBack?: boolean | number | null },
+  fullUpgrade: boolean,
+): boolean {
+  return isPinnedUpdate(update) || (update.pkgManager === "apt" && !!update.isKeptBack && !fullUpgrade);
+}

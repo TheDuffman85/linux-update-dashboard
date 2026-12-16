@@ -509,7 +509,9 @@ A failed [pre- or post-upgrade script](#pre--and-post-upgrade-scripts) cancels l
 
 **Upgrade All** lists idle systems with pending updates, excluding hidden and read-only systems. **Dashboard search filters do not limit the selection.** Systems that are refreshing, queued, upgrading, rebooting, repairing package-manager issues, or running another maintenance operation are left out until that operation finishes.
 
-Use the **Upgrade All** switch in dashboard **Edit mode** to choose whether a system is checked by default. In the **Upgrade All Systems** dialog, the system and group checkboxes apply only to that run. For systems with APT or DNF enabled, the **Full upgrade** button saves the system's default upgrade mode immediately, even if you later cancel the dialog.
+Use the **Upgrade All** switch in dashboard **Edit mode** to choose whether a system is checked by default. In the **Upgrade All Systems** dialog, the system, group, and update checkboxes apply only to that run. Click a system to show its available updates, and uncheck the ones to leave out. For systems with APT or DNF enabled, the **Full upgrade** button saves the system's default upgrade mode immediately, even if you later cancel the dialog.
+
+When you leave out an update, its package manager upgrades the remaining packages by name, using the same command as upgrading selected packages on the system page. The host's sudoers rules must allow that command. A package you left out can still be upgraded if one of the others depends on the new version.
 
 In **Edit mode**, turn on **Group badges** to see counts for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. Turn on **Group upgrade** and click **Done** to show an **Upgrade** button for each group with eligible systems. Both preferences are stored in the browser and are disabled by default. With the search field empty and Edit mode off, you can collapse groups individually or all at once without changing their order or upgrade priority.
 
