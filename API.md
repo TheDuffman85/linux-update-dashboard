@@ -255,6 +255,8 @@ credential IDs only.
 
 Docker and Podman each accept the boolean `watchtowerEnabled` in `pkgManagerConfigs`. It defaults to `false` for inventory only. For example, `"pkgManagerConfigs": {"docker": {"watchtowerEnabled": true}}` enables on-demand image checks and upgrades for Docker. Both also accept `watchtowerMinImageAgeHours`, a whole number from 0 to 87600. Updates whose image was built fewer hours ago are not offered or installed. If it is omitted or `0`, there is no minimum, and `0` is not stored. See [Docker and Podman](README.md#docker-and-podman).
 
+For pkg, `"pkgManagerConfigs": {"pkg": {"allowPfSenseFirmwareUpgrade": true}}` allows firmware upgrades on pfSense. It defaults to `false`. See [FreeBSD and pfSense](README.md#freebsd-and-pfsense).
+
 ## Dashboard Groups
 
 | Method | Endpoint                                  | Description                                                        |

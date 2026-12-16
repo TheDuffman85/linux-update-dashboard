@@ -20,6 +20,12 @@ The dashboard protects scripts and package managers that are in use from deletio
 
 Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`, `{{quotedPackages}}`, `{{service}}`, `{{manager}}`, `{{config.someKey}}`, and `{{sudo:COMMAND}}`. Custom parser regexes should use named capture groups such as `packageName`, `newVersion`, `currentVersion`, `architecture`, and `repository`. Installed-package regexes can also capture a one-line `summary`.
 
+Custom managers named `docker`, `podman`, or `pkg` from before these became built-in are renamed to `docker-custom`, `podman-custom`, or `pkg-custom`, with a numeric suffix if needed.
+
+### Watchtower placeholders
+
+Copies of the built-in Docker and Podman scripts use `{{config.watchtowerCheck}}`, `{{config.watchtowerAll}}`, and `{{config.watchtowerSelected}}` to run [Watchtower](README.md#container-updates). A placeholder on a line of its own ends the step if Watchtower fails. To handle the failure in the script, write for example `{{config.watchtowerCheck}} || status=$?`. Custom scripts without these placeholders run independently of the **Use Watchtower** setting.
+
 ### Mailcow
 
 The [Mailcow example](examples/mailcow-package-manager.json) updates [Mailcow](https://mailcow.email) with its own `update.sh`:
