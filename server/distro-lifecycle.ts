@@ -81,6 +81,7 @@ function getProductKey(input: OsLifecycleInput): string | null {
   if (osId === "debian" || osName.includes("debian")) return "debian";
   if (osId === "fedora" || osName.includes("fedora")) return "fedora";
   if (osId === "alpine" || osName.includes("alpine")) return "alpine";
+  if (osId === "openwrt" || osName.includes("openwrt")) return "openwrt";
   return null;
 }
 
@@ -88,7 +89,7 @@ function getCycle(productKey: string, input: OsLifecycleInput): string {
   const version = normalize(input.osVersion);
   if (!version) return "";
 
-  if (productKey === "ubuntu" || productKey === "alpine") {
+  if (productKey === "ubuntu" || productKey === "alpine" || productKey === "openwrt") {
     return getMajorMinor(version);
   }
 

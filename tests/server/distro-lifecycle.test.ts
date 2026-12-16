@@ -131,6 +131,20 @@ describe("resolveOsLifecycle", () => {
     expect(lifecycle.osLifecycleLabel).toBe("Devuan 6 security support until 2028-08-09; LTS until 2030-06-30");
   });
 
+  test("matches OpenWrt point releases and snapshots to their release series", () => {
+    for (const osVersion of ["25.12.6", "25.12-snapshot"]) {
+      const lifecycle = resolveOsLifecycle(
+        { osId: "openwrt", osIdLike: "lede openwrt", osName: `OpenWrt ${osVersion}`, osVersion },
+        { now: new Date("2026-06-16T12:00:00Z"), warningDays: 180 },
+      );
+      expect(lifecycle.osLifecycleLabel).toBe("OpenWrt 25.12 supported until 2027-02-28");
+    }
+    expect(resolveOsLifecycle(
+      { osId: "openwrt", osVersion: "snapshot" },
+      { now: new Date("2026-06-16T12:00:00Z") },
+    ).osLifecycleStatus).toBe("unknown");
+  });
+
   test("does not match Debian-like derivatives against Debian releases", () => {
     const lifecycle = resolveOsLifecycle(
       { osId: "linuxmint", osIdLike: "debian", osName: "LMDE 6 (faye)", osVersion: "6" },

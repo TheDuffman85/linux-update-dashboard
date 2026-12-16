@@ -39,7 +39,7 @@ import {
 } from "./script-service";
 import { getDistroEolWarningDays, isDistroEolDetectionEnabled } from "./settings-service";
 import {
-  listRestartableServices,
+  countServicesNeedingRestart,
   normalizeServiceSkipPatterns,
   parseServiceRestartInfo,
   resolveServiceSkipPatterns,
@@ -1551,10 +1551,10 @@ export function markServiceRestartScanStale(
   getDb().update(systems)
     .set({
       serviceRestartInfo: JSON.stringify(next),
-      serviceRestartCount: listRestartableServices(
+      serviceRestartCount: countServicesNeedingRestart(
         next,
         resolveServiceSkipPatterns(parseServiceRestartSkipPatterns(current.serviceRestartSkipPatterns)),
-      ).length,
+      ),
     })
     .where(eq(systems.id, systemId))
     .run();
@@ -1569,10 +1569,10 @@ function needrestartOffValues(
   if (info && info.needrestart !== undefined) {
     const next = withoutNeedrestart(info);
     values.serviceRestartInfo = JSON.stringify(next);
-    values.serviceRestartCount = listRestartableServices(
+    values.serviceRestartCount = countServicesNeedingRestart(
       next,
       resolveServiceSkipPatterns(parseServiceRestartSkipPatterns(system.serviceRestartSkipPatterns ?? null)),
-    ).length;
+    );
   }
   return values;
 }
@@ -1638,7 +1638,7 @@ export function setServiceRestartSkipPatterns(systemId: number, patterns: string
   getDb().update(systems)
     .set({
       serviceRestartSkipPatterns: patterns ? JSON.stringify(patterns) : null,
-      serviceRestartCount: listRestartableServices(info, resolveServiceSkipPatterns(patterns)).length,
+      serviceRestartCount: countServicesNeedingRestart(info, resolveServiceSkipPatterns(patterns)),
       updatedAt: now,
     })
     .where(eq(systems.id, systemId))
@@ -1888,6 +1888,8 @@ function describeServiceRestartScan(info: ServiceRestartInfo): string {
       ? info.status === "ok" ? "No services need a restart." : "The incomplete scan listed no services."
       : `${plural(info.services.length, "service")} ${info.services.length === 1 ? "needs" : "need"} a restart: ${info.services.map((service) => service.unit).join(", ")}`,
   ];
+  // Without a known init system, the affected daemons are the processes listed below.
+  if (info.init === "other" && info.services.length === 0 && info.otherProcesses.length > 0) lines.length = 0;
   if (info.managerNeedsReexec) lines.push("The service manager (PID 1) still uses replaced files.");
   if (info.otherProcesses.length > 0) {
     lines.push(`${plural(info.otherProcesses.length, "process", "processes")} outside a service still use replaced files.`);
@@ -2287,7 +2289,7 @@ export async function updateSystemInfo(
   const needrestartReboot = !!scanned && !!serviceRestart?.needrestartReboot;
   const restartFields = {
     serviceRestartInfo: serviceRestart ? JSON.stringify(serviceRestart) : null,
-    serviceRestartCount: listRestartableServices(serviceRestart, skipPatterns).length,
+    serviceRestartCount: countServicesNeedingRestart(serviceRestart, skipPatterns),
     serviceRestartWarningDismissed: warningDismissed,
   };
   let failure = systemInfoRun.thrown;

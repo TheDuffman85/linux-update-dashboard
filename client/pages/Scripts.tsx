@@ -223,7 +223,7 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     purpose: "Finds services that still run replaced binaries or libraries. It runs before system info, only on systems with service restart detection turned on.",
     stepBehavior: "Steps run in order as separate commands, and their output is read together. With a sudo password, use one sudo call per step.",
     outputConsumer: "The built-in parser reads the ===RESTART_SERVICES=== section into the system page's service list. The result is stored in activity history.",
-    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
+    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|procd|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
     exitCodeBehavior: "Exit codes are ignored. Without a ===RESTART_SERVICES=== section, the previous list is kept and marked out of date.",
     relevantPlaceholders: ["{{sudo:COMMAND}}"],
     defaultStepBadge: "service list",

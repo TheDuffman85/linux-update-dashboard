@@ -23,7 +23,7 @@ export function isServiceRestartScanProblem(value: unknown): value is ServiceRes
   return value === "partial" || value === "denied" || value === "unsupported" || value === "filtered";
 }
 
-export type ServiceRestartInitSystem = "systemd" | "openrc" | "other";
+export type ServiceRestartInitSystem = "systemd" | "openrc" | /** OpenWrt */ "procd" | "other";
 
 export interface ServiceRestartProcess {
   pid: number;
@@ -31,7 +31,7 @@ export interface ServiceRestartProcess {
 }
 
 export interface ServiceRestartService {
-  /** systemd unit (`nginx.service`) or OpenRC service name (`nginx`). */
+  /** systemd unit (`nginx.service`), or OpenRC or procd service name (`nginx`). */
   unit: string;
   processes: ServiceRestartProcess[];
   /** A sample of the replaced files the service still maps. */
@@ -120,6 +120,9 @@ export const DEFAULT_SERVICE_RESTART_SKIP_PATTERNS: readonly string[] = [
   "sddm",
   "lightdm",
   "networking",
+  // OpenWrt: netifd and the Wi-Fi daemons.
+  "network",
+  "wpad",
   "NetworkManager",
   "systemd-networkd",
   "wpa_supplicant",
@@ -234,4 +237,30 @@ export function listRestartableServices(
   patterns: readonly string[],
 ): ServiceRestartService[] {
   return (info?.services ?? []).filter((service) => !isServiceSkipped(service.unit, patterns));
+}
+
+/**
+ * Names of affected programs on a host whose init system the scan does not know,
+ * or cannot query, such as OpenWrt without root. Its daemons cannot be matched to
+ * services, so the scan reports them all as processes outside one. On other
+ * hosts those are VMs or manually started programs, which no service restart
+ * fixes, so this returns none.
+ * Names on the skip list or already listed as a service are left out.
+ */
+export function listRestartableProcessNames(
+  info: ServiceRestartInfo | null | undefined,
+  patterns: readonly string[],
+): string[] {
+  if (info?.init !== "other") return [];
+  const units = new Set(info.services.map((service) => service.unit.replace(/\.service$/, "")));
+  const names = new Set(info.otherProcesses.map((process) => process.comm || String(process.pid)));
+  return [...names].filter((name) => !units.has(name) && !isServiceSkipped(name, patterns)).sort();
+}
+
+/** The number behind the service-restart flag on the dashboard and in lists. */
+export function countServicesNeedingRestart(
+  info: ServiceRestartInfo | null | undefined,
+  patterns: readonly string[],
+): number {
+  return listRestartableServices(info, patterns).length + listRestartableProcessNames(info, patterns).length;
 }

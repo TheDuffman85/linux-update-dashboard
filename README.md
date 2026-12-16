@@ -422,7 +422,7 @@ Either way, the database is first copied to a `before-restore-<time>` folder nex
 | DNF | Fedora, RHEL 8+, AlmaLinux, Rocky |
 | YUM | CentOS, older RHEL |
 | Pacman | Arch Linux, Manjaro |
-| APK | Alpine Linux |
+| APK | Alpine Linux, [OpenWrt](#openwrt) 25.12 and later |
 | pkg | FreeBSD, pfSense (firmware upgrades opt-in) |
 | Flatpak | Any cross-distribution host |
 | Snap | Any cross-distribution host |
@@ -437,6 +437,14 @@ Per-system options include APT `upgrade` or `full-upgrade`, DNF `upgrade` or `di
 A missing configured manager stays visible as **Not detected**. Removing it here deletes its settings, secret assignments, and script choices. Removing it under **Scripts** resets only its script choices.
 
 Held or pinned updates are marked as kept back. Auto-hide excludes them from pending counts until the hold is lifted. They cannot be upgraded individually. If a lookup fails, check the warning in the activity log. Previously detected pins remain in effect until a successful check.
+
+### OpenWrt
+
+OpenWrt 25.12 and later is supported through its APK package manager. Earlier releases use `opkg` and have reached end of life; add them with a [custom package manager](SCRIPTS.md#custom-package-managers). No extra packages are needed on the router.
+
+Connect as `root`, the default login. Update checks, package upgrades, repository files in `/etc/apk/repositories.d`, reboots, release [lifecycle warnings](#distribution-lifecycle-warnings), and [service restarts](#service-restarts) work as on other systems.
+
+Package upgrades are stored on the router's writable overlay and do not replace the firmware image. Check the free space first, and use OpenWrt's own sysupgrade to update the kernel or move to a new release.
 
 ### Docker and Podman
 
@@ -604,11 +612,11 @@ Assign a **Secret** credential per system and reference the configured environme
 
 ## Service Restarts
 
-Enable **Detect services that need a restart** in a system's settings to find services still using replaced binaries or libraries. Detection is off by default. Each refresh checks memory mappings and associates processes with systemd or OpenRC services. Containers, user sessions, and changes to interpreted scripts are outside this scan.
+Enable **Detect services that need a restart** in a system's settings to find services still using replaced binaries or libraries. Detection is off by default. Each refresh checks memory mappings and associates processes with systemd, OpenRC, or OpenWrt (procd) services. Containers, user sessions, and changes to interpreted scripts are outside this scan.
 
 Filter the dashboard with `is:restart`, open a system, and review the affected services and files. **Restart selected** restarts up to 50 services that are still running. If the follow-up scan fails, refresh before retrying. Changing the host, user, port, ProxyJump, or trusted host key invalidates the list, including for systems using a changed jump host.
 
-The **Skip list** excludes potentially disruptive services such as networking, login sessions, container runtimes, and cluster managers from counts and preselection. Patterns accept `*` and `?` with an optional `.service` suffix. The system page also flags PID 1 and processes outside services.
+The **Skip list** excludes potentially disruptive services such as networking, login sessions, container runtimes, and cluster managers from counts and preselection. Patterns accept `*` and `?` with an optional `.service` suffix. The system page also flags PID 1 and processes outside services. These do not count, except on hosts with another init system: processes cannot be matched to services there, so each affected program counts as one unless its name is on the skip list. Restart those on the host. OpenWrt reports its services only to `root`, so other logins there are treated the same way.
 
 The activity history shows the scan as a step of each check, and of each upgrade, autoremove, or repair, whose follow-up check runs it, next to the system info and package-manager detection those checks run. The scan is the **Service restart detection** script on the **Scripts** page; copy it to change how services are found, as described in [Service restart detection](SCRIPTS.md#service-restart-detection).
 
@@ -636,7 +644,7 @@ Enable **Also ask needrestart** to include interpreted daemons such as Python or
 
 A successful scan can also flag a reboot for a newer kernel of the running variant or updated CPU microcode. Containers skip both checks and virtual machines skip microcode. Dismissing a reboot warning hides it until the next boot.
 
-Changing the SSH connection or a jump host disables the option. Duplicates start with it off. Hosts without systemd or OpenRC need a custom restart script to restart SysV services.
+Changing the SSH connection or a jump host disables the option. Duplicates start with it off. Hosts without systemd, OpenRC, or procd need a custom restart script to restart SysV services.
 
 When the SSH user is not root, add this rule; **Sudoers setup** includes it as an active rule while the option is on:
 

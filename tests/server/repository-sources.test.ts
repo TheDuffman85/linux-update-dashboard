@@ -14,6 +14,7 @@ import { initSSHManager } from "../../server/ssh/connection";
 import { SecretInput } from "../../server/ssh/secret-input";
 import {
   REPOSITORY_SOURCE_CONTENT_ENV,
+  encodeRepositorySourceContent,
   REPOSITORY_SOURCE_MAX_EDIT_BYTES,
   REPOSITORY_SOURCE_MAX_FILE_BYTES,
   buildRepositorySourceWriteCommand,
@@ -302,6 +303,28 @@ describe("repository source shell commands", () => {
     expect(files[2]).toMatchObject({ content: "deb https://***@example.com/ stable main\n", redacted: true });
   });
 
+  test("reads files on hosts without base64, such as OpenWrt", () => {
+    const file = join(tempDir, "distfeeds.list");
+    const content = "https://downloads.openwrt.org/\u00fc/packages.adb\n\n# two\n";
+    writeFileSync(file, content);
+    const groups = [group(file)];
+    const script = buildRepositorySourcesCommand(groups);
+    // A stub stands in for hexdump, which not every development machine has.
+    const bin = join(tempDir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "hexdump"), `#!${process.execPath}\nprocess.stdout.write(require("fs").readFileSync(0).toString("hex"));\n`);
+    chmodSync(join(bin, "hexdump"), 0o755);
+    execFileSync("ln", ["-s", execFileSync("sh", ["-c", "command -v head"], { encoding: "utf8" }).trim(), join(bin, "head")]);
+
+    const stdout = execFileSync("/bin/sh", ["-c", script], { encoding: "utf8", env: { PATH: bin } });
+
+    expect(stdout).toContain("\thex:");
+    expect(parseRepositorySourcesOutput(stdout, groups)).toEqual([
+      expect.objectContaining({ path: file, content, sha256: sha256Hex(content) }),
+    ]);
+    expect(parseRepositorySourcesOutput("F\t0\thex:2f6\tok\t", groups)).toEqual([]);
+  });
+
   test.skipIf(process.getuid?.() === 0)("reports files the SSH user cannot read", () => {
     const dir = join(tempDir, "sources.list.d");
     mkdirSync(dir);
@@ -343,10 +366,11 @@ describe("repository source shell commands", () => {
     writeFileSync(target, "deb http://old.example.com/ stable main\n");
     const binDir = join(tempDir, "bin");
     writeFakeSudo(binDir, options);
-    const content = "deb http://new.example.com/ stable main\n# ünïcödé\n";
+    const content = "  deb http://new.example.com/ stable main\n# ünïcödé \\n \\\\ \\0101 %s 'q' $HOME\r\n";
     const secret = new SecretInput([{
       envVar: REPOSITORY_SOURCE_CONTENT_ENV,
-      value: Buffer.from(content).toString("base64"),
+      value: encodeRepositorySourceContent(content),
+      shellOnly: true,
     }]);
 
     const stagingDirs = () => readdirSync("/tmp").filter((name) => name.startsWith("ludash_")).sort();
@@ -513,7 +537,7 @@ describe("repository sources routes", () => {
     const [, writeCommand, , sudoPassword, , , options] = sshManager.runCommand.mock.calls[1];
     expect(writeCommand).toContain(`target='${debianSourcesPath}'`);
     expect(writeCommand).toContain("sudo -S -p '' -e \"$target\"");
-    expect(writeCommand).not.toContain(Buffer.from(newContent).toString("base64"));
+    expect(writeCommand).not.toContain("main contrib");
     expect(sudoPassword).toBe("sudo-password");
     expect(options.secretInput.envVars).toEqual([REPOSITORY_SOURCE_CONTENT_ENV]);
 

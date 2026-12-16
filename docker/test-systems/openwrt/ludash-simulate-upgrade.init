@@ -1,0 +1,7 @@
+#!/bin/sh /etc/rc.common
+# Flags the demo services at boot, once they all run.
+START=99
+
+boot() {
+	( sleep 3; /usr/sbin/ludash-simulate-upgrade ) </dev/null >/dev/null 2>&1 &
+}

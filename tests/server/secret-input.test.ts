@@ -13,14 +13,9 @@ import {
   SecretInput,
   StreamRedactor,
 } from "../../server/ssh/secret-input";
+import { decodePrintf, remoteScript } from "../helpers/remote-command";
 
 const TOKEN = "ghp_exampleTokenValue1234567890";
-
-// Inspect the script as sh receives it, after the login-shell transport.
-function remoteScript(command: string): string {
-  const match = /printf %s ([A-Za-z0-9+/=]+) \| base64 -d/.exec(command);
-  return match ? Buffer.from(match[1], "base64").toString() : command;
-}
 
 function fakeExec() {
   const stream = new EventEmitter() as EventEmitter & {
@@ -369,7 +364,7 @@ describe("buildPersistentSetupCommand with secrets", () => {
       false,
       preamble,
     );
-    const script = Buffer.from(/printf '%s' '([^']+)'/.exec(setupCmd)![1], "base64").toString();
+    const script = decodePrintf(/printf %b '([^']+)'/.exec(setupCmd)![1]);
 
     expect(useSudoStdin).toBe(false);
     expect(useStdinPipe).toBe(true);

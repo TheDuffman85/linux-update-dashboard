@@ -4106,7 +4106,7 @@ function validateRestartRequest(
   const info = systemService.parseServiceRestartInfo(system.serviceRestartInfo);
   if (info?.init === "other" && !hasCustomRestartScript(systemId)) {
     throw new RestartServicesRequestError(
-      "This host runs neither systemd nor OpenRC, so the built-in restart script cannot restart its services. Restart them on the host, or assign a custom restart script.",
+      "This host runs neither systemd nor OpenRC, and no OpenWrt services could be read (this needs a root login), so the built-in restart script cannot restart its services. Restart them on the host, or assign a custom restart script.",
     );
   }
   if (info?.stale) {

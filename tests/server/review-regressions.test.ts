@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { remoteScript } from "../helpers/remote-command";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1004,8 +1005,7 @@ test.each(["running", "finished"])(
       "alpha\nbeta\n",
     );
     if (state === "running") {
-      const encoded = /printf %s ([A-Za-z0-9+/=]+) /.exec(exec.mock.calls[1][0]);
-      expect(Buffer.from(encoded?.[1] ?? "", "base64").toString()).toContain("tail -c +7");
+      expect(remoteScript(exec.mock.calls[1][0])).toContain("tail -c +7");
     }
   },
 );

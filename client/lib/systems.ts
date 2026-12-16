@@ -91,7 +91,7 @@ export interface System {
   needsReboot: number;
   /** Latest scan for services running replaced files; null when not collected. */
   serviceRestartInfo: ServiceRestartInfo | null;
-  /** Flagged services that are not on the skip list. */
+  /** Flagged services not on the skip list; without a known init system, affected programs. */
   serviceRestartCount: number;
   /** The system's own skip list; null uses the defaults. */
   serviceRestartSkipPatterns: string[] | null;

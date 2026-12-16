@@ -13,6 +13,7 @@ import { initSSHManager } from "../../server/ssh/connection";
 import {
   NEEDRESTART_COMMAND,
   NEEDRESTART_SCAN_SCRIPT,
+  PROCD_SERVICES_AWK,
   SERVICE_RESTART_CLASSIFIER_AWK,
   SERVICE_RESTART_SCAN_COMMAND,
   SERVICE_RESTART_SCAN_SCRIPT,
@@ -161,6 +162,61 @@ describe("service restart detection", () => {
         "SESSION - 906",
         "PROCESS - 907",
       ]);
+    } finally {
+      rmSync(proc, { recursive: true, force: true });
+    }
+  });
+
+  test("maps processes to OpenWrt services through procd and their parents", () => {
+    const proc = mkdtempSync(join(tmpdir(), "ludash-fake-proc-"));
+    try {
+      // Shape of `ubus call service list` on OpenWrt 25.12.
+      const instance = (pid: number, data = {}) => ({ running: true, pid, command: ["/usr/sbin/x", "-p", "22"], data });
+      const ubus = JSON.stringify({
+        cron: {},
+        dnsmasq: { instances: { cfg01411c: instance(1400), cfg02: { running: false, command: ["x"] } } },
+        dropbear: { instances: { instance1: instance(693, { mdns: { ssh_22: { pid: 5000 } } }) } },
+        "bad name": { instances: { instance1: instance(800) } },
+        network: { instances: { instance1: instance(811) }, data: { x: { pid: 6000 } } },
+      }, null, "\t");
+      const services = execFileSync("awk", [PROCD_SERVICES_AWK], { input: ubus }).toString();
+      expect(services).toBe("procd 1400 dnsmasq\nprocd 693 dropbear\nprocd 811 network\n");
+
+      const processes: Array<[number, string, number]> = [
+        [1, "procd", 0],
+        [693, "dropbear", 1],
+        [1400, "dnsmasq", 1],
+        [1401, "dnsmasq", 1400],
+        [900, "udhcpc", 811],
+        // A login: restarting dropbear would not end it.
+        [1500, "dropbear", 693],
+        [1501, "ash", 1500],
+        [1600, "askfirst", 1],
+      ];
+      for (const [pid, comm, parent] of [...processes, [811, "netifd", 1] as const]) {
+        mkdirSync(join(proc, String(pid)));
+        writeFileSync(join(proc, String(pid), "cgroup"), "0::/\n");
+        writeFileSync(join(proc, String(pid), "comm"), `${comm}\n`);
+        writeFileSync(join(proc, String(pid), "status"), `Name:\t${comm}\nPid:\t${pid}\nPPid:\t${parent}\n`);
+      }
+      const classify = (prefix: string) => execFileSync(
+        "awk",
+        ["-v", "self=0", "-v", `proc=${proc}`, SERVICE_RESTART_CLASSIFIER_AWK],
+        { input: prefix + processes.map(([pid]) => `/proc/${pid}/maps:7f00-7f01 r-xp 00000000 08:01 123 /lib/libc.so (deleted)`).join("\n") },
+      ).toString().trim().split("\n").map((line) => line.split("\t").slice(0, 4).join(" "));
+
+      expect(classify(services)).toEqual([
+        "MANAGER - 1 procd",
+        "SERVICE dropbear 693 dropbear",
+        "SERVICE dnsmasq 1400 dnsmasq",
+        "SERVICE dnsmasq 1401 dnsmasq",
+        "SERVICE network 900 udhcpc",
+        "SESSION - 1500 dropbear",
+        "SESSION - 1501 ash",
+        "PROCESS - 1600 askfirst",
+      ]);
+      // Without procd's list, for example when the login is not root.
+      expect(classify("\n").filter((line) => line.startsWith("SERVICE"))).toEqual([]);
     } finally {
       rmSync(proc, { recursive: true, force: true });
     }
@@ -722,6 +778,23 @@ describe("restartServices", () => {
     await expect(restartServices(systemId, ["apache2"])).rejects.toThrow(/neither systemd nor OpenRC/);
   });
 
+  test("restarts OpenWrt services through their init scripts", async () => {
+    const systemId = createSystem([]);
+    const info = { ...scan(["dnsmasq"]), init: "procd" as const };
+    getDb().update(systems).set({ serviceRestartInfo: JSON.stringify(info) }).where(eq(systems.id, systemId)).run();
+    const commands = mockSsh((command) => command.includes("===RESTART_SERVICES===")
+      ? { stdout: "===RESTART_SERVICES===\nINIT=procd\nSTATUS=ok\n", stderr: "", exitCode: 0 }
+      : { stdout: command.includes("===OS===") ? OS_SECTION : "", stderr: "", exitCode: 0 });
+
+    expect(await restartServices(systemId, ["dnsmasq"])).toMatchObject({ status: "success", restarted: ["dnsmasq"] });
+
+    const restart = commands.find((command) => command.includes("/etc/init.d/dnsmasq restart"));
+    // A restart would start a stopped service, so it runs only while the service does.
+    expect(restart).toContain("if /etc/init.d/dnsmasq running; then");
+    expect(restart).not.toContain("sudo -S -p '' /etc/init.d");
+    expect(systemService.parseServiceRestartInfo(systemService.getSystem(systemId)?.serviceRestartInfo)?.init).toBe("procd");
+  });
+
   test("lets a custom restart script restart services on other init systems", () => {
     const systemId = createSystem([]);
     expect(hasCustomRestartScript(systemId)).toBe(false);
@@ -922,6 +995,40 @@ describe("restartServices", () => {
     expect(system?.serviceRestartCount).toBe(1);
     expect(systemService.parseServiceRestartInfo(system?.serviceRestartInfo)?.services.map((service) => service.unit))
       .toEqual(["dbus.service", "nginx.service"]);
+  });
+
+  test("flags a host without systemd or OpenRC whose daemons use replaced files", async () => {
+    const systemId = createSystem([]);
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => ({
+      stdout: command === SERVICE_RESTART_SCAN_SCRIPT
+        ? [
+          "===RESTART_SERVICES===",
+          "INIT=other",
+          "STATUS=ok",
+          "MANAGER\t-\t1\tprocd\t/lib/libubox.so",
+          "PROCESS\t-\t900\taskfirst\t/lib/libc.so",
+          "PROCESS\t-\t901\taskfirst\t/lib/libc.so",
+          "PROCESS\t-\t1200\todhcpd\t/lib/libubox.so",
+          "PROCESS\t-\t1300\tntpd\t/lib/libc.so",
+          "PROCESS\t-\t1400\tdnsmasq\t/lib/libubus.so",
+          "",
+        ].join("\n")
+        : OS_SECTION,
+      stderr: "",
+      exitCode: 0,
+    });
+    const outputs: Array<string | null> = [];
+
+    await systemService.updateSystemInfo(systemId, sshManager, {} as never, undefined, {
+      finished: (step) => outputs.push(step.output ?? null),
+    });
+
+    expect(systemService.getSystem(systemId)?.serviceRestartCount).toBe(4);
+    expect(outputs[0]).toContain("5 processes outside a service");
+    expect(outputs[0]).not.toContain("No services need a restart");
+    systemService.setServiceRestartSkipPatterns(systemId, ["askfirst"]);
+    expect(systemService.getSystem(systemId)?.serviceRestartCount).toBe(3);
   });
 
   test("adds services from needrestart when it is turned on", async () => {

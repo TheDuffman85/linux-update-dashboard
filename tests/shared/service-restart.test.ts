@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   DEFAULT_SERVICE_RESTART_SKIP_PATTERNS,
+  countServicesNeedingRestart,
   isServiceSkipped,
   isValidServiceName,
   listRestartableServices,
@@ -31,6 +32,7 @@ describe("service restart helpers", () => {
     expect(isServiceSkipped("pve-ha-lrm.service", ["pve-ha-?rm"])).toBe(true);
     expect(isServiceSkipped("nginx.service", DEFAULT_SERVICE_RESTART_SKIP_PATTERNS)).toBe(false);
     expect(isServiceSkipped("NetworkManager.service", DEFAULT_SERVICE_RESTART_SKIP_PATTERNS)).toBe(true);
+    expect(isServiceSkipped("network", DEFAULT_SERVICE_RESTART_SKIP_PATTERNS)).toBe(true);
     expect(isServiceSkipped("docker.service", DEFAULT_SERVICE_RESTART_SKIP_PATTERNS)).toBe(true);
   });
 
@@ -57,6 +59,23 @@ describe("service restart helpers", () => {
     expect(listRestartableServices(info(["dbus.service", "nginx.service"]), resolveServiceSkipPatterns(null))
       .map((service) => service.unit)).toEqual(["nginx.service"]);
     expect(listRestartableServices(info(["dbus.service", "nginx.service"]), [])).toHaveLength(2);
+  });
+
+  test("counts processes outside a service only on hosts with an unknown init system", () => {
+    const otherProcesses = [
+      { pid: 900, comm: "askfirst" },
+      { pid: 901, comm: "askfirst" },
+      { pid: 1200, comm: "odhcpd" },
+      { pid: 1300, comm: "dnsmasq" },
+    ];
+    expect(countServicesNeedingRestart({ ...info([]), init: "other", otherProcesses }, [])).toBe(3);
+    expect(countServicesNeedingRestart({ ...info([]), init: "other", otherProcesses }, ["askfirst"])).toBe(2);
+    // A program needrestart already reported as a service counts once.
+    expect(countServicesNeedingRestart({ ...info(["dnsmasq"]), init: "other", otherProcesses }, [])).toBe(3);
+    expect(countServicesNeedingRestart({ ...info(["nginx.service"]), otherProcesses }, [])).toBe(1);
+    expect(countServicesNeedingRestart({ ...info([]), init: "openrc", otherProcesses }, [])).toBe(0);
+    expect(countServicesNeedingRestart({ ...info(["dnsmasq"]), init: "procd", otherProcesses }, [])).toBe(1);
+    expect(countServicesNeedingRestart(null, [])).toBe(0);
   });
 
   test("normalizes and validates skip patterns", () => {

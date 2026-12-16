@@ -14,8 +14,10 @@ import {
 import {
   DEFAULT_SERVICE_RESTART_SKIP_PATTERNS,
   MAX_SERVICES_PER_RESTART,
+  countServicesNeedingRestart,
   isNeedrestartProblem,
   isServiceSkipped,
+  listRestartableProcessNames,
   normalizeServiceSkipPatterns,
   resolveServiceSkipPatterns,
   type ServiceRestartInfo,
@@ -45,7 +47,7 @@ export function getServiceRestartPanelSeverity(
   if (!info) return null;
   if (hasRestartFindings(info)) {
     const skipPatterns = resolveServiceSkipPatterns(system.serviceRestartSkipPatterns);
-    return info.services.some((service) => !isServiceSkipped(service.unit, skipPatterns)) ? "warning" : "info";
+    return countServicesNeedingRestart(info, skipPatterns) > 0 ? "warning" : "info";
   }
   if (info.stale === true) return "warning";
   return isNeedrestartProblem(info.needrestart) ? "info" : null;
@@ -62,7 +64,8 @@ export function getServiceRestartPanelSignature(info: ServiceRestartInfo): strin
       .map((service) => [service.unit, Math.min(...service.processes.map((process) => process.pid), Infinity)].join(":"))
       .sort(),
     info.managerNeedsReexec,
-    info.otherProcesses.length > 0,
+    // Without a known init system these are the host's daemons, so a new one counts.
+    info.init === "other" ? listRestartableProcessNames(info, []) : info.otherProcesses.length > 0,
     info.stale === true,
     isNeedrestartProblem(info.needrestart) ? info.needrestart : null,
   ]);
@@ -87,7 +90,7 @@ export function ServiceRestartPanel({
 }) {
   const { t } = useI18n();
   const { addToast } = useToast();
-  // The built-in restart script supports only systemd and OpenRC; needrestart
+  // The built-in restart script supports systemd, OpenRC, and procd; needrestart
   // can also report SysV services, which stay listed but are not selectable.
   const initSupported = system.serviceRestartInfo?.init !== "other" || system.serviceRestartCustomScript === true;
   const canRestart = !readOnly && restartAllowed && initSupported;

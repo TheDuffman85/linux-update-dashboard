@@ -79,9 +79,9 @@ SESSION<TAB>-<TAB>2051<TAB>bash
 PROCESS<TAB>-<TAB>3307<TAB>qemu-system-x86
 ```
 
-- `INIT` is `systemd`, `openrc`, or `other`; the built-in restart script supports only the first two.
+- `INIT` is `systemd`, `openrc`, `procd` (OpenWrt), or `other`; the built-in restart script supports all but the last.
 - `STATUS` is `ok`, `partial` (only the SSH user's processes), `denied` (sudo refused), or `unsupported`; anything but `ok` shows a warning on the system page.
-- `SERVICE` lines name the unit, PID, command name, and any replaced files. `MANAGER` marks PID 1, `SESSION` a process in a user session, and `PROCESS` one outside a service.
+- `SERVICE` lines name the unit, PID, command name, and any replaced files. `MANAGER` marks PID 1, `SESSION` a process in a user session, and `PROCESS` one outside a service. With `INIT=other`, `PROCESS` lines count toward the service restart flag, once per command name.
 
 Without the section, the previous list is kept and marked out of date, which blocks restarts until a scan succeeds.
 

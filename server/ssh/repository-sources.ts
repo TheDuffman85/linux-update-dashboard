@@ -50,8 +50,8 @@ export interface RepositorySourceFile {
 /** Maximum bytes returned per file; larger files are truncated. */
 export const REPOSITORY_SOURCE_MAX_FILE_BYTES = 128 * 1024;
 /**
- * Maximum size of an edited file. The base64 content travels as one exported
- * shell variable, which must stay below Linux's 128 KiB per-string exec limit.
+ * Maximum size of an edited file. The content travels as one line on stdin
+ * into a shell variable.
  */
 export const REPOSITORY_SOURCE_MAX_EDIT_BYTES = 64 * 1024;
 /** Maximum number of files read in one request. */
@@ -159,12 +159,20 @@ function assertSafeGlob(glob: string): void {
 
 /**
  * Build the read-only listing command. Each matched regular file produces one
- * line: `F <group index> <base64 path> ok|unreadable <base64 content>`.
+ * line: `F <group index> <path> ok|unreadable <content>`, with path and content
+ * in base64, or as "hex:" and hex digits on hosts without base64 (OpenWrt).
  */
 export function buildRepositorySourcesCommand(groups: RepositorySourcePatternGroup[]): string {
   const lines = [
     "# Read repository source files as the SSH user (read-only).",
-    "command -v base64 >/dev/null 2>&1 || { echo 'base64 is required to read repository sources' >&2; exit 127; }",
+    "if command -v base64 >/dev/null 2>&1; then",
+    "  encode() { base64 | tr -d '\\n'; }",
+    "elif command -v hexdump >/dev/null 2>&1; then",
+    "  encode() { printf hex:; hexdump -v -e '1/1 \"%02x\"'; }",
+    "else",
+    "  echo 'base64 or hexdump is required to read repository sources' >&2",
+    "  exit 127",
+    "fi",
     "n=0",
   ];
   groups.forEach((group, index) => {
@@ -175,10 +183,10 @@ export function buildRepositorySourcesCommand(groups: RepositorySourcePatternGro
       `  [ "$n" -lt ${REPOSITORY_SOURCE_MAX_FILES} ] || break`,
       "  n=$((n + 1))",
       `  printf 'F\\t${index}\\t'`,
-      "  printf '%s' \"$f\" | base64 | tr -d '\\n'",
+      "  printf '%s' \"$f\" | encode",
       '  if [ -r "$f" ]; then',
       "    printf '\\tok\\t'",
-      `    head -c ${REPOSITORY_SOURCE_MAX_FILE_BYTES + 1} "$f" | base64 | tr -d '\\n'`,
+      `    head -c ${REPOSITORY_SOURCE_MAX_FILE_BYTES + 1} "$f" | encode`,
       "  else",
       "    printf '\\tunreadable\\t'",
       "  fi",
@@ -190,9 +198,15 @@ export function buildRepositorySourcesCommand(groups: RepositorySourcePatternGro
   return lines.join("\n");
 }
 
+/** One line for `printf %b`; escapes only what it or reading a line would change. */
+export function encodeRepositorySourceContent(content: string): string {
+  return content.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\r", "\\r");
+}
+
 /**
  * Replace one existing repository source file with the content delivered in
- * $LUDASH_REPOSITORY_SOURCE (base64, read from stdin by the secret preamble).
+ * $LUDASH_REPOSITORY_SOURCE (see encodeRepositorySourceContent, read from stdin
+ * by the secret preamble).
  *
  * Root writes the file directly. Everyone else goes through sudoedit: it copies
  * the file to a temporary file owned by the SSH user, runs the "editor" (here a
@@ -213,7 +227,7 @@ export function buildRepositorySourceWriteCommand(path: string): string {
     "fi",
     "dir=$(mktemp -d /tmp/ludash_XXXXXX) || exit 1",
     "trap 'rm -rf \"$dir\"' EXIT",
-    `printf '%s' "${contentVar}" | base64 -d > "$dir/content" || { echo "Could not decode the new file content" >&2; exit 1; }`,
+    `printf %b "${contentVar}" > "$dir/content" || { echo "Could not write the new file content" >&2; exit 1; }`,
     `unset ${REPOSITORY_SOURCE_CONTENT_ENV}`,
     'if [ "$(id -u)" = "0" ]; then',
     '  cat "$dir/content" > "$target"',
@@ -231,7 +245,11 @@ export function buildRepositorySourceWriteCommand(path: string): string {
   ].join("\n");
 }
 
-function decodeBase64(value: string): Buffer | null {
+function decodeField(value: string): Buffer | null {
+  if (value.startsWith("hex:")) {
+    const digits = value.slice("hex:".length);
+    return /^(?:[0-9a-f]{2})*$/.test(digits) ? Buffer.from(digits, "hex") : null;
+  }
   if (!BASE64.test(value) || value.length % 4 !== 0) return null;
   return Buffer.from(value, "base64");
 }
@@ -279,7 +297,7 @@ export function parseRepositorySourcesOutput(
     const parts = line.replace(/\r$/, "").split("\t");
     if (parts[0] !== "F" || parts.length !== 5) continue;
     const group = groups[Number(parts[1])];
-    const pathBytes = decodeBase64(parts[2]);
+    const pathBytes = decodeField(parts[2]);
     if (!group || !pathBytes) continue;
     const path = pathBytes.toString("utf8");
     if (!path.startsWith("/") || /[\u0000-\u001f\u007f]/.test(path)) continue;
@@ -298,7 +316,7 @@ export function parseRepositorySourcesOutput(
     let truncated = false;
     let redacted = false;
     if (readable) {
-      const bytes = decodeBase64(parts[4]);
+      const bytes = decodeField(parts[4]);
       if (!bytes) continue;
       truncated = bytes.length > REPOSITORY_SOURCE_MAX_FILE_BYTES;
       rawBytes = bytes.subarray(0, REPOSITORY_SOURCE_MAX_FILE_BYTES);

@@ -503,7 +503,7 @@ function serializeSystem(s: Record<string, unknown>) {
         : [],
     scriptOverrides:
       typeof s.id === "number" ? scriptService.getSystemOverrides(s.id) : {},
-    // The built-in restart script supports only systemd and OpenRC.
+    // The built-in restart script supports only systemd, OpenRC, and procd.
     serviceRestartCustomScript:
       typeof s.id === "number" ? scriptService.hasCustomRestartScript(s.id) : false,
   };
