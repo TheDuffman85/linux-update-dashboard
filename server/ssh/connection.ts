@@ -166,15 +166,19 @@ function processAlive(pid: string): string {
 // A sudo child can outlive the session leader and be invisible to kill -0.
 // BusyBox lacks pgrep -g. Read both columns in one snapshot, and require a
 // successful listing with numeric rows before declaring the group empty.
-// OpenWrt's ps has no -o, so read /proc there. The name in a stat line is in
-// parentheses and may hold spaces.
+// OpenWrt's ps has no -o, so read /proc there, and only there: elsewhere a
+// failed ps must stay a failure. The name in a stat line is in parentheses and
+// may hold spaces.
 const PROCESS_GROUP_STATE = `if kill -0 "$PID" 2>/dev/null; then
   echo alive
 else
   case "$(uname -s)" in
     FreeBSD) rows=$(ps -axo pid,pgid) || exit 1 ;;
-    *) rows=$(ps -eo pid,pgid 2>/dev/null) ||
-      rows=$(cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\\([0-9]*\\) (.*) [^ ]* [0-9]* \\([0-9]*\\) .*/\\1 \\2/p') ;;
+    *) if [ -x /sbin/procd ]; then
+        rows=$(cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\\([0-9]*\\) (.*) [^ ]* [0-9]* \\([0-9]*\\) .*/\\1 \\2/p')
+      else
+        rows=$(ps -eo pid,pgid) || exit 1
+      fi ;;
   esac
   printf '%s\\n' "$rows" | awk -v pid="$PID" '
     $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
