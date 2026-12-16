@@ -684,7 +684,9 @@ export default function Dashboard() {
     () => systems?.filter((s) => isUpgradeAllEligible(s, isUpgrading(s.id))) ?? [],
     [systems, isUpgrading],
   );
-  const disableUpgradeLauncher = upgradeAllBatch.isPending;
+  // Busy systems count here, so the button doesn't flicker while a check or an upgrade runs.
+  const hasUpgradableSystems = systems?.some((s) => s.updateCount > 0 && s.readOnly !== 1) ?? false;
+  const disableUpgradeLauncher = upgradeAllBatch.isPending || !hasUpgradableSystems;
   const dashboardGroupSortById = useMemo(
     () => new Map(dashboardGroups.map((group) => [group.id, group.sortOrder])),
     [dashboardGroups],
