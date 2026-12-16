@@ -9,11 +9,12 @@ import { DashboardSummary } from "../components/dashboard/DashboardSummary";
 import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
+import { UpgradeSystemRow, type UpgradeSelection } from "../components/dashboard/UpgradeSystemRow";
 import { FULL_SYSTEM_ACTIONS, SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
-import { useRefreshCache, useTrackedUpgradeBatch, useUpgradeAllBatch } from "../lib/updates";
+import { useRefreshCache, useTrackedUpgradeBatch, useUpgradeAllBatch, type ExcludedPackage } from "../lib/updates";
 import {
   useCreateDashboardGroup,
   useDashboardGroups,
@@ -126,10 +127,11 @@ export function isSystemInUpgradeScope(
 export function getGroupSelectionState(
   systemIds: number[],
   selectedSystemIds: number[],
+  excludedPackages: Record<number, ExcludedPackage[]> = {},
 ): "all" | "some" | "none" {
-  const selectedCount = systemIds.filter((id) => selectedSystemIds.includes(id)).length;
-  if (selectedCount === 0) return "none";
-  return selectedCount === systemIds.length ? "all" : "some";
+  const selected = systemIds.filter((id) => selectedSystemIds.includes(id));
+  if (selected.length === 0) return "none";
+  return selected.length === systemIds.length && !selected.some((id) => excludedPackages[id]?.length) ? "all" : "some";
 }
 
 export function UpgradeModalGroupHeading({
@@ -267,55 +269,6 @@ function getActiveManagers(system: System): string[] {
 function supportsDefaultUpgradeModeOverride(system: System): boolean {
   const managers = getActiveManagers(system);
   return managers.includes("apt") || managers.includes("dnf");
-}
-
-function getUpgradeSystemRowClass({
-  hasUpdates,
-  isSelected,
-}: {
-  hasUpdates: boolean;
-  isSelected: boolean;
-}): string {
-  const baseClass =
-    "relative grid min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-3 rounded-lg border p-3 pt-11 transition-colors sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:pt-3";
-
-  if (!hasUpdates) {
-    return [
-      baseClass,
-      "border-dashed border-slate-300 bg-slate-50/60",
-      "dark:border-slate-600 dark:bg-slate-900/20",
-    ].join(" ");
-  }
-
-  if (isSelected) {
-    return [
-      baseClass,
-      "border-slate-300 bg-white ring-1 ring-inset ring-slate-100",
-      "dark:border-slate-500 dark:bg-slate-700/55 dark:ring-slate-500/20",
-    ].join(" ");
-  }
-
-  return [
-    baseClass,
-    "border-slate-200 bg-slate-50/70",
-    "dark:border-slate-700 dark:bg-slate-800/45",
-  ].join(" ");
-}
-
-function getUpgradeSystemNameClass({
-  hasUpdates,
-  isSelected,
-}: {
-  hasUpdates: boolean;
-  isSelected: boolean;
-}): string {
-  if (!hasUpdates) {
-    return "block min-w-0 flex-1 truncate text-sm text-slate-500 dark:text-slate-400";
-  }
-
-  return isSelected
-    ? "block min-w-0 flex-1 truncate text-sm font-medium text-slate-900 dark:text-slate-50"
-    : "block min-w-0 flex-1 truncate text-sm text-slate-500 dark:text-slate-400";
 }
 
 function isDefaultFullUpgradeEnabled(system: System): boolean {
@@ -557,6 +510,10 @@ export default function Dashboard() {
   const batchRunning = upgradeAllBatch.isPending || (!!progress && progress.finished < progress.total);
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [selectedSystemIds, setSelectedSystemIds] = useState<number[]>([]);
+  // Single updates left out of the next run, by system.
+  const [excludedPackages, setExcludedPackages] = useState<Record<number, ExcludedPackage[]>>({});
+  // Systems whose updates the upgrade dialog shows. Every system is collapsed when it opens.
+  const [expandedUpgradeSystemIds, setExpandedUpgradeSystemIds] = useState<number[]>([]);
   const [fullUpgradeSelections, setFullUpgradeSelections] = useState<Record<number, boolean>>({});
   const [upgradeModalSystems, setUpgradeModalSystems] = useState<System[]>([]);
   const [upgradeScope, setUpgradeScope] = useState<UpgradeScope | null>(null);
@@ -728,7 +685,10 @@ export default function Dashboard() {
   const selectedSystems = modalSystems.filter(
     (s) => selectedSystemIds.includes(s.id) && s.updateCount > 0,
   );
-  const selectedUpdateCount = selectedSystems.reduce((sum, s) => sum + s.updateCount, 0);
+  const selectedUpdateCount = selectedSystems.reduce(
+    (sum, s) => sum + Math.max(0, s.updateCount - (excludedPackages[s.id]?.length ?? 0)),
+    0,
+  );
   const orderedGroupsForModal = useMemo(() => {
     const knownGroupIds = new Set(dashboardGroups.map((group) => group.id));
     const groups: UpgradeModalGroup[] = dashboardGroups
@@ -795,6 +755,8 @@ export default function Dashboard() {
     const candidateIds = new Set(candidates.map((system) => system.id));
     setUpgradeScope(scope);
     setSelectedSystemIds(defaultSelectedSystemIds.filter((id) => candidateIds.has(id)));
+    setExcludedPackages({});
+    setExpandedUpgradeSystemIds([]);
     setUpgradeModalSystems(candidates);
     setFullUpgradeSelections(Object.fromEntries(
       candidates.map((s) => [s.id, isDefaultFullUpgradeEnabled(s)])
@@ -806,12 +768,24 @@ export default function Dashboard() {
     setShowUpgradeConfirm(false);
     setUpgradeScope(null);
     setSelectedSystemIds([]);
+    setExcludedPackages({});
+    setExpandedUpgradeSystemIds([]);
     setUpgradeModalSystems([]);
     setFullUpgradeSelections({});
   };
 
-  const toggleSystemSelection = (systemId: number) => {
-    setSelectedSystemIds((current) =>
+  const changeSystemSelection = (systemId: number, { isSelected, excluded }: UpgradeSelection) => {
+    setSelectedSystemIds((current) => {
+      const others = current.filter((id) => id !== systemId);
+      return isSelected ? [...others, systemId] : others;
+    });
+    setExcludedPackages((current) => ({ ...current, [systemId]: excluded }));
+  };
+
+  const allUpgradeSystemsExpanded = modalSystems.every((system) => expandedUpgradeSystemIds.includes(system.id));
+
+  const toggleUpgradeSystemExpanded = (systemId: number) => {
+    setExpandedUpgradeSystemIds((current) =>
       current.includes(systemId)
         ? current.filter((id) => id !== systemId)
         : [...current, systemId]
@@ -819,11 +793,8 @@ export default function Dashboard() {
   };
 
   const toggleGroupSelection = (systemIds: number[]) => {
-    setSelectedSystemIds((current) =>
-      getGroupSelectionState(systemIds, current) === "all"
-        ? current.filter((id) => !systemIds.includes(id))
-        : [...current, ...systemIds.filter((id) => !current.includes(id))]
-    );
+    const isSelected = getGroupSelectionState(systemIds, selectedSystemIds, excludedPackages) !== "all";
+    for (const id of systemIds) changeSystemSelection(id, { isSelected, excluded: [] });
   };
 
   const toggleFullUpgradeSelection = (systemId: number) => {
@@ -944,6 +915,7 @@ export default function Dashboard() {
     if (systemsToUpgrade.length === 0) return;
 
     const fullUpgradeBySystemId = fullUpgradeSelections;
+    const excludedBySystemId = excludedPackages;
     closeUpgradeConfirm();
     const items = systemsToUpgrade.map((s) => {
       const canOverrideMode = supportsDefaultUpgradeModeOverride(s);
@@ -956,6 +928,7 @@ export default function Dashboard() {
       return {
         systemId: s.id,
         defaultUpgradeModeOverride,
+        ...(excludedBySystemId[s.id]?.length ? { excludedPackages: excludedBySystemId[s.id] } : {}),
       };
     });
     upgradeAllBatch.mutate(items, {
@@ -1168,14 +1141,35 @@ export default function Dashboard() {
             : t("pages.dashboard.upgradeAllSystems")
         }
       >
-        <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">
-          {t("pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel", {
-            updates: selectedUpdateCount,
-            updateLabel: selectedUpdateCount === 1 ? t("pages.dashboard.update") : t("pages.dashboard.updates"),
-            systems: selectedSystems.length,
-            systemLabel: selectedSystems.length === 1 ? t("pages.dashboard.system") : t("pages.dashboard.systems"),
-          })}
-        </p>
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <p className="min-w-0 text-sm text-slate-600 dark:text-slate-300">
+            {t("pages.dashboard.applyUpdatesUpdatelabelAcrossSystemsSystemlabel", {
+              updates: selectedUpdateCount,
+              updateLabel: selectedUpdateCount === 1 ? t("pages.dashboard.update") : t("pages.dashboard.updates"),
+              systems: selectedSystems.length,
+              systemLabel: selectedSystems.length === 1 ? t("pages.dashboard.system") : t("pages.dashboard.systems"),
+            })}
+          </p>
+          {modalSystems.length > 1 && (
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedUpgradeSystemIds(allUpgradeSystemsExpanded ? [] : modalSystems.map((system) => system.id))
+              }
+              className="dashboard-tool shrink-0"
+            >
+              <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d={allUpgradeSystemsExpanded ? "m7 11 5-5 5 5M7 18l5-5 5 5" : "m7 6 5 5 5-5M7 13l5 5 5-5"}
+                />
+              </svg>
+              {t(allUpgradeSystemsExpanded ? "pages.dashboard.collapseAllGroups" : "pages.dashboard.expandAllGroups")}
+            </button>
+          )}
+        </div>
         {modalSystems.length > 0 ? (
           <div className="mb-4">
             {orderedGroupsForModal.length === 0 ? (
@@ -1196,79 +1190,33 @@ export default function Dashboard() {
                       selectionState={getGroupSelectionState(
                         group.systems.map((system) => system.id),
                         selectedSystemIds,
+                        excludedPackages,
                       )}
                       onToggleSelection={() =>
                         toggleGroupSelection(group.systems.map((system) => system.id))
                       }
                     />
                     <ul className="min-h-6 space-y-2">
-                      {group.systems.map((s) => {
-                        const isSelected = isUpgradePresetSelected(s, selectedSystemIds);
-                        const canOverrideMode = supportsDefaultUpgradeModeOverride(s);
-                        const fullUpgradeEnabled = fullUpgradeSelections[s.id] ?? false;
-                        const fullUpgradeSaving =
-                          updateSystemUpgradeMode.isPending &&
-                          updateSystemUpgradeMode.variables?.systemId === s.id;
-                        return (
-                          <li
-                            key={s.id}
-                            className={getUpgradeSystemRowClass({ hasUpdates: true, isSelected })}
-                          >
-                            <div className="flex min-w-0 flex-wrap items-center gap-3">
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => toggleSystemSelection(s.id)}
-                                className="shrink-0 rounded"
-                                aria-label={t(
-                                  isSelected
-                                    ? "pages.dashboard.excludeNameFromThisUpgrade"
-                                    : "pages.dashboard.includeNameInThisUpgrade",
-                                  { name: s.name },
-                                )}
-                              />
-                              <span className={getUpgradeSystemNameClass({ hasUpdates: true, isSelected })}>
-                                {s.name}
-                              </span>
-                              {canOverrideMode && (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleFullUpgradeSelection(s.id)}
-                                  disabled={fullUpgradeSaving}
-                                  aria-pressed={fullUpgradeEnabled}
-                                  className={`shrink-0 rounded-md border px-2.5 py-1 text-xs whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                                    fullUpgradeEnabled
-                                      ? "border-blue-600 bg-blue-600 text-white"
-                                      : "border-border bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-                                  }`}
-                                  title={t("pages.dashboard.toggleAndSaveFullUpgradeForThisSystem")}
-                                >
-                                  {t("pages.dashboard.fullUpgrade")}
-                                </button>
-                              )}
-                            </div>
-                            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:justify-start">
-                              <Badge variant="warning" small>
-                                {t("pages.dashboard.countUpdates", { count: s.updateCount })}
-                              </Badge>
-                              {s.securityCount > 0 && (
-                                <Badge variant="danger" small>{t("pages.dashboard.countSecurity", { count: s.securityCount })}</Badge>
-                              )}
-                              {s.keptBackCount > 0 && (
-                                <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: s.keptBackCount })}</Badge>
-                              )}
-                            </div>
-                            <span
-                              className="absolute right-3 top-3 shrink-0 sm:static"
-                              title={t("pages.dashboard.systemUpgradePriorityHelp")}
-                            >
-                              <Badge variant="muted" small>
-                                {t("pages.dashboard.updatePriority")}: {s.updatePriority ?? 1}
-                              </Badge>
-                            </span>
-                          </li>
-                        );
-                      })}
+                      {group.systems.map((s) => (
+                        <UpgradeSystemRow
+                          key={s.id}
+                          system={s}
+                          expanded={expandedUpgradeSystemIds.includes(s.id)}
+                          onToggleExpanded={() => toggleUpgradeSystemExpanded(s.id)}
+                          selection={{
+                            isSelected: isUpgradePresetSelected(s, selectedSystemIds),
+                            excluded: excludedPackages[s.id] ?? [],
+                          }}
+                          onSelectionChange={(selection) => changeSystemSelection(s.id, selection)}
+                          canOverrideMode={supportsDefaultUpgradeModeOverride(s)}
+                          fullUpgradeEnabled={fullUpgradeSelections[s.id] ?? false}
+                          fullUpgradeSaving={
+                            updateSystemUpgradeMode.isPending &&
+                            updateSystemUpgradeMode.variables?.systemId === s.id
+                          }
+                          onToggleFullUpgrade={() => toggleFullUpgradeSelection(s.id)}
+                        />
+                      ))}
                     </ul>
                   </section>
                 ))}

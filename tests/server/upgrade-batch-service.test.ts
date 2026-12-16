@@ -118,6 +118,31 @@ describe("upgrade batch service", () => {
     expect(history.every((row) => row.command?.includes("apt"))).toBe(true);
   });
 
+  test("keeps the excluded packages with the item until it runs", async () => {
+    const db = getDb();
+    const { id: systemId } = db.insert(systems).values({
+      name: "Alpha", hostname: "alpha.local", username: "root", pkgManager: "apt", detectedPkgManagers: '["apt"]',
+    }).returning({ id: systems.id }).get();
+    db.insert(updateCache).values(["bash", "curl"].map((packageName) => ({
+      systemId, pkgManager: "apt", packageName, newVersion: "2",
+    }))).run();
+    const excluded = (...names: string[]) => names.map((packageName) => ({ pkgManager: "apt", packageName }));
+
+    expect(() => createUpgradeBatch([{ systemId, excludedPackages: excluded("bash", "curl") }], { autoRun: false }))
+      .toThrow("Alpha: no updates are left to upgrade");
+    expect(db.select().from(upgradeBatches).all()).toEqual([]);
+
+    createUpgradeBatch([{ systemId, excludedPackages: excluded("curl") }], { autoRun: false });
+    const command = db.select().from(updateHistory).get()?.command;
+    expect(command).toContain("--only-upgrade -y bash");
+    expect(command).not.toContain("curl");
+
+    const applyUpgradeAll = vi.spyOn(updateService, "applyUpgradeAll")
+      .mockResolvedValue({ success: true, warning: false, cancelled: false, output: "" });
+    await runUpgradeBatches();
+    expect(applyUpgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ excludedPackages: excluded("curl") }));
+  });
+
   test("advances system priorities independently inside equal-priority groups", async () => {
     const db = getDb();
     const groups = db.insert(dashboardGroups).values([

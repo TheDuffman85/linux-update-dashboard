@@ -1,0 +1,289 @@
+import { useId } from "react";
+import { isContainerEngine } from "../../../shared/containers";
+import { isPinnedUpdate, isSkippedByUpgradeAll } from "../../../shared/pinned-updates";
+import { useI18n } from "../../lib/i18n";
+import { useSystem, type CachedUpdate, type System } from "../../lib/systems";
+import type { ExcludedPackage } from "../../lib/updates";
+import { Badge } from "../Badge";
+
+/** What the next run upgrades on a system: nothing, or everything but the excluded updates. */
+export interface UpgradeSelection {
+  isSelected: boolean;
+  /** One entry per update. Always empty while the system is not selected. */
+  excluded: ExcludedPackage[];
+}
+
+type SelectableUpdate = Pick<CachedUpdate, "pkgManager" | "packageName" | "isKeptBack">;
+
+function isSameUpdate(a: ExcludedPackage, b: ExcludedPackage): boolean {
+  return a.pkgManager === b.pkgManager && a.packageName === b.packageName;
+}
+
+export function isUpdateSelected(
+  update: SelectableUpdate,
+  { isSelected, excluded }: UpgradeSelection,
+  fullUpgrade: boolean,
+): boolean {
+  return isSelected && !isSkippedByUpgradeAll(update, fullUpgrade) && !excluded.some((entry) => isSameUpdate(entry, update));
+}
+
+/**
+ * Checks or unchecks one update. Unchecking the last one deselects the system, and
+ * checking one on a deselected system selects the system with only that update.
+ */
+export function toggleUpdateSelection(
+  updates: SelectableUpdate[],
+  target: SelectableUpdate,
+  selection: UpgradeSelection,
+  fullUpgrade: boolean,
+): UpgradeSelection {
+  const selectable = updates.filter((update) => !isSkippedByUpgradeAll(update, fullUpgrade));
+  const excluded = selectable.filter((update) => {
+    const selected = isUpdateSelected(update, selection, fullUpgrade);
+    return isSameUpdate(update, target) ? selected : !selected;
+  });
+  if (excluded.length === selectable.length) return { isSelected: false, excluded: [] };
+  return {
+    isSelected: true,
+    excluded: excluded.map(({ pkgManager, packageName }) => ({ pkgManager, packageName })),
+  };
+}
+
+/** The updates a system has available, loaded when its row in the upgrade dialog is expanded. */
+export function UpgradeSystemUpdates({
+  systemId,
+  name,
+  selection,
+  fullUpgrade,
+  onSelectionChange,
+}: {
+  systemId: number;
+  name: string;
+  selection: UpgradeSelection;
+  fullUpgrade: boolean;
+  onSelectionChange: (selection: UpgradeSelection) => void;
+}) {
+  const { t } = useI18n();
+  const { data, isError, isFetching, refetch } = useSystem(systemId);
+
+  if (!data) {
+    return isError ? (
+      <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3 text-xs text-red-700 dark:text-red-400">
+        {t("pages.dashboard.updatesFailed")}
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          disabled={isFetching}
+          className="font-medium underline underline-offset-2 disabled:opacity-50"
+        >
+          {t("common.tryAgain")}
+        </button>
+      </div>
+    ) : (
+      <div role="status" className="flex items-center gap-2 p-3 text-xs text-slate-500 dark:text-slate-400">
+        <span className="spinner spinner-sm shrink-0" aria-hidden="true" />
+        {t("pages.dashboard.loadingUpdates")}
+      </div>
+    );
+  }
+
+  if (data.updates.length === 0) {
+    return (
+      <p className="p-3 text-xs text-slate-500 dark:text-slate-400">
+        {t("pages.systemDetail.noUpdatesAvailable")}
+      </p>
+    );
+  }
+
+  return (
+    // Focusable, so the keyboard can scroll a long list.
+    <div
+      role="region"
+      aria-label={`${name}: ${t("pages.systemDetail.availableUpdates")}`}
+      tabIndex={0}
+      className="max-h-64 overflow-y-auto"
+    >
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="border-b border-border text-start text-slate-500 dark:text-slate-400">
+            <th scope="col" className="px-3 py-1.5 text-start font-medium">{t("pages.systemDetail.package")}</th>
+            <th scope="col" className="hidden px-3 py-1.5 text-start font-medium sm:table-cell">{t("pages.systemDetail.current")}</th>
+            <th scope="col" className="px-3 py-1.5 text-start font-medium">{t("pages.systemDetail.available")}</th>
+            <th scope="col" className="hidden px-3 py-1.5 text-start font-medium sm:table-cell">{t("pages.systemDetail.manager")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.updates.map((update) => (
+            <tr key={update.id} className="border-b border-border align-top last:border-0">
+              <td className="px-3 py-1.5">
+                <label
+                  className="flex flex-wrap items-center gap-x-1.5 gap-y-1"
+                  title={
+                    isPinnedUpdate(update)
+                      ? t("pages.systemDetail.pinnedUpgradeBlocked")
+                      : isSkippedByUpgradeAll(update, fullUpgrade)
+                        ? t("pages.dashboard.keptBackNeedsFullUpgrade")
+                        : undefined
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={isUpdateSelected(update, selection, fullUpgrade)}
+                    disabled={isSkippedByUpgradeAll(update, fullUpgrade)}
+                    onChange={() => onSelectionChange(toggleUpdateSelection(data.updates, update, selection, fullUpgrade))}
+                    className="mr-1 shrink-0 rounded disabled:opacity-50 rtl:ml-1 rtl:mr-0"
+                  />
+                  <span className="min-w-0 break-all">{update.packageName}</span>
+                  {update.isSecurity ? (
+                    <Badge variant="danger" small>{t("pages.systemDetail.security")}</Badge>
+                  ) : null}
+                  {update.isKeptBack ? (
+                    <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
+                  ) : null}
+                </label>
+                {/* The versions of containers are image IDs, so show the image as well. */}
+                {isContainerEngine(update.pkgManager) && update.repository ? (
+                  <div className="break-all text-slate-500 dark:text-slate-400">{update.repository}</div>
+                ) : null}
+              </td>
+              <td className="hidden break-all px-3 py-1.5 font-mono text-slate-500 dark:text-slate-400 sm:table-cell">
+                {update.currentVersion || "-"}
+              </td>
+              <td className="break-all px-3 py-1.5 font-mono font-medium">{update.newVersion || "-"}</td>
+              <td className="hidden px-3 py-1.5 text-slate-500 dark:text-slate-400 sm:table-cell">{update.pkgManager}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** A system in the upgrade dialog, which expands to its available updates. */
+export function UpgradeSystemRow({
+  system,
+  expanded,
+  onToggleExpanded,
+  selection,
+  onSelectionChange,
+  canOverrideMode,
+  fullUpgradeEnabled,
+  fullUpgradeSaving,
+  onToggleFullUpgrade,
+}: {
+  system: System;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  selection: UpgradeSelection;
+  onSelectionChange: (selection: UpgradeSelection) => void;
+  canOverrideMode: boolean;
+  fullUpgradeEnabled: boolean;
+  fullUpgradeSaving: boolean;
+  onToggleFullUpgrade: () => void;
+}) {
+  const { t } = useI18n();
+  const updatesId = useId();
+  const { isSelected } = selection;
+  const isPartial = isSelected && selection.excluded.length > 0;
+  const isFull = isSelected && !isPartial;
+
+  return (
+    <li
+      className={`min-w-0 rounded-lg border transition-colors ${
+        isSelected
+          ? "border-slate-300 bg-white ring-1 ring-inset ring-slate-100 dark:border-slate-500 dark:bg-slate-700/55 dark:ring-slate-500/20"
+          : "border-slate-200 bg-slate-50/70 dark:border-slate-700 dark:bg-slate-800/45"
+      }`}
+    >
+      {/* The name's button covers the whole header; the other controls stay above it. */}
+      <div className="relative grid min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-3 p-3 pt-11 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:pt-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <input
+            type="checkbox"
+            checked={isFull}
+            ref={(element) => {
+              if (element) element.indeterminate = isPartial;
+            }}
+            onChange={() => onSelectionChange({ isSelected: !isFull, excluded: [] })}
+            className="relative z-10 shrink-0 rounded"
+            aria-label={t(
+              isFull
+                ? "pages.dashboard.excludeNameFromThisUpgrade"
+                : "pages.dashboard.includeNameInThisUpgrade",
+              { name: system.name },
+            )}
+          />
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={expanded ? updatesId : undefined}
+            aria-label={`${system.name}: ${t("pages.systemDetail.availableUpdates")}`}
+            onClick={onToggleExpanded}
+            className={`flex min-w-0 flex-1 items-center gap-2 text-start text-sm after:absolute after:inset-0 after:rounded-lg hover:text-blue-600 dark:hover:text-blue-400 ${
+              isSelected
+                ? "font-medium text-slate-900 dark:text-slate-50"
+                : "text-slate-500 dark:text-slate-400"
+            }`}
+          >
+            <svg
+              className={`size-4 shrink-0 text-slate-500 transition-transform dark:text-slate-400 ${expanded ? "rotate-90" : "rtl:rotate-180"}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              aria-hidden="true"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m9 5 7 7-7 7" />
+            </svg>
+            <span className="min-w-0 truncate">{system.name}</span>
+          </button>
+          {canOverrideMode && (
+            <button
+              type="button"
+              onClick={onToggleFullUpgrade}
+              disabled={fullUpgradeSaving}
+              aria-pressed={fullUpgradeEnabled}
+              className={`relative z-10 shrink-0 rounded-md border px-2.5 py-1 text-xs whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                fullUpgradeEnabled
+                  ? "border-blue-600 bg-blue-600 text-white"
+                  : "border-border bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+              title={t("pages.dashboard.toggleAndSaveFullUpgradeForThisSystem")}
+            >
+              {t("pages.dashboard.fullUpgrade")}
+            </button>
+          )}
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:justify-start">
+          <Badge variant="warning" small>
+            {t("pages.dashboard.countUpdates", { count: system.updateCount })}
+          </Badge>
+          {system.securityCount > 0 && (
+            <Badge variant="danger" small>{t("pages.dashboard.countSecurity", { count: system.securityCount })}</Badge>
+          )}
+          {system.keptBackCount > 0 && (
+            <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
+          )}
+        </div>
+        <span
+          className="absolute right-3 top-3 z-10 shrink-0 sm:relative sm:inset-auto"
+          title={t("pages.dashboard.systemUpgradePriorityHelp")}
+        >
+          <Badge variant="muted" small>
+            {t("pages.dashboard.updatePriority")}: {system.updatePriority ?? 1}
+          </Badge>
+        </span>
+      </div>
+      {expanded && (
+        <div id={updatesId} className="border-t border-border">
+          <UpgradeSystemUpdates
+            systemId={system.id}
+            name={system.name}
+            selection={selection}
+            fullUpgrade={fullUpgradeEnabled}
+            onSelectionChange={onSelectionChange}
+          />
+        </div>
+      )}
+    </li>
+  );
+}

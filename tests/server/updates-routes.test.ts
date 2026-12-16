@@ -47,6 +47,22 @@ function seedSystemWithVisibleUpdate(packageNames: string[] = ["bash"]): number 
 }
 
 describe("updates routes validation", () => {
+  test.each([
+    ["not a list", "curl"],
+    ["names without a manager", ["curl"]],
+    ["an entry without a package", [{ pkgManager: "apt" }]],
+  ])("refuses malformed excluded packages: %s", async (_label, excludedPackages) => {
+    const app = new Hono();
+    app.route("/api", updatesRoutes);
+    const res = await app.request("/api/systems/upgrade-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: [{ systemId: 1, excludedPackages }] }),
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("excludedPackages");
+  });
+
   test("rejects invalid system id on check endpoint", async () => {
     const app = new Hono();
     app.route("/api", updatesRoutes);

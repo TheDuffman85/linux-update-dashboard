@@ -196,6 +196,79 @@ describe("update service package manager configs", () => {
     expect(select).toThrow(/Multiple managers/);
   });
 
+  describe("applyUpgradeAll with excluded packages", () => {
+    function setup(pkgManagerConfigs?: Record<string, unknown>, held = "") {
+      const systemId = insertSystem({ pkgManager: "apt", pkgManagerConfigs });
+      getDb().insert(updateCache).values([
+        { systemId, pkgManager: "apt", packageName: "curl", newVersion: "2" },
+        { systemId, pkgManager: "apt", packageName: "openssl", newVersion: "2" },
+        { systemId, pkgManager: "apt", packageName: "linux-image", newVersion: "2", isKeptBack: 1 },
+        { systemId, pkgManager: "snap", packageName: "core22", newVersion: "2" },
+        { systemId, pkgManager: "snap", packageName: "lxd", newVersion: "2", isKeptBack: 1 },
+      ]).run();
+      const ssh = initSSHManager(1, 1, 1, getEncryptor());
+      const commands: string[] = [];
+      (ssh as any).connect = async () => ({});
+      (ssh as any).disconnect = () => {};
+      (ssh as any).runPersistentCommand = async (_conn: unknown, command: string) => {
+        commands.push(command);
+        return { stdout: "ok", stderr: "", exitCode: 0 };
+      };
+      (ssh as any).runCommand = async (_conn: unknown, command: string) => ({
+        stdout: command === SYSTEM_INFO_CMD ? SYSTEM_INFO_OUTPUT : command.includes("apt-mark showhold") ? held : "",
+        stderr: "", exitCode: 0,
+      });
+      return { systemId, commands };
+    }
+    const aptInstall = "install --only-upgrade -y";
+
+    test("upgrades the rest of that manager by name and the other managers as usual", async () => {
+      const { systemId, commands } = setup();
+      await applyUpgradeAll(systemId, { excludedPackages: [{ pkgManager: "apt", packageName: "curl" }] });
+      expect(commands).toHaveLength(2);
+      const apt = commands.find((command) => command.includes("apt-get"))!;
+      // A normal upgrade leaves kept-back packages alone, so they are not named either.
+      expect(apt).toContain(`${aptInstall} openssl;`);
+      expect(apt).not.toContain("linux-image");
+      expect(commands.find((command) => command.includes("snap"))).toContain("snap refresh;");
+    });
+
+    test("skips a manager without packages left", async () => {
+      const { systemId, commands } = setup();
+      // lxd is held on the host, so nothing of snap is left.
+      await applyUpgradeAll(systemId, { excludedPackages: [{ pkgManager: "snap", packageName: "core22" }] });
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toContain("upgrade -y");
+    });
+
+    test("a full upgrade includes kept-back packages, except those on hold", async () => {
+      const options = {
+        defaultUpgradeModeOverride: "aggressive" as const,
+        excludedPackages: [{ pkgManager: "apt", packageName: "curl" }],
+      };
+      const free = setup();
+      await applyUpgradeAll(free.systemId, options);
+      expect(free.commands.some((command) => command.includes(`${aptInstall} linux-image openssl;`))).toBe(true);
+
+      const onHold = setup(undefined, "linux-image\n");
+      await applyUpgradeAll(onHold.systemId, options);
+      expect(onHold.commands.some((command) => command.includes(`${aptInstall} openssl;`))).toBe(true);
+    });
+
+    test("never falls back to upgrading everything when nothing is left", async () => {
+      const { systemId, commands } = setup();
+      const result = await applyUpgradeAll(systemId, {
+        excludedPackages: [
+          { pkgManager: "apt", packageName: "curl" },
+          { pkgManager: "apt", packageName: "openssl" },
+          { pkgManager: "snap", packageName: "core22" },
+        ],
+      });
+      expect(result).toMatchObject({ success: false, output: expect.stringContaining("left out") });
+      expect(commands).toEqual([]);
+    });
+  });
+
   test("applyUpgradeAll uses configured apt and dnf upgrade defaults", async () => {
     const db = getDb();
     const aptSystemId = insertSystem({
