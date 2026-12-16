@@ -238,7 +238,7 @@ spec:
 | `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES` | No | `5` | Minimum interval accepted for cron schedules. |
 | `VITE_MIN_SCHEDULE_INTERVAL_MINUTES` | No | `5` | Build-time client hint for schedule interval warnings; set it to match `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES` when customizing. |
 | `LUDASH_WATCHTOWER_IMAGE` | No | `docker.io/nickfedor/watchtower` | Registry and name of the Watchtower image used for [Docker and Podman](#docker-and-podman) updates, without a tag (for example `registry.example.com/nickfedor/watchtower`). Include the registry, because Podman may not resolve short names. An invalid value stops startup. |
-| `LUDASH_WATCHTOWER_TAG` | No | `1.25.0` | Tag of the Watchtower image. An invalid value stops startup. |
+| `LUDASH_WATCHTOWER_TAG` | No | `1.25.0` | Tag of the Watchtower image. An invalid value stops startup. If a version formats its `--porcelain json` report differently, upgrades are reported as failed even if containers were updated. A minimum image age requires support for `--cooldown-delay`. |
 | `LUDASH_EOL_CATALOG_FILE` | No | - | Custom distribution lifecycle catalog used by `pnpm run generate:eol` and `pnpm run build`. |
 | `NODE_EXTRA_CA_CERTS` | No | - | Additional PEM CA bundle for outbound TLS targets such as OIDC, SMTP, Gotify, ntfy, or webhooks. |
 | `NODE_ENV` | No | - | Set to `production` to serve the built SPA from the backend. |
@@ -298,6 +298,8 @@ Register `{LUDASH_BASE_URL}/api/auth/oidc/callback` with your provider. Configur
 ### API tokens
 
 Create tokens in **Settings > API Tokens**. Grant only the [permissions](API.md#token-permissions) the integration needs. **Protect tokens that can add or edit systems like administrator passwords.** They can direct stored SSH credentials to another host.
+
+These tokens can only use credentials with **Allow use by API** turned on under **Credentials**. It is off by default, also for credentials saved before this option existed. Without it, a token cannot see the credential, add a system with it, or change the connection of a system that uses it.
 
 See [API.md](API.md) for examples, limits, and endpoints. Back up the database before upgrading from a version without token permissions if you might need to roll back.
 
@@ -420,7 +422,7 @@ Either way, the database is first copied to a `before-restore-<time>` folder nex
 | DNF | Fedora, RHEL 8+, AlmaLinux, Rocky |
 | YUM | CentOS, older RHEL |
 | Pacman | Arch Linux, Manjaro |
-| APK | Alpine Linux |
+| APK | Alpine Linux, [OpenWrt](#openwrt) 25.12 and later |
 | pkg | FreeBSD, pfSense (firmware upgrades opt-in) |
 | Flatpak | Any cross-distribution host |
 | Snap | Any cross-distribution host |
@@ -436,48 +438,54 @@ A missing configured manager stays visible as **Not detected**. Removing it here
 
 Held or pinned updates are marked as kept back. Auto-hide excludes them from pending counts until the hold is lifted. They cannot be upgraded individually. If a lookup fails, check the warning in the activity log. Previously detected pins remain in effect until a successful check.
 
+### OpenWrt
+
+OpenWrt 25.12 and later is supported through its APK package manager. Earlier releases use `opkg` and have reached end of life; add them with a [custom package manager](SCRIPTS.md#custom-package-managers). No extra packages are needed on the router.
+
+Connect as `root`, the default login. Update checks, package upgrades, repository files in `/etc/apk/repositories.d`, reboots, release [lifecycle warnings](#distribution-lifecycle-warnings), and [service restarts](#service-restarts) work as on other systems.
+
+Package upgrades are stored on the router's writable overlay and do not replace the firmware image. Check the free space first, and use OpenWrt's own sysupgrade to update the kernel or move to a new release.
+
 ### Docker and Podman
 
-The dashboard runs the built-in Docker and Podman commands as the SSH user without sudo. The generated sudoers file grants no engine access. Detection runs `docker ps` and `podman ps` independently when the respective CLI is installed. If either command fails, the dashboard skips that engine and shows a warning during connection tests, manual detection, or automatic detection in the activity log. After fixing access, use **Package managers → Detect again** and save the result.
+The dashboard lists all containers, including stopped ones, as the SSH user without sudo. If that user cannot access an engine, detection skips it and shows a warning. Fix the access, then use **Package managers → Detect again** and save. The generated sudoers file grants no engine access.
 
-- **Docker** requires access to the daemon socket. Check the SSH user's socket permissions and group membership. On a standard rootful installation, [membership in the docker group grants root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/). Reconnect after changing group membership.
-- **Podman** keeps rootless containers separate for each user. Connect as the account that owns the containers. Another user's `podman ps` can succeed with an empty list.
+- **Docker:** the SSH user needs access to the daemon socket, usually through the `docker` group. [Membership grants root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/). Reconnect after changing it.
+- **Podman:** rootless containers are separate for each user, so connect as the account that owns them. Otherwise the list can be empty without a warning. If `docker` is an alias for Podman, disable one of the two managers.
 
-By default, inventory runs `docker ps -a` or `podman ps -a`. **Installed packages** lists each container by name, with its image reference and status, including stopped containers. If `docker` is an alias for Podman, disable one manager to avoid duplicate inventories.
+#### Container updates
 
-To check for newer images and install container updates, select **Use Watchtower** under **Package managers → Docker or Podman**. Without it, update checks and upgrades do not work for containers. [Watchtower](https://github.com/nicholas-fedor/watchtower) is off by default. When enabled, the dashboard starts `docker.io/nickfedor/watchtower:1.25.0` with `--run-once` and removes the helper when it exits. This grants the helper control of the local engine. If the image is not on the host, the engine pulls it from its registry. The tag is pinned. To use another tag or a mirror, set `LUDASH_WATCHTOWER_TAG` or `LUDASH_WATCHTOWER_IMAGE` ([Environment Variables](#environment-variables)). Upgrades read the indented report of `--porcelain json`. With a version that formats it differently, they are reported as failed even if containers were updated. Docker uses `/var/run/docker.sock`. Podman requires its Docker-compatible socket at `/run/podman/podman.sock` for root or `$XDG_RUNTIME_DIR/podman/podman.sock` for the SSH user. Checks use [monitor-only mode](https://watchtower.nickfedor.com/configuration/update-behavior/#monitor-only), which may pull images. By default only running containers are monitored.
+Update checks and upgrades need [Watchtower](https://github.com/nicholas-fedor/watchtower), which is off by default. Select **Use Watchtower** under **Package managers → Docker or Podman**. The dashboard then starts `docker.io/nickfedor/watchtower:1.25.0` for each check and upgrade and removes the helper container afterwards. To use another tag or a mirror, set the `LUDASH_WATCHTOWER_*` [environment variables](#environment-variables).
 
-For private images, choose **Add registry** under **Use Watchtower**. Enter the registry host, such as `ghcr.io`, `registry.example.com:5000` or `docker.io` for Docker Hub. Select a saved **User / Password** credential or create one with **New Credential**. A registry access token can go in the password field. Use a pull-only account where possible. Repeat for other registries and save. Assignments are separate for each system and engine. Editing a credential in **Credentials** updates all its assignments.
+- **Engine access:** Watchtower gets control of the local engine through `/var/run/docker.sock`. Podman needs its Docker-compatible socket at `/run/podman/podman.sock` for root or `$XDG_RUNTIME_DIR/podman/podman.sock` for other users.
+- **Checks** may pull images. By default, only running containers are monitored.
+- **Upgrades** can recreate containers and their dependents. **Upgrade all**, including scheduled runs, covers every container Watchtower monitors. Review the [Podman recreation limits](https://watchtower.nickfedor.com/configuration/docker-connection/#recreating-containers-on-podman) first.
+- **Minimum image age (hours)** holds back newer images, including security fixes. The age counts from the build date, and images without one are held back. Checks still pull held-back images, so running `docker compose up` yourself can start them early. Watchtower's `cooldown-delay` container label cannot shorten the minimum.
 
-The dashboard sends the assigned logins over SSH during checks and upgrades. It writes a temporary, owner-only [Docker config file](https://watchtower.nickfedor.com/v1.25.0/configuration/registry-and-authentication/) on the managed host, mounts it read-only in Watchtower and removes it when the command exits. Only assign credentials to hosts and helper images you trust. The engine still uses its own authentication to pull Watchtower itself. On SELinux hosts, verify that policy permits access to the socket and the temporary file. The file is created in `/tmp`. An engine with its own `/tmp`, such as Docker installed from Snap, cannot see it, so checks and upgrades with registry logins fail there. The dashboard leaves container labeling enabled. Custom scripts without Watchtower placeholders run independently of this setting. A Watchtower placeholder on a line of its own ends the step if Watchtower fails. To handle the failure in the script, write for example `{{config.watchtowerCheck}} || status=$?`.
+#### Private registries
 
-Pending updates show image IDs because the image tag can stay the same. **Upgrade selected** targets container names. If another manager has a pending update with the same name, the dashboard rejects the ambiguous selection. **Upgrade all**, including scheduled runs, applies to the full Watchtower scope. Upgrades can recreate containers and their dependents. Review [Podman recreation limits](https://watchtower.nickfedor.com/configuration/docker-connection/#recreating-containers-on-podman) before enabling updates.
+Choose **Add registry** under **Use Watchtower**, enter the host, such as `ghcr.io` or `docker.io` for Docker Hub, and select a credential:
 
-To hold back new images, set **Minimum image age (days)** below **Use Watchtower**. There is no minimum by default. Checks then leave out updates whose image is younger, and upgrades do not install them. Scheduled upgrades follow the same rule.
+- **User / Password** is the usual choice. The password can be an access token.
+- **Secret** holds only a token, for registries that accept one with any username, such as GitHub or GitLab with a personal access token. It does not work for Docker Hub, GitLab deploy tokens, or robot accounts.
 
-- The age counts from the image's build date, not from when it was pushed. An image without a build date is held back, and the check shows a warning.
-- The minimum also delays security fixes.
-- Checks still pull the new image. Running `docker compose up` yourself can therefore start it before it reaches the minimum age.
-- A `com.centurylinklabs.watchtower.cooldown-delay` label on a container does not shorten the minimum.
-- If you set `LUDASH_WATCHTOWER_TAG`, that Watchtower version must support `--cooldown-delay`.
-
-Existing custom managers named `docker` or `podman` move to `docker-custom` or `podman-custom`, with a numeric suffix if needed.
+Assignments are separate for each system and engine. Use pull-only accounts where possible, and only assign credentials to hosts and Watchtower images you trust. During checks and upgrades, the logins are stored on the host in a temporary, owner-only file in `/tmp`. Engines with their own `/tmp`, such as Docker installed from Snap, cannot read it, and SELinux policy must allow access. Pulling the Watchtower image itself uses the engine's own login.
 
 ### FreeBSD and pfSense
 
-Use an SSH account that accepts non-interactive shell commands. Detection requires FreeBSD and the installed `/usr/local/sbin/pkg` executable. On a new FreeBSD host, run `pkg bootstrap` as root first. Checks refresh the catalogue with `pkg update` and report the upgrades planned by `pkg upgrade -n -U`. When a package is locked, the dashboard uses `pkg version` to identify newer versions and marks these as kept back. The refresh and actual upgrades require root or sudo. The dashboard can upgrade selected packages or all packages on FreeBSD. It does not run `freebsd-update`.
+The SSH account must accept non-interactive shell commands. On a new FreeBSD host, run `pkg bootstrap` as root first. Refreshing the catalogue and upgrading packages require root or sudo. The dashboard does not run `freebsd-update`. Regenerate existing sudoers rules after upgrading the dashboard.
 
-On pfSense the dashboard reads the appliance version, inventories packages and checks for updates. Firmware upgrades are **off by default**. To enable them for one firewall, open **Package managers → pkg → Allow pfSense firmware upgrades** and save. The API setting is `pkgManagerConfigs.pkg.allowPfSenseFirmwareUpgrade: true`.
+On pfSense, the dashboard checks for updates but does not install them by default. To allow firmware upgrades for one firewall, select **Package managers → pkg → Allow pfSense firmware upgrades** and save. **Upgrade all**, including scheduled runs, then runs `pfSense-upgrade -y` on the firewall's configured branch.
 
-With this option enabled, **Upgrade all**, including scheduled runs, invokes `/usr/local/sbin/pfSense-upgrade -y` on pfSense using the appliance’s configured branch. Review [Netgate’s upgrade procedure](https://docs.netgate.com/pfsense/en/latest/install/upgrade-guide-update.html), back up the configuration and plan for downtime. The firewall can reboot and interrupt SSH. If monitoring is lost, check the firewall version and upgrade log before retrying. Use the pfSense Package Manager for individual add-ons. Selected-package upgrades never trigger firmware changes. The built-in scripts never fall back to a generic pkg upgrade on a detected firewall.
+- The firewall can reboot and interrupt SSH. Back up the configuration, plan for downtime, and review [Netgate's upgrade procedure](https://docs.netgate.com/pfsense/en/latest/install/upgrade-guide-update.html).
+- If monitoring is lost, check the firewall version and upgrade log before retrying.
+- Upgrading selected packages never changes the firmware. Use the pfSense Package Manager for individual add-ons.
 
-The built-in reboot action uses `/sbin/shutdown -r now` on FreeBSD and `/etc/rc.reboot` on pfSense. Regenerate existing sudoers rules after upgrading the dashboard. A pre-existing custom manager named `pkg` is renamed to `pkg-custom` (with a numbered suffix if needed).
-
-Try the [disposable FreeBSD QEMU guest](scripts/freebsd/README.md) with a local package upgrade.
+To try FreeBSD support, use the [disposable QEMU guest](scripts/freebsd/README.md).
 
 ### Package details
 
-Search updates and installed packages by name or inventory description. Click a package for its description, version, homepage, license, size, and raw output where available. Details run on demand over SSH without sudo or an index refresh. Results are cached for 15 minutes. **Refresh** fetches them again.
+Search updates and installed packages by name or inventory description. On systems with several package managers, use the buttons next to the search field to show only one of them. Click a package for its description, version, homepage, license, size, and raw output where available. Details run on demand over SSH without sudo or an index refresh. Results are cached for 15 minutes. **Refresh** fetches them again.
 
 See the [package lookup commands](SCRIPTS.md#package-details) to customize a **Package details** script. Built-in managers expect their original output format. Custom managers show plain text and can provide a `summary` capture group for inventory descriptions.
 
@@ -602,11 +610,11 @@ Assign a **Secret** credential per system and reference the configured environme
 
 ## Service Restarts
 
-Enable **Detect services that need a restart** in a system's settings to find services still using replaced binaries or libraries. Detection is off by default. Each refresh checks memory mappings and associates processes with systemd or OpenRC services. Containers, user sessions, and changes to interpreted scripts are outside this scan.
+Enable **Detect services that need a restart** in a system's settings to find services still using replaced binaries or libraries. Detection is off by default. Each refresh checks memory mappings and associates processes with systemd, OpenRC, or OpenWrt (procd) services. Containers, user sessions, and changes to interpreted scripts are outside this scan.
 
 Filter the dashboard with `is:restart`, open a system, and review the affected services and files. **Restart selected** restarts up to 50 services that are still running. If the follow-up scan fails, refresh before retrying. Changing the host, user, port, ProxyJump, or trusted host key invalidates the list, including for systems using a changed jump host.
 
-The **Skip list** excludes potentially disruptive services such as networking, login sessions, container runtimes, and cluster managers from counts and preselection. Patterns accept `*` and `?` with an optional `.service` suffix. The system page also flags PID 1 and processes outside services.
+The **Skip list** excludes potentially disruptive services such as networking, login sessions, container runtimes, and cluster managers from counts and preselection. Patterns accept `*` and `?` with an optional `.service` suffix. The system page also flags PID 1 and processes outside services. These do not count, except on hosts with another init system: processes cannot be matched to services there, so each affected program counts as one unless its name is on the skip list. Restart those on the host. OpenWrt reports its services only to `root`, so other logins there are treated the same way.
 
 The activity history shows the scan as a step of each check, and of each upgrade, autoremove, or repair, whose follow-up check runs it, next to the system info and package-manager detection those checks run. The scan is the **Service restart detection** script on the **Scripts** page; copy it to change how services are found, as described in [Service restart detection](SCRIPTS.md#service-restart-detection).
 
@@ -634,7 +642,7 @@ Enable **Also ask needrestart** to include interpreted daemons such as Python or
 
 A successful scan can also flag a reboot for a newer kernel of the running variant or updated CPU microcode. Containers skip both checks and virtual machines skip microcode. Dismissing a reboot warning hides it until the next boot.
 
-Changing the SSH connection or a jump host disables the option. Duplicates start with it off. Hosts without systemd or OpenRC need a custom restart script to restart SysV services.
+Changing the SSH connection or a jump host disables the option. Duplicates start with it off. Hosts without systemd, OpenRC, or procd need a custom restart script to restart SysV services.
 
 When the SSH user is not root, add this rule; **Sudoers setup** includes it as an active rule while the option is on:
 
@@ -707,7 +715,7 @@ If a login banner is sent by the SSH server, Test Connection shows it below the 
 - State-changing API requests require a per-session CSRF token header.
 - API inputs use strict type, format, and range validation.
 - Auth endpoints are rate-limited: setup 3/min, login and WebAuthn verify 5/min, and failed bearer token attempts 20/min per IP.
-- API tokens are hash-only, limited to chosen permissions, skip CSRF as stateless bearer requests, and are blocked from management endpoints. They can only configure SSH connections with the opt-in add or edit permission.
+- API tokens are hash-only, limited to chosen permissions, skip CSRF as stateless bearer requests, and are blocked from management endpoints. They can only configure SSH connections with the opt-in add or edit permission, and only with credentials that allow use by API.
 - Password login uses timing-safe dummy-hash comparisons to reduce username enumeration risk.
 - OIDC client secrets are encrypted at rest and can use private/self-signed CAs through `NODE_EXTRA_CA_CERTS`.
 - Per-system mutexes and a semaphore-based SSH connection limit prevent conflicting or runaway SSH operations.

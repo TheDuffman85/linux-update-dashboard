@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { CredentialDetail, CredentialKind } from "../../lib/credentials";
+import type { CredentialDetail, CredentialInput, CredentialKind } from "../../lib/credentials";
 import {
   ALL_CREDENTIAL_KINDS,
   buildCredentialPayload,
@@ -24,11 +24,7 @@ export function CredentialForm({
   initial?: CredentialDetail;
   /** Kinds offered when creating; defaults to every kind. */
   kinds?: CredentialKind[];
-  onSubmit: (data: {
-    name: string;
-    kind: CredentialKind;
-    payload: Record<string, string>;
-  }) => void;
+  onSubmit: (data: CredentialInput) => void;
   onCancel: () => void;
   loading: boolean;
 }) {
@@ -45,6 +41,7 @@ export function CredentialForm({
   const [privateKeyPem, setPrivateKeyPem] = useState("");
   const [privateKeyPassword, setPrivateKeyPassword] = useState("");
   const [secretValue, setSecretValue] = useState("");
+  const [apiAccess, setApiAccess] = useState(initial?.apiAccess ?? false);
   const [error, setError] = useState<string | null>(null);
   const formValues = {
     username,
@@ -81,6 +78,7 @@ export function CredentialForm({
             formValues,
             initial
           ),
+          apiAccess,
         });
       }}
       className="space-y-4"
@@ -276,6 +274,23 @@ export function CredentialForm({
           </div>
         </>
       )}
+
+      <label className="flex items-start gap-3 text-sm cursor-pointer">
+        <input
+          type="checkbox"
+          checked={apiAccess}
+          onChange={(e) => setApiAccess(e.target.checked)}
+          className="rounded mt-0.5"
+        />
+        <span className="min-w-0">
+          <span className="block text-slate-700 dark:text-slate-200">
+            {t("components.credentialForm.apiAccess")}
+          </span>
+          <span className="block text-xs text-slate-400 mt-0.5">
+            {t("components.credentialForm.apiAccessDescription")}
+          </span>
+        </span>
+      </label>
 
       <div className="flex justify-end gap-3 pt-2">
         <button

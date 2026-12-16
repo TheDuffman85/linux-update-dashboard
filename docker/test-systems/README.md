@@ -4,13 +4,14 @@ The [FreeBSD pkg fixture](../../scripts/freebsd/README.md) runs separately in QE
 
 Run the commands below from the [repository root](../../README.md#development). The [Compose file](docker-compose.yml) defines the test containers and their ports.
 
-`./run.sh test` stops running services, builds and starts 21 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. For a dashboard running on the host, use `localhost` and the matching SSH port. From a container, use `host.docker.internal` or the Docker bridge gateway on Linux.
+`./run.sh test` stops running services, builds and starts 22 Docker SSH fixtures, builds the frontend, and starts the production server on `:3001`. For a dashboard running on the host, use `localhost` and the matching SSH port. From a container, use `host.docker.internal` or the Docker bridge gateway on Linux.
 
 Shared credentials:
 
 - User `testuser`, password `testpass`
 - `Sudo password`: `testpass` for `ludash-test-ubuntu-sudo` and `ludash-test-debian-fish-sudo`, optional for most others
 - `ludash-test-ubuntu-root` also accepts `root` / `testpass` for root-login banner testing
+- `ludash-test-openwrt` only accepts `root` / `testpass`, as on a router
 
 | Container | SSH Port | Package Manager / Fixture | Base |
 | --- | --- | --- | --- |
@@ -35,6 +36,7 @@ Shared credentials:
 | `ludash-test-service-restart` | 2019 | Service restart detection with systemd; extra logins per scan result | Ubuntu 24.04 |
 | `ludash-test-docker` | 2020 | Docker and Watchtower stand-ins | Debian 12 |
 | `ludash-test-podman` | 2021 | Podman and Watchtower stand-ins | Debian 12 |
+| `ludash-test-openwrt` | 2022 | APK and service restart detection with procd, root login | OpenWrt 25.12.0 (x86-64) |
 
 Fixtures pin older package versions from archived or local repositories while current repos stay active, so package-manager checks report deterministic pending updates. Special fixtures cover kept-back packages, partial multi-manager failures, DNF GPG prompts, DNF EULA prompts, interrupted dpkg repair, root-login behavior, and custom package manager examples in [`examples/`](../../examples/).
 
@@ -94,6 +96,17 @@ Restarted services no longer use replaced files. Flag them again, optionally wit
 ```bash
 docker exec ludash-test-service-restart ludash-simulate-upgrade
 LUDASH_RUN_DOCKER_INTEGRATION=1 pnpm vitest run tests/server/service-restart.integration.test.ts
+```
+
+## OpenWrt
+
+The OpenWrt container runs procd as PID 1 and dropbear as the SSH server, with the tools of a stock image: it has no `sudo`, `base64`, `nohup`, or `nproc`. Only loopback is configured in OpenWrt, so that Docker's network stays in place. Like the other fixtures, it binds SSH to the host's loopback interface.
+
+Add `127.0.0.1:2022` with `root` / `testpass`. The 25.12.0 image is behind its package feeds, so a check lists real updates. At boot, files used by `ludash-demo`, `uhttpd`, `network` (on the default skip list), and a process outside a service are replaced. Flag them again after a restart, optionally with `--libc` to flag procd and every service:
+
+```bash
+docker exec ludash-test-openwrt ludash-simulate-upgrade
+LUDASH_RUN_DOCKER_INTEGRATION=1 pnpm vitest run tests/server/openwrt.integration.test.ts
 ```
 
 ## Integration tests

@@ -118,6 +118,47 @@ describe("list page search", () => {
     [Schedules, schedules, "Search schedules", "schedules", "No schedules configured yet"],
     [Notifications, notifications, "Search notifications", "notifications", "No notification channels configured yet"],
   ] as const) {
+    test(`${noun} defaults to list view and restores its own grid preference`, () => {
+      state.items = [...items];
+      state.notificationPage = Page === Notifications;
+      const render = () => renderToStaticMarkup(<Page />);
+      const list = render();
+      expect(list).toContain('aria-label="List view" aria-pressed="true"');
+      expect(list).toContain('aria-label="Grid view" aria-pressed="false"');
+      expect(list).toContain("<table");
+      vi.stubGlobal("window", {
+        localStorage: { getItem: (key: string) => key === `ludash.${noun}.grid-view` ? "true" : null },
+      });
+      try {
+        const grid = render();
+        expect(grid).toContain('aria-label="Grid view" aria-pressed="true"');
+        expect(grid).not.toContain("<table");
+        expect(grid.match(/<article/g)).toHaveLength(2);
+        expect(grid.indexOf(items[0].name)).toBeLessThan(grid.indexOf(items[1].name));
+        expect(grid).toContain('aria-disabled="false"');
+        expect(grid).not.toContain("secret-value");
+        expect(grid).toContain(`title="Edit ${noun.slice(0, -1)}"`);
+        if (Page === Credentials) {
+          expect(grid).toContain("Host 3");
+          expect(grid).toContain("Credential is in use and cannot be deleted");
+        } else {
+          expect(grid).toContain('role="switch" aria-checked="true"');
+          expect(grid).toContain('role="switch" aria-checked="false"');
+          expect(grid).toContain(Page === Schedules ? "Last run" : "Send test notification");
+        }
+
+        state.search = "alpha";
+        const filtered = render();
+        expect(filtered).toContain(items[0].name);
+        expect(filtered).not.toContain(items[1].name);
+        expect(filtered).toContain('aria-disabled="true"');
+        state.search = "no-such-record";
+        expect(render()).toContain(`No ${noun} match your search.`);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     test(`${noun}: accessible search, filtered rows, no matches, and restored ordering`, () => {
       state.items = [...items];
       state.notificationPage = Page === Notifications;
@@ -144,6 +185,21 @@ describe("list page search", () => {
       expect(render()).toContain(emptyMessage);
     });
   }
+
+  test("credential cards shorten long reference lists, which the list view keeps in full", () => {
+    const names = Array.from({ length: 8 }, (_, index) => `Host ${index + 1}`);
+    state.items = [{ ...credentials[0], referenceCount: 8, references: names.map((name, id) => ({ type: "system", id, name })) }];
+    expect(renderToStaticMarkup(<Credentials />)).toContain(names.join(", "));
+    vi.stubGlobal("window", { localStorage: { getItem: () => "true" } });
+    try {
+      const grid = renderToStaticMarkup(<Credentials />);
+      expect(grid).toContain("Host 1, Host 2, Host 3, Host 4<");
+      expect(grid).not.toContain("Host 5");
+      expect(grid).toContain("+4 more");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   test("credentials match translated types, references, and unused status without searching payloads", () => {
     state.items = credentials;

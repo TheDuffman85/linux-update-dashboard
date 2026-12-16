@@ -62,18 +62,28 @@ describe.each(["docker", "podman"])("%s", engine => {
     expect(parser.getUpgradePackagesCommand(["web.1", "db"], enabled)).toContain("'web[.]1' 'db'");
   });
 
-  test("accepts a minimum image age in whole days, with 0 meaning none", () => {
-    const config = { [engine]: { ...enabled, watchtowerMinImageAgeDays: 3 } };
+  test("accepts a minimum image age in whole hours, with 0 meaning none", () => {
+    const config = { [engine]: { ...enabled, watchtowerMinImageAgeHours: 72 } };
     expect(validatePackageManagerConfigsInput(config)).toBeNull();
     expect(normalizePackageManagerConfigs(config)).toEqual(config);
     expect(normalizeClient(config)).toEqual(config);
-    const none = { [engine]: { ...enabled, watchtowerMinImageAgeDays: 0 } };
+    const none = { [engine]: { ...enabled, watchtowerMinImageAgeHours: 0 } };
     expect(validatePackageManagerConfigsInput(none)).toBeNull();
     expect(normalizePackageManagerConfigs(none)).toEqual({ [engine]: enabled });
-    for (const days of [-1, 1.5, 3651, "3", "3; id", null]) {
-      expect(validatePackageManagerConfigsInput({ [engine]: { watchtowerMinImageAgeDays: days } }), String(days)).toBeTruthy();
-      expect(normalizePackageManagerConfigs({ [engine]: { ...enabled, watchtowerMinImageAgeDays: days } })).toEqual({ [engine]: enabled });
+    for (const hours of [-1, 1.5, 87_601, "3", "3; id", null]) {
+      expect(validatePackageManagerConfigsInput({ [engine]: { watchtowerMinImageAgeHours: hours } }), String(hours)).toBeTruthy();
+      expect(normalizePackageManagerConfigs({ [engine]: { ...enabled, watchtowerMinImageAgeHours: hours } })).toEqual({ [engine]: enabled });
     }
+  });
+
+  test("reads a minimum image age stored in days as hours", () => {
+    const stored = { [engine]: { ...enabled, watchtowerMinImageAgeDays: 3 } };
+    const converted = { [engine]: { ...enabled, watchtowerMinImageAgeHours: 72 } };
+    expect(normalizePackageManagerConfigs(stored)).toEqual(converted);
+    expect(normalizeClient(stored)).toEqual(converted);
+    // A value in hours wins, also when it is 0.
+    const both = { [engine]: { ...enabled, watchtowerMinImageAgeDays: 3, watchtowerMinImageAgeHours: 0 } };
+    expect(normalizePackageManagerConfigs(both)).toEqual({ [engine]: enabled });
   });
 
   test("has no minimum image age by default", () => {
@@ -85,7 +95,7 @@ describe.each(["docker", "podman"])("%s", engine => {
   });
 
   test("holds back images younger than the minimum age", () => {
-    const aged = { ...enabled, watchtowerMinImageAgeDays: 3 };
+    const aged = { ...enabled, watchtowerMinImageAgeHours: 72 };
     const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
     const row = (name: string, id: string, update_available = true) =>
       ({ name, image: `${name}:latest`, image_id: "0ld", latest_image_id: id, state: update_available ? "Stale" : "Fresh", update_available });
@@ -117,7 +127,7 @@ describe.each(["docker", "podman"])("%s", engine => {
 
     const all = run(parser.getUpgradeAllCommand(aged));
     expect(all.status, all.stderr).toBe(0);
-    expect(all.stderr).toContain("--cooldown-delay 3d --disable-containers=web[.]1,odd,gone");
+    expect(all.stderr).toContain("--cooldown-delay 72h --disable-containers=web[.]1,odd,gone");
     expect(all.stdout).toContain("Not updated because of the minimum image age: web.1,odd,gone");
     expect(all.stdout).not.toContain("Watchtower skipped");
 
@@ -127,7 +137,7 @@ describe.each(["docker", "podman"])("%s", engine => {
   });
 
   test("does not upgrade when the minimum age cannot be checked", () => {
-    const command = parser.getUpgradeAllCommand({ ...enabled, watchtowerMinImageAgeDays: 3 }).replace(/^test -S .*$/m, "");
+    const command = parser.getUpgradeAllCommand({ ...enabled, watchtowerMinImageAgeHours: 72 }).replace(/^test -S .*$/m, "");
     for (const pending of [
       '{\n  "containers": [\n    {"name":"web","state":"Stale","update_available":true}\n  ]\n}',
       watchtowerReport([{ name: "web", state: "Stale", latest_image_id: "aaa" }]),
@@ -160,7 +170,7 @@ describe.each(["docker", "podman"])("%s", engine => {
     }`;
     const run = (command: string) =>
       spawnSync("sh", ["-c", `${stub}\n${command.replace(/^test -S .*$/m, "")}`], { encoding: "utf8" });
-    const aged = { ...enabled, watchtowerMinImageAgeDays: 3 };
+    const aged = { ...enabled, watchtowerMinImageAgeHours: 72 };
     const check = run(parser.getCheckCommands(aged)[0]);
     expect(check.status, check.stderr).toBe(0);
     expect(parser.parseCheckOutput(check.stdout, "", 0), created).toHaveLength(held ? 0 : 1);
@@ -170,7 +180,7 @@ describe.each(["docker", "podman"])("%s", engine => {
   });
 
   test("stops every helper of an upgrade with a minimum image age", () => {
-    const command = parser.getUpgradeAllCommand({ ...enabled, watchtowerMinImageAgeDays: 3 });
+    const command = parser.getUpgradeAllCommand({ ...enabled, watchtowerMinImageAgeHours: 72 });
     const names = [...command.matchAll(/--name (\S+)/g)].map(match => match[1]);
     expect(new Set(names).size).toBe(2);
     for (const name of names) expect(watchtowerCleanup(engine, command)).toContain(`${engine} stop -t 10 ${name}`);

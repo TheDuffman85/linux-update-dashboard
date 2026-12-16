@@ -85,7 +85,7 @@ export function CustomLinksMenu({
         data-custom-links-menu
       >
         <Icon path={LINK_ICON} />
-        <span className="truncate">{link.name}</span>
+        <span className="truncate max-sm:sr-only">{link.name}</span>
       </a>
     );
   }
@@ -108,7 +108,7 @@ export function CustomLinksMenu({
         aria-expanded={open}
       >
         <Icon path={LINK_ICON} />
-        {size === "header" && <span aria-hidden="true">{t("components.customLinksMenu.links")}</span>}
+        {size === "header" && <span aria-hidden="true" className="max-sm:hidden">{t("components.customLinksMenu.links")}</span>}
         <Icon path={CHEVRON_DOWN_ICON} className={size === "header" ? "w-4 h-4" : "w-3 h-3"} />
       </button>
       {open && (

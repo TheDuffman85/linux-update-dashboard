@@ -109,6 +109,15 @@
       { "cycle": "3.17", "eol": "2024-11-22" }
     ]
   },
+  "openwrt": {
+    "label": "OpenWrt",
+    "entries": [
+      { "cycle": "25.12", "eol": "2027-02-28" },
+      { "cycle": "24.10", "eol": "2026-09-30" },
+      { "cycle": "23.05", "eol": "2025-08-31" },
+      { "cycle": "22.03", "eol": "2024-07-31" }
+    ]
+  },
   "proxmox": {
     "label": "Proxmox VE",
     "entries": [

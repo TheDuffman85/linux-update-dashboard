@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Demo service: a procd instance whose shell starts a child, so the scan has to
+# follow the child's parent to find the service.
+START=90
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh -c 'trap "kill \$!" TERM; /opt/ludash-demo/bin/sleep 2147483647 & wait'
+	procd_close_instance
+}

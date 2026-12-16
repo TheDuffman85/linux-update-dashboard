@@ -62,7 +62,7 @@ describe("CustomLinksMenu", () => {
     menuState.open = true;
     const html = renderToStaticMarkup(<CustomLinksMenu system={system} />);
     expect(html).toContain('aria-label="Custom links"');
-    expect(html).toContain('<span aria-hidden="true">Links</span>');
+    expect(html).toMatch(/<span aria-hidden="true"[^>]*>Links<\/span>/);
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html.match(/role="menuitem"/g)).toHaveLength(2);
   });

@@ -27,12 +27,37 @@ export const SERVICE_RESTART_SCAN_COMMAND =
   `find /proc -mindepth 2 -maxdepth 2 -name maps -exec /bin/grep -HsF deleted {} + -o -path ${SERVICE_RESTART_SCAN_SENTINEL} -print`;
 
 /**
+ * Turns `ubus call service list` (OpenWrt's procd) into one "procd PID SERVICE"
+ * line per running instance. ubus indents its JSON with tabs, so the depth of a
+ * line tells an instance's own pid from a "pid" in its data. Single-quoted in
+ * the shell script, so it must not contain a single quote.
+ */
+export const PROCD_SERVICES_AWK = `
+  /^\t"/ { name = $0; sub(/^\t"/, "", name); sub(/".*$/, "", name); instances = 0; next }
+  /^\t\t"/ { instances = ($1 == "\\"instances\\":"); next }
+  instances && /^\t\t\t\t"pid": [0-9]+,?$/ && name ~ /^[A-Za-z0-9][A-Za-z0-9@._:-]*$/ {
+    pid = $2; sub(/,$/, "", pid); print "procd", pid, name
+  }`;
+
+/**
  * Turns scan output into one line per process: KIND, unit, PID, name, files.
+ * On procd hosts, PROCD_SERVICES_AWK lines precede the scan output.
  * Reads each process's cgroup and name below the awk variable `proc`, so tests
  * can point it at a fixture tree. It is single-quoted in the shell script, so
  * it must not contain a single quote, not even in a comment.
  */
 export const SERVICE_RESTART_CLASSIFIER_AWK = `
+  # procd has no unit in the cgroup: follow parents up to a service instance.
+  function procdowner(pid,   file, line, hops) {
+    for (hops = 0; pid > 1 && hops < 32; hops++) {
+      if (pid in procd) return pid
+      file = proc "/" pid "/status"; pid = 0
+      while ((getline line < file) > 0) if (line ~ /^PPid:/) { sub(/^PPid:[ \t]*/, "", line); pid = line + 0; break }
+      close(file)
+    }
+    return 0
+  }
+  $1 == "procd" && NF == 3 { procd[$2] = $3; hasprocd = 1; next }
   # Input: /proc/PID/maps:ADDRESS PERMS OFFSET DEVICE INODE PATH (deleted)
   / \\(deleted\\)$/ && index($0, "/proc/") == 1 {
     split($1, head, "/"); pid = head[3]
@@ -70,6 +95,11 @@ export const SERVICE_RESTART_CLASSIFIER_AWK = `
       else if (cgroup ~ /^\\/([^\\/]+\\.slice\\/)*[^\\/]+\\.service$/) { kind = "SERVICE"; unit = leaf }
       else if (cgroup ~ /^\\/openrc\\.[^\\/]+$/) { kind = "SERVICE"; unit = substr(leaf, 8) }
       else if (openrc ~ /^\\/[^\\/]+$/) { kind = "SERVICE"; unit = substr(openrc, 2) }
+      else if (hasprocd && (owner = procdowner(pid))) {
+        # Children of the SSH server are logins, which its restart leaves alone.
+        if (owner != pid && procd[owner] ~ /^(dropbear|sshd)$/) { kind = "SESSION"; unit = "-" }
+        else { kind = "SERVICE"; unit = procd[owner] }
+      }
       else { kind = "PROCESS"; unit = "-" }
       print kind "\\t" unit "\\t" pid "\\t" comm files[pid]
     }
@@ -87,12 +117,21 @@ export const SERVICE_RESTART_SCAN_LABEL = "Find services that need a restart";
  */
 export const SERVICE_RESTART_SCAN_SCRIPT = `# Find services that still run replaced binaries or libraries.
 echo "===RESTART_SERVICES==="
+ludash_procd=
 if [ -d /run/systemd/system ]; then
   echo "INIT=systemd"
 elif command -v rc-service >/dev/null 2>&1; then
   echo "INIT=openrc"
 else
-  echo "INIT=other"
+  # OpenWrt: procd tells only root which process belongs to which service.
+  if [ -x /sbin/procd ] && command -v ubus >/dev/null 2>&1; then
+    ludash_procd=$(ubus -t 5 call service list 2>/dev/null | awk '${PROCD_SERVICES_AWK}')
+  fi
+  if [ -n "$ludash_procd" ]; then
+    echo "INIT=procd"
+  else
+    echo "INIT=other"
+  fi
 fi
 ludash_restart_status=ok
 ludash_restart_scan=
@@ -118,7 +157,7 @@ if [ "$ludash_restart_status" != denied ] && ! printf '%s\\n' "$ludash_restart_s
 fi
 case $ludash_restart_status in denied|unsupported) ludash_restart_scan= ;; esac
 echo "STATUS=$ludash_restart_status"
-printf '%s\\n' "$ludash_restart_scan" | awk -v self="$$" -v proc=/proc '${SERVICE_RESTART_CLASSIFIER_AWK}' | head -n 1000`;
+printf '%s\\n' "$ludash_procd" "$ludash_restart_scan" | awk -v self="$$" -v proc=/proc '${SERVICE_RESTART_CLASSIFIER_AWK}' | head -n 1000`;
 
 /**
  * Exact command run with root rights to ask needrestart which services need a
@@ -212,7 +251,7 @@ echo "===KERNEL==="
 uname -r 2>/dev/null
 
 echo "===HOSTNAME==="
-hostname 2>/dev/null || cat /etc/hostname 2>/dev/null
+hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null
 
 echo "===UPTIME==="
 uptime -p 2>/dev/null || uptime 2>/dev/null
@@ -228,7 +267,7 @@ echo "===ARCH==="
 uname -m 2>/dev/null
 
 echo "===CPU==="
-nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null
+nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null
 
 echo "===MEM==="
 if [ -n "$ludash_boot" ]; then
@@ -933,7 +972,7 @@ export function parseServiceRestartSection(section: string, options?: ServiceRes
     const line = rawLine.replace(/\r$/, "");
     if (line.startsWith("INIT=")) {
       const init = line.slice("INIT=".length).trim();
-      if (init === "systemd" || init === "openrc") result.init = init;
+      if (init === "systemd" || init === "openrc" || init === "procd") result.init = init;
       continue;
     }
     if (line.startsWith("STATUS=")) {

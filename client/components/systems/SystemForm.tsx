@@ -7,7 +7,7 @@ import { Badge } from "../Badge";
 import {
   useCreateCredential,
   useCredentials,
-  type CredentialKind,
+  type CredentialInput,
 } from "../../lib/credentials";
 import { SSH_CREDENTIAL_KINDS } from "../../lib/credential-form";
 import { validateSystemForm } from "../../lib/system-form-validation";
@@ -478,11 +478,7 @@ export function SystemForm({
       ? ""
       : t("components.systemForm.noApprovedHostKeyStored");
 
-  const handleCreateCredential = (data: {
-    name: string;
-    kind: CredentialKind;
-    payload: Record<string, string>;
-  }) => {
+  const handleCreateCredential = (data: CredentialInput) => {
     createCredential.mutate(data, {
       onSuccess: (result) => {
         setCredentialId(result.id);

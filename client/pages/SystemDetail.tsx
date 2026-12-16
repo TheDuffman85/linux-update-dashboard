@@ -1,16 +1,23 @@
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, type ComponentProps } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, type ComponentProps, type ReactNode } from "react";
 import { useParams, useNavigate, useLocation } from "react-router";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
 import { Badge } from "../components/Badge";
+import { BannerContent, BannerStack, type StackedBanner } from "../components/BannerStack";
 import { CopyableCodeBlock } from "../components/CopyableCodeBlock";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TerminalText } from "../components/TerminalText";
 import { SystemActionModals, SystemActionsMenu, type SystemAction } from "../components/systems/SystemActions";
 import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
-import { ServiceRestartPanel } from "../components/systems/ServiceRestartPanel";
+import {
+  ServiceRestartPanel,
+  getServiceRestartPanelSeverity,
+  getServiceRestartPanelSignature,
+} from "../components/systems/ServiceRestartPanel";
+import { filterByManager, ManagerFilter, resolveManagerFilter } from "../components/systems/ManagerFilter";
 import { PackageInfoModal } from "../components/systems/PackageInfoModal";
+import { isContainerEngine } from "../../shared/containers";
 import { isServiceRestartScanProblem, type NeedrestartReboot, type ServiceRestartScanProblem } from "../../shared/service-restart";
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { useQueryClient } from "@tanstack/react-query";
@@ -38,8 +45,8 @@ import { getCheckResultToast, useAutoremove, useCancelOperation, useCheckUpdates
 import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
 import { useUpgrade } from "../context/UpgradeContext";
-import { useCommandOutput } from "../hooks/useCommandOutput";
 import { useStoredFlag } from "../hooks/useStoredFlag";
+import { useCommandOutput } from "../hooks/useCommandOutput";
 import type { WsMessage } from "../hooks/useCommandOutput";
 import { deriveLiveActivitySteps, getActivityStepLabel } from "../lib/activity-steps";
 import type {
@@ -70,8 +77,9 @@ import { getHostKeyStatusText } from "../lib/host-key-status";
 import { formatDurationBetween } from "../lib/time";
 import { highlightShell } from "../lib/shell-highlight";
 import { formatScriptCommand } from "../lib/scripts";
-import { useSettings, useUpdateSettings } from "../lib/settings";
+import { useSettings } from "../lib/settings";
 import { useI18n, type TranslationValues } from "../lib/i18n";
+import { useUndoableDismissals } from "../lib/undoable-dismissals";
 import { isPinnedUpdate } from "../../shared/pinned-updates";
 
 const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -81,11 +89,36 @@ function translateOrFallback(t: Translate | undefined, key: string, fallback: st
   return t ? t(key, values) : fallback;
 }
 
-function SystemInfo({ title, items }: { title: string; items: { label: string; value: string | null }[] }) {
+/** One group of system details. On mobile it collapses, which this browser remembers for all systems. */
+export function SystemInfo({ id, title, items }: {
+  id: "connection" | "system" | "resources";
+  title: string;
+  items: { label: string; value: string | null }[];
+}) {
+  const [expanded, setExpanded] = useStoredFlag(`ludash.system-detail.mobile-info.${id}`);
+  const contentId = `system-info-${id}`;
+
   return (
-    <div className="bg-surface p-4 lg:px-5">
-      <h3 className="text-sm font-semibold mb-3">{title}</h3>
-      <dl className="space-y-1.5">
+    <div className="bg-surface md:p-4 lg:px-5">
+      <h3 className="text-sm font-semibold md:mb-3">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          onClick={() => setExpanded(!expanded)}
+          className="flex w-full items-center justify-between gap-2 px-4 py-3 hover:bg-surface-hover focus-visible:-outline-offset-2 md:hidden"
+        >
+          {title}
+          <svg
+            className={`size-4 text-slate-400 transition-transform ${expanded ? "" : "-rotate-90 rtl:rotate-90"}`}
+            fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+        <span className="max-md:hidden">{title}</span>
+      </h3>
+      <dl id={contentId} className={`space-y-1.5 max-md:px-4 max-md:pb-4 ${expanded ? "" : "max-md:hidden"}`}>
         {items.map((item) => (
           <div key={item.label} className="flex justify-between text-sm gap-3">
             <dt className="text-slate-600 dark:text-slate-400">{item.label}</dt>
@@ -205,6 +238,16 @@ export function PackageNameCell({
   );
 }
 
+/**
+ * The line below the name of an update. Containers have no description and their inventory
+ * only knows the state, so show the image, as the versions are image IDs.
+ */
+function getUpdateSummary(update: CachedUpdate, packageSummaries?: Map<string, string>): string | null {
+  return isContainerEngine(update.pkgManager)
+    ? update.repository
+    : packageSummaries?.get(packageSummaryKey(update.pkgManager, update.packageName)) ?? null;
+}
+
 function UpdatesTable({
   updates,
   onHide,
@@ -303,7 +346,7 @@ function UpdatesTable({
                 <PackageNameCell
                   packageName={u.packageName}
                   pkgManager={u.pkgManager}
-                  summary={packageSummaries?.get(packageSummaryKey(u.pkgManager, u.packageName))}
+                  summary={getUpdateSummary(u, packageSummaries)}
                   packageInfoManagers={packageInfoManagers}
                   onShowPackageInfo={onShowPackageInfo}
                 >
@@ -325,7 +368,7 @@ function UpdatesTable({
                 {u.pkgManager}
               </td>
               <td className="px-2 sm:px-4 py-2 hidden lg:table-cell text-slate-500 truncate max-w-[150px]">
-                {u.repository || "-"}
+                {(!isContainerEngine(u.pkgManager) && u.repository) || "-"}
               </td>
               {!readOnly && (
               <td className="px-2 sm:px-4 py-2 text-right">
@@ -370,7 +413,7 @@ export function filterAvailableUpdates(
       update.repository,
       update.isSecurity ? t("pages.systemDetail.security") : null,
       update.isKeptBack ? t("pages.systemDetail.keptBack") : null,
-      packageSummaries?.get(packageSummaryKey(update.pkgManager, update.packageName)),
+      getUpdateSummary(update, packageSummaries),
     ].some((value) =>
       value?.replace(/\s+/g, " ").toLowerCase().includes(query),
     ),
@@ -397,6 +440,9 @@ export function AvailableUpdatesSection({
   updates,
   search,
   onSearchChange,
+  managers,
+  manager,
+  onManagerChange,
   ...tableProps
 }: {
   system: Pick<
@@ -406,9 +452,13 @@ export function AvailableUpdatesSection({
   updates: CachedUpdate[];
   search: string;
   onSearchChange: (search: string) => void;
+  managers: readonly string[];
+  manager: string | null;
+  onManagerChange: (manager: string | null) => void;
 } & Omit<ComponentProps<typeof UpdatesTable>, "updates" | "searchActive">) {
   const { t } = useI18n();
-  const matchingUpdates = filterAvailableUpdates(updates, search, t, tableProps.packageSummaries);
+  const searchedUpdates = filterAvailableUpdates(updates, search, t, tableProps.packageSummaries);
+  const matchingUpdates = filterByManager(searchedUpdates, manager);
   const selectedCount = getPackageSelectionState(
     tableProps.selectedPackageNames,
     updates,
@@ -449,12 +499,18 @@ export function AvailableUpdatesSection({
         )}
       </div>
       <div className="p-4 border-b border-border space-y-2">
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <SearchField
             value={search}
             onChange={onSearchChange}
             label={t("pages.systemDetail.searchAvailableUpdates")}
             clearLabel={t("pages.systemDetail.clearAvailableUpdateSearch")}
+          />
+          <ManagerFilter
+            managers={managers}
+            matchingItems={searchedUpdates}
+            value={manager}
+            onChange={onManagerChange}
           />
         </div>
         {selectedCount > 0 && (
@@ -480,7 +536,7 @@ export function AvailableUpdatesSection({
       <UpdatesTable
         {...tableProps}
         updates={matchingUpdates}
-        searchActive={updates.length > 0 && search.trim().length > 0}
+        searchActive={updates.length > 0 && (search.trim().length > 0 || manager !== null)}
       />
     </div>
   );
@@ -589,20 +645,25 @@ export function filterInstalledPackages(
 
 export function InstalledPackagesSection({
   installedPackages,
+  managers,
   cacheTimestamp,
   isStale,
   packageInfoManagers,
   onShowPackageInfo,
 }: {
   installedPackages: InstalledPackage[];
+  managers: readonly string[];
   cacheTimestamp?: string | null;
   isStale?: boolean;
   packageInfoManagers?: readonly string[];
   onShowPackageInfo?: (target: PackageInfoTarget) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [selectedManager, setSelectedManager] = useState<string | null>(null);
   const { t } = useI18n();
-  const filteredPackages = filterInstalledPackages(installedPackages, search);
+  const manager = resolveManagerFilter(managers, selectedManager);
+  const searchedPackages = filterInstalledPackages(installedPackages, search);
+  const filteredPackages = filterByManager(searchedPackages, manager);
 
   return (
     <details id={SYSTEM_SECTION_IDS.installedPackages} className="bg-white dark:bg-slate-800 rounded-xl border border-border mb-6 scroll-mt-24">
@@ -615,57 +676,61 @@ export function InstalledPackagesSection({
         {cacheTimestamp && <AgoLabel timestamp={cacheTimestamp} stale={isStale} />}
       </summary>
       <div className="border-t border-border">
-        {installedPackages.length === 0 ? (
-          <div className="text-center py-8 text-sm text-slate-500 dark:text-slate-400">
-            {t("pages.systemDetail.noInstalledPackageSnapshot")}
-          </div>
-        ) : (
-          <>
-            <div className="p-4 border-b border-border">
+        {(installedPackages.length > 0 || managers.length > 1) && (
+          <div className="p-4 border-b border-border flex flex-wrap items-center gap-3">
+            {installedPackages.length > 0 && (
               <SearchField
                 value={search}
                 onChange={setSearch}
                 label={t("pages.systemDetail.searchInstalledPackages")}
                 clearLabel={t("pages.systemDetail.clearInstalledPackageSearch")}
               />
-            </div>
-            {filteredPackages.length === 0 ? (
-              <div className="text-center py-8 text-sm text-slate-500 dark:text-slate-400">
-                {t("pages.systemDetail.noInstalledPackagesMatchSearch")}
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-left text-xs text-slate-500 uppercase tracking-wide">
-                      <th className="px-2 sm:px-4 py-2">{t("pages.systemDetail.package")}</th>
-                      <th className="px-2 sm:px-4 py-2">{t("pages.systemDetail.installedVersion")}</th>
-                      <th className="px-2 sm:px-4 py-2 hidden md:table-cell">{t("pages.systemDetail.manager")}</th>
-                      <th className="px-2 sm:px-4 py-2 hidden lg:table-cell">{t("pages.systemDetail.architecture")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredPackages.map((pkg) => (
-                      <tr key={pkg.id} className="border-b border-border last:border-0">
-                        <td className="px-2 sm:px-4 py-2">
-                          <PackageNameCell
-                            packageName={pkg.packageName}
-                            pkgManager={pkg.pkgManager}
-                            summary={pkg.summary}
-                            packageInfoManagers={packageInfoManagers}
-                            onShowPackageInfo={onShowPackageInfo}
-                          />
-                        </td>
-                        <td className="px-2 sm:px-4 py-2 font-mono text-xs break-all">{pkg.currentVersion}</td>
-                        <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">{pkg.pkgManager}</td>
-                        <td className="px-2 sm:px-4 py-2 hidden lg:table-cell text-slate-500">{pkg.architecture || "-"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
             )}
-          </>
+            <ManagerFilter
+              managers={managers}
+              matchingItems={searchedPackages}
+              value={manager}
+              onChange={setSelectedManager}
+            />
+          </div>
+        )}
+        {filteredPackages.length === 0 ? (
+          <div className="text-center py-8 text-sm text-slate-500 dark:text-slate-400">
+            {t(installedPackages.length === 0
+              ? "pages.systemDetail.noInstalledPackageSnapshot"
+              : "pages.systemDetail.noInstalledPackagesMatchSearch")}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-left text-xs text-slate-500 uppercase tracking-wide">
+                  <th className="px-2 sm:px-4 py-2">{t("pages.systemDetail.package")}</th>
+                  <th className="px-2 sm:px-4 py-2">{t("pages.systemDetail.installedVersion")}</th>
+                  <th className="px-2 sm:px-4 py-2 hidden md:table-cell">{t("pages.systemDetail.manager")}</th>
+                  <th className="px-2 sm:px-4 py-2 hidden lg:table-cell">{t("pages.systemDetail.architecture")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredPackages.map((pkg) => (
+                  <tr key={pkg.id} className="border-b border-border last:border-0">
+                    <td className="px-2 sm:px-4 py-2">
+                      <PackageNameCell
+                        packageName={pkg.packageName}
+                        pkgManager={pkg.pkgManager}
+                        summary={pkg.summary}
+                        packageInfoManagers={packageInfoManagers}
+                        onShowPackageInfo={onShowPackageInfo}
+                      />
+                    </td>
+                    <td className="px-2 sm:px-4 py-2 font-mono text-xs break-all">{pkg.currentVersion}</td>
+                    <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">{pkg.pkgManager}</td>
+                    <td className="px-2 sm:px-4 py-2 hidden lg:table-cell text-slate-500">{pkg.architecture || "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </details>
@@ -993,10 +1058,8 @@ export function isSudoRefusedRestartNotice(state: OperationNoticeState | null): 
 export function OperationNoticeBanner({
   state,
   onOpenSudoers,
-  onDismiss,
 }: {
   state: OperationNoticeState | null;
-  onDismiss?: () => void;
   /** Shown as a button when sudo refused a service restart. */
   onOpenSudoers?: () => void;
 }) {
@@ -1006,184 +1069,129 @@ export function OperationNoticeBanner({
 
   const isFailed = state.kind === "check_failed" || state.kind === "operation_failed";
   const tone = isFailed
-    ? {
-        wrapper: "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20",
-        title: "text-red-700 dark:text-red-300",
-        body: "text-red-600 dark:text-red-400",
-        code: "bg-red-100 dark:bg-red-950/40 text-red-700 dark:text-red-300",
-        icon: "text-red-500 dark:text-red-300",
-        button: "bg-red-600 hover:bg-red-700",
-      }
-    : {
-        wrapper: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20",
-        title: "text-amber-700 dark:text-amber-300",
-        body: "text-amber-700 dark:text-amber-400",
-        code: "bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300",
-        icon: "text-amber-500 dark:text-amber-300",
-        button: "bg-amber-600 hover:bg-amber-700",
-      };
+    ? { code: "bg-red-100 dark:bg-red-950/40 text-red-700 dark:text-red-300", button: "bg-red-600 hover:bg-red-700" }
+    : { code: "bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300", button: "bg-amber-600 hover:bg-amber-700" };
 
   return (
-    <div className={`mb-6 rounded-xl border px-4 py-3 ${tone.wrapper}`}>
-      <div className="flex items-start gap-3">
-        <svg className={`mt-0.5 h-5 w-5 shrink-0 ${tone.icon}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-        </svg>
-        <div className="min-w-0 flex-1">
-          <p className={`text-sm font-medium ${tone.title}`}>{state.title}</p>
-          <p className={`mt-1 text-sm ${tone.body}`}>{state.message}</p>
-          {showSudoersButton && (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className={`text-sm ${tone.body}`}>{t("pages.systemDetail.notice.restartServicesSudoersHint")}</span>
-              <button
-                type="button"
-                onClick={onOpenSudoers}
-                className={`px-3 py-1 text-xs font-medium rounded-lg ${tone.button} text-white transition-colors whitespace-nowrap`}
-              >
-                {t("pages.systemDetail.sudoersSetup")}
-              </button>
-            </div>
-          )}
-          {state.error && (
-            <div className="mt-3">
-              <CopyableCodeBlock
-                text={state.error}
-                className={`max-h-64 overflow-x-auto overflow-y-auto rounded-lg px-3 py-2 text-xs whitespace-pre-wrap break-all ${tone.code}`}
-                successMessage="pages.systemDetail.copiedCheckOutput"
-                expandable
-              >
-                {state.error}
-              </CopyableCodeBlock>
-            </div>
-          )}
-        </div>
-        {state.kind === "check_warning" && onDismiss && (
+    <BannerContent icon="warning" title={state.title} tall={!!state.error}>
+      <p>{state.message}</p>
+      {showSudoersButton && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span>{t("pages.systemDetail.notice.restartServicesSudoersHint")}</span>
           <button
             type="button"
-            className={`rounded-lg px-3 py-1 text-xs font-medium text-white ${tone.button}`}
-            onClick={onDismiss}
+            onClick={onOpenSudoers}
+            className={`px-3 py-1 text-xs font-medium rounded-lg ${tone.button} text-white transition-colors whitespace-nowrap`}
           >
-            {t("pages.systemDetail.dismiss")}
+            {t("pages.systemDetail.sudoersSetup")}
           </button>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+      {state.error && (
+        <div className="mt-3">
+          <CopyableCodeBlock
+            text={state.error}
+            className={`max-h-64 overflow-x-auto overflow-y-auto rounded-lg px-3 py-2 text-xs whitespace-pre-wrap break-all ${tone.code}`}
+            successMessage="pages.systemDetail.copiedCheckOutput"
+            expandable
+          >
+            {state.error}
+          </CopyableCodeBlock>
+        </div>
+      )}
+    </BannerContent>
   );
 }
 
-// Keep one dismissal per system and user. A new check remounts this component
-// and compares its own ID with the last one dismissed in this browser.
-function CheckWarningBanner({ state, systemId, checkId }: {
-  state: CheckOperationNoticeState;
-  systemId: number;
-  checkId: string;
-}) {
+/**
+ * Remembers in this browser what a banner showed when it was dismissed, per
+ * system and user. The banner shows again once it has something else to say.
+ */
+function useBannerDismissal(banner: string, systemId: number) {
   const { user } = useAuth();
-  const [dismissed, setDismissed] = useStoredFlag(
-    `ludash.check-warning.${user?.userId}.${systemId}`, [checkId, ""],
-  );
-  return dismissed ? null : <OperationNoticeBanner state={state} onDismiss={() => setDismissed(true)} />;
+  const storageKey = `ludash.${banner}.${user?.userId}.${systemId}`;
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(storageKey);
+    } catch {
+      return null;
+    }
+  });
+
+  /** Pass null to show the banner again. */
+  function update(value: string | null) {
+    setDismissed(value);
+    try {
+      if (value === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, value);
+    } catch {
+      // The dismissal still applies until the page is left.
+    }
+  }
+
+  return [dismissed, update] as const;
 }
 
 export function PackageManagerIssueBanner({
   issues,
   busy,
   solvingIssueId,
-  dismissingIssueId,
   onSolve,
-  onDismiss,
 }: {
   issues: PackageManagerIssue[];
   busy?: boolean;
   solvingIssueId?: number | null;
-  dismissingIssueId?: number | null;
   onSolve?: (issue: PackageManagerIssue) => void;
-  onDismiss?: (issue: PackageManagerIssue) => void;
 }) {
   const { t } = useI18n();
 
-  if (issues.length === 0) return null;
-
-  return (
-    <div className="space-y-3 mb-6">
-      {issues.map((issue) => {
-        const solving = solvingIssueId === issue.id;
-        const dismissing = dismissingIssueId === issue.id;
-        return (
-          <div
-            key={issue.id}
-            className="flex items-center gap-2 px-4 py-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-sm"
+  return issues.map((issue) => {
+    const solving = solvingIssueId === issue.id;
+    return (
+      <BannerContent
+        key={issue.id}
+        icon="warning"
+        title={
+          <span className="flex flex-wrap items-center gap-2">
+            {issue.title}
+            <Badge variant="warning" small>{issue.pkgManager}</Badge>
+          </span>
+        }
+        actions={onSolve && (
+          <button
+            onClick={() => onSolve(issue)}
+            disabled={busy || solving}
+            className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v4m0 4h.01M4.93 19h14.14c1.54 0 2.5-1.67 1.73-3L13.73 4c-.77-1.33-2.69-1.33-3.46 0L3.2 16c-.77 1.33.19 3 1.73 3z" />
-            </svg>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-medium">{issue.title}</span>
-                <Badge variant="warning" small>{issue.pkgManager}</Badge>
-              </div>
-              <p className="text-amber-700 dark:text-amber-400">{issue.message}</p>
-            </div>
-            {onSolve && (
-            <button
-              onClick={() => onSolve(issue)}
-              disabled={busy || solving || dismissing}
-              className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {solving ? (
-                <span className="flex items-center gap-1.5">
-                  <span className="spinner spinner-sm" />
-                  {t("pages.systemDetail.solving")}
-                </span>
-              ) : t("pages.systemDetail.solve")}
-            </button>
-            )}
-            {onDismiss && (
-            <button
-              onClick={() => onDismiss(issue)}
-              disabled={busy || solving || dismissing}
-              className="px-3 py-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 bg-white/70 dark:bg-slate-900/30 text-amber-700 dark:text-amber-400 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {dismissing ? (
-                <span className="flex items-center gap-1.5">
-                  <span className="spinner spinner-sm" />
-                  {t("pages.systemDetail.dismissing")}
-                </span>
-              ) : t("pages.systemDetail.dismiss")}
-            </button>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
+            {solving ? (
+              <span className="flex items-center gap-1.5">
+                <span className="spinner spinner-sm" />
+                {t("pages.systemDetail.solving")}
+              </span>
+            ) : t("pages.systemDetail.solve")}
+          </button>
+        )}
+      >
+        <p>{issue.message}</p>
+      </BannerContent>
+    );
+  });
 }
 
 export function RootUserInfoBanner({
   systemName,
-  busy,
   onOpenSudoers,
-  onDismiss,
 }: {
   systemName: string;
-  busy?: boolean;
   onOpenSudoers: () => void;
-  onDismiss: () => void;
 }) {
   const { t } = useI18n();
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 text-sm sm:flex-row sm:items-center">
-      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{t("pages.systemDetail.leastPrivilegeUserRecommended")}</p>
-        <p className="mt-1 text-blue-700 dark:text-blue-300">
-          {t("pages.systemDetail.rootUserNotice", { systemName })} <code className="font-mono">root</code>. {t("pages.systemDetail.rootUserNoticeSuffix")}
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+    <BannerContent
+      icon="info"
+      title={t("pages.systemDetail.leastPrivilegeUserRecommended")}
+      actions={
         <button
           type="button"
           onClick={onOpenSudoers}
@@ -1191,21 +1199,12 @@ export function RootUserInfoBanner({
         >
           {t("pages.systemDetail.sudoersSetup")}
         </button>
-        <button
-          type="button"
-          onClick={onDismiss}
-          disabled={busy}
-          className="px-3 py-1 text-xs font-medium rounded-lg border border-blue-300 dark:border-blue-700 bg-white/70 dark:bg-slate-900/30 text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap"
-        >
-          {busy ? (
-            <span className="flex items-center gap-1.5">
-              <span className="spinner spinner-sm" />
-              {t("pages.systemDetail.dismissing")}
-            </span>
-          ) : t("pages.systemDetail.dismiss")}
-        </button>
-      </div>
-    </div>
+      }
+    >
+      <p>
+        {t("pages.systemDetail.rootUserNotice", { systemName })} <code className="font-mono">root</code>. {t("pages.systemDetail.rootUserNoticeSuffix")}
+      </p>
+    </BannerContent>
   );
 }
 
@@ -1213,30 +1212,17 @@ export function RootUserInfoBanner({
 export function ServiceRestartDetectionBanner({
   busy,
   onEnable,
-  onDismiss,
-  onDismissAll,
 }: {
   busy?: boolean;
   onEnable: () => void;
-  onDismiss: () => void;
-  onDismissAll: () => void;
 }) {
   const { t } = useI18n();
-  const secondaryButtonClass =
-    "px-3 py-1 text-xs font-medium rounded-lg border border-blue-300 dark:border-blue-700 bg-white/70 dark:bg-slate-900/30 text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap";
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 text-sm sm:flex-row sm:items-center">
-      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{t("pages.systemDetail.serviceRestartBanner.title")}</p>
-        <p className="mt-1 text-blue-700 dark:text-blue-300">
-          {t("pages.systemDetail.serviceRestartBanner.description")}
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+    <BannerContent
+      icon="info"
+      title={t("pages.systemDetail.serviceRestartBanner.title")}
+      actions={
         <button
           type="button"
           onClick={onEnable}
@@ -1245,14 +1231,10 @@ export function ServiceRestartDetectionBanner({
         >
           {t("pages.systemDetail.serviceRestartBanner.enable")}
         </button>
-        <button type="button" onClick={onDismiss} disabled={busy} className={secondaryButtonClass}>
-          {t("pages.systemDetail.dismiss")}
-        </button>
-        <button type="button" onClick={onDismissAll} disabled={busy} className={secondaryButtonClass}>
-          {t("pages.systemDetail.serviceRestartBanner.dismissAll")}
-        </button>
-      </div>
-    </div>
+      }
+    >
+      <p>{t("pages.systemDetail.serviceRestartBanner.description")}</p>
+    </BannerContent>
   );
 }
 
@@ -1282,49 +1264,41 @@ export function ServiceRestartWarningBanner({
   busy,
   onOpenSudoers,
   onDisable,
-  onDismiss,
 }: {
   problem: ServiceRestartScanProblem;
   systemName: string;
   busy?: boolean;
   onOpenSudoers: () => void;
   onDisable: () => void;
-  onDismiss: () => void;
 }) {
   const { t } = useI18n();
   const secondaryButtonClass =
     "px-3 py-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 bg-white/70 dark:bg-slate-900/30 text-amber-700 dark:text-amber-400 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap";
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-sm sm:flex-row sm:items-center">
-      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-      </svg>
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{t(SERVICE_RESTART_WARNING_KEYS[problem].title)}</p>
-        <p className="mt-1 text-amber-700 dark:text-amber-400">
-          {t(SERVICE_RESTART_WARNING_KEYS[problem].description, { systemName })}
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-        {/* Only a refusal is fixed by a sudoers rule; the others need root, sudo, or tools. */}
-        {problem === "denied" && (
-          <button
-            type="button"
-            onClick={onOpenSudoers}
-            className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap"
-          >
-            {t("pages.systemDetail.sudoersSetup")}
+    <BannerContent
+      icon="warning"
+      title={t(SERVICE_RESTART_WARNING_KEYS[problem].title)}
+      actions={
+        <>
+          {/* Only a refusal is fixed by a sudoers rule; the others need root, sudo, or tools. */}
+          {problem === "denied" && (
+            <button
+              type="button"
+              onClick={onOpenSudoers}
+              className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap"
+            >
+              {t("pages.systemDetail.sudoersSetup")}
+            </button>
+          )}
+          <button type="button" onClick={onDisable} disabled={busy} className={secondaryButtonClass}>
+            {t("pages.systemDetail.serviceRestartWarning.disable")}
           </button>
-        )}
-        <button type="button" onClick={onDisable} disabled={busy} className={secondaryButtonClass}>
-          {t("pages.systemDetail.serviceRestartWarning.disable")}
-        </button>
-        <button type="button" onClick={onDismiss} disabled={busy} className={secondaryButtonClass}>
-          {t("pages.systemDetail.dismiss")}
-        </button>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p>{t(SERVICE_RESTART_WARNING_KEYS[problem].description, { systemName })}</p>
+    </BannerContent>
   );
 }
 
@@ -1336,8 +1310,6 @@ export function OsLifecycleWarningBanner({
   daysUntilEol,
   supportEndDate,
   daysUntilSupportEnd,
-  busy,
-  onDismiss,
 }: {
   systemName: string;
   status: "support_ending" | "support_ended" | "approaching_eol" | "eol";
@@ -1346,22 +1318,9 @@ export function OsLifecycleWarningBanner({
   daysUntilEol: number | null;
   supportEndDate: string | null;
   daysUntilSupportEnd: number | null;
-  busy?: boolean;
-  onDismiss?: () => void;
 }) {
   const { t } = useI18n();
   const isEol = status === "eol";
-  const tone = isEol
-    ? {
-        wrapper: "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300",
-        body: "text-red-600 dark:text-red-400",
-        button: "border-red-300 dark:border-red-700 text-red-700 dark:text-red-300",
-      }
-    : {
-        wrapper: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300",
-        body: "text-amber-700 dark:text-amber-400",
-        button: "border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-400",
-      };
   let detail: string;
   if (isEol) {
     detail = eolDate
@@ -1407,30 +1366,9 @@ export function OsLifecycleWarningBanner({
   }, t);
 
   return (
-    <div className={`flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border text-sm sm:flex-row sm:items-center ${tone.wrapper}`}>
-      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v4m0 4h.01M4.93 19h14.14c1.54 0 2.5-1.67 1.73-3L13.73 4c-.77-1.33-2.69-1.33-3.46 0L3.2 16c-.77 1.33.19 3 1.73 3z" />
-      </svg>
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{translatedLabel}</p>
-        <p className={`mt-1 ${tone.body}`}>{detail}</p>
-      </div>
-      {onDismiss && (
-      <button
-        type="button"
-        onClick={onDismiss}
-        disabled={busy}
-        className={`px-3 py-1 text-xs font-medium rounded-lg border bg-white/70 dark:bg-slate-900/30 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap ${tone.button}`}
-      >
-        {busy ? (
-          <span className="flex items-center gap-1.5">
-            <span className="spinner spinner-sm" />
-            {t("pages.systemDetail.dismissing")}
-          </span>
-        ) : t("pages.systemDetail.dismiss")}
-      </button>
-      )}
-    </div>
+    <BannerContent icon="warning" title={translatedLabel}>
+      <p>{detail}</p>
+    </BannerContent>
   );
 }
 
@@ -1444,24 +1382,21 @@ export function HostKeyVerificationBanner({
   const { t } = useI18n();
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 text-sm sm:flex-row sm:items-center">
-      <svg className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 11c.943 0 1.809.325 2.493.869M17 8.5V7a5 5 0 00-10 0v1.5M5 11h14v9H5v-9z" />
-      </svg>
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{t("pages.systemDetail.sshHostKeyApprovalRequired")}</p>
-        <p className="mt-1 text-amber-700 dark:text-amber-400">
-          {t("pages.systemDetail.sshHostKeyApprovalRequiredDescription", { systemName })}
-        </p>
-      </div>
-      <button
-        type="button"
-        onClick={onOpenConfiguration}
-        className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap shrink-0"
-      >
-        {t("pages.systemDetail.openConfiguration")}
-      </button>
-    </div>
+    <BannerContent
+      icon="lock"
+      title={t("pages.systemDetail.sshHostKeyApprovalRequired")}
+      actions={
+        <button
+          type="button"
+          onClick={onOpenConfiguration}
+          className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap shrink-0"
+        >
+          {t("pages.systemDetail.openConfiguration")}
+        </button>
+      }
+    >
+      <p>{t("pages.systemDetail.sshHostKeyApprovalRequiredDescription", { systemName })}</p>
+    </BannerContent>
   );
 }
 
@@ -2680,6 +2615,19 @@ export default function SystemDetail() {
   return <SystemDetailPage key={id} />;
 }
 
+/** An upgrade button's arrow and label; phones show the number of packages instead of the label. */
+function UpgradeLabel({ label, count }: { label: string; count: number }) {
+  return (
+    <span className="flex items-center justify-center gap-1.5">
+      <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+        <path d="M12 20V4m-7 7 7-7 7 7" />
+      </svg>
+      <span className="sm:hidden" aria-hidden="true">{count}</span>
+      <span className="max-sm:sr-only">{label}</span>
+    </span>
+  );
+}
+
 function SystemDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -2705,10 +2653,15 @@ function SystemDetailPage() {
   const dismissServiceRestartBanner = useDismissServiceRestartBanner();
   const dismissServiceRestartWarning = useDismissServiceRestartWarning();
   const setServiceRestartEnabled = useSetServiceRestartEnabled();
-  const updateSettings = useUpdateSettings();
   const dismissOsLifecycleWarning = useDismissOsLifecycleWarning();
   const solvePackageIssue = useSolvePackageIssue();
   const dismissPackageIssue = useDismissPackageIssue();
+  // This one also covers operations; the name keeps dismissals from before that.
+  const [dismissedOperationId, dismissOperationNotice] = useBannerDismissal("check-warning", systemId);
+  const [dismissedHostKeyCheck, dismissHostKeyBanner] = useBannerDismissal("host-key", systemId);
+  const [dismissedServiceRestart, dismissServiceRestartPanel] = useBannerDismissal("service-restart", systemId);
+  const [dismissedReadOnlyNote, dismissReadOnlyNote] = useBannerDismissal("read-only", systemId);
+  const { hiddenKeys: dismissedBannerKeys, dismiss: dismissUndoably, flush: saveLastDismissal } = useUndoableDismissals();
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [showAutoremoveConfirm, setShowAutoremoveConfirm] = useState(false);
   const [showUpgradeSelectedConfirm, setShowUpgradeSelectedConfirm] = useState(false);
@@ -2732,6 +2685,7 @@ function SystemDetailPage() {
   );
   const [selectedPackageNames, setSelectedPackageNames] = useState<string[]>([]);
   const [updateSearch, setUpdateSearch] = useState("");
+  const [selectedUpdateManager, setSelectedUpdateManager] = useState<string | null>(null);
   const [showUpgradeDropdown, setShowUpgradeDropdown] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const updatesSignatureRef = useRef<string | null>(null);
@@ -2811,10 +2765,6 @@ function SystemDetailPage() {
   const runningGroupScript = activeOp?.type === "group_pre_upgrade" || activeOp?.type === "group_post_upgrade";
   // A group script blocks the same actions a custom action does.
   const runningCustomAction = runCustomAction.isPending || activeOp?.type === "custom_action" || runningGroupScript;
-  const dismissingNeedsReboot = dismissNeedsReboot.isPending;
-  const dismissingRootUserBanner = dismissRootUserBanner.isPending;
-  const dismissingOsLifecycleWarning = dismissOsLifecycleWarning.isPending;
-  const dismissingPackageIssue = dismissPackageIssue.isPending;
   const operationCancellable = !!activeOp && !activeOp.cancelRequested && !cancelOperation.isPending;
   const updatesSignature = data?.updates
     .map((update) => `${update.pkgManager}:${update.packageName}:${update.newVersion || ""}`)
@@ -2870,11 +2820,18 @@ function SystemDetailPage() {
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
   const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionBusy);
   const selectedAvailablePackageNames = packageSelectionState.selectedPackageNames;
-  const matchingUpdates = filterAvailableUpdates(updates, updateSearch, t, packageSummaries);
+  const detectedManagers = system.detectedPkgManagers ?? (system.pkgManager ? [system.pkgManager] : []);
+  const activeManagers = Array.from(new Set(detectedManagers))
+    .filter((manager) => !system.disabledPkgManagers?.includes(manager));
+  const updateManager = resolveManagerFilter(activeManagers, selectedUpdateManager);
+  const matchingUpdates = filterByManager(
+    filterAvailableUpdates(updates, updateSearch, t, packageSummaries),
+    updateManager,
+  );
   const selectedOutsideSearch = packageSelectionState.selectedCount - getPackageSelectionState(selectedAvailablePackageNames, matchingUpdates).selectedCount;
   const updatesPanelState = translateUpdatesPanelState(getUpdatesPanelState(system, updates.length), updates.length, t);
   const latestEntry = getLatestOperationNoticeEntry(history);
-  const checkId = latestEntry ? `${latestEntry.id}.${latestEntry.startedAt}` : system.lastCheck?.startedAt;
+  const operationId = latestEntry ? `${latestEntry.id}.${latestEntry.startedAt}` : system.lastCheck?.startedAt;
   const latestOperationNoticeState: OperationNoticeState | null = history.length > 0
     ? getOperationNoticeState(latestEntry, updates.length, t)
     : getCheckOperationNoticeState(updatesPanelState);
@@ -2886,12 +2843,13 @@ function SystemDetailPage() {
     dedupedOperationNoticeState && isCheckOperationNoticeState(dedupedOperationNoticeState)
       ? getCheckOperationNoticeState(omitHostKeyVerificationErrorFromUpdatesPanelState(dedupedOperationNoticeState))
       : dedupedOperationNoticeState;
-  const showHostKeyVerificationBanner = hasHostKeyVerificationError(system.lastCheck);
+  const operationNoticeDismissed = !!operationId && operationId === dismissedOperationId;
+  const hostKeyCheckId = system.lastCheck?.startedAt ?? "";
+  const showHostKeyVerificationBanner =
+    hasHostKeyVerificationError(system.lastCheck) && hostKeyCheckId !== dismissedHostKeyCheck;
   const updateState = deriveSystemUpdateState(system, { upgrading, checking: checking || repairingPackageIssue });
   const dotColor = getSystemStatusDotClass(updateState);
   const hasSelectedPackages = packageSelectionState.selectedCount > 0;
-  const activeManagers = (system.detectedPkgManagers ?? (system.pkgManager ? [system.pkgManager] : []))
-    .filter((manager) => !(system.disabledPkgManagers ?? []).includes(manager));
   const upgradeBehaviorNotes = getUpgradeBehaviorNotes(activeManagers, system.pkgManagerConfigs, t);
   const upgradeConfirmMessage = [
     t("pages.systemDetail.upgradeAllMessage", { count: system.updateCount, systemName: system.name }),
@@ -2917,10 +2875,11 @@ function SystemDetailPage() {
   const rootUserCheckEnabled = settings?.enable_root_user_check !== "false";
   const showRootUserBanner = rootUserCheckEnabled && shouldShowRootUserInfoBanner(system);
   const showServiceRestartBanner = shouldShowServiceRestartBanner(system, settings);
-  const serviceRestartBannerBusy =
-    setServiceRestartEnabled.isPending || dismissServiceRestartBanner.isPending || updateSettings.isPending;
   const serviceRestartWarning = getServiceRestartWarning(system);
-  const serviceRestartWarningBusy = setServiceRestartEnabled.isPending || dismissServiceRestartWarning.isPending;
+  const serviceRestartPanelSeverity = getServiceRestartPanelSeverity(system);
+  const serviceRestartSignature = system.serviceRestartInfo
+    ? getServiceRestartPanelSignature(system.serviceRestartInfo)
+    : "";
   const showOsLifecycleBanner =
     (
       system.osLifecycleStatus === "eol" ||
@@ -2932,6 +2891,9 @@ function SystemDetailPage() {
 
   const handleCheck = () => {
     commandOutput.clear();
+    saveLastDismissal();
+    // Services can only be restarted from this list, so a refresh brings it back.
+    dismissServiceRestartPanel(null);
     checkUpdates.mutate(systemId, {
       onSuccess: (d) => {
         const toast = getCheckResultToast(d);
@@ -3020,12 +2982,13 @@ function SystemDetailPage() {
     });
   };
 
+  /** Hides the banner with this key. `save` makes that last, unless the user undoes it. */
+  const dismissBanner = (key: string, message: string, save: () => unknown) =>
+    dismissUndoably({ key, message, undoLabel: t("pages.systemDetail.undo"), save });
+
   const handleDismissNeedsReboot = () => {
     setShowDismissNeedsRebootConfirm(false);
-    dismissNeedsReboot.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.rebootWarningDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
+    dismissBanner("reboot", t("pages.systemDetail.toast.rebootWarningDismissed"), () => dismissNeedsReboot.mutateAsync(systemId));
   };
 
   const handleRunPostUpgradeScript = () => {
@@ -3061,20 +3024,6 @@ function SystemDetailPage() {
     });
   };
 
-  const handleDismissPostUpgradePending = () => {
-    dismissPostUpgradePending.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.postUpgradeWarningDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissRootUserBanner = () => {
-    dismissRootUserBanner.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.rootUserNoticeDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
   const handleEnableServiceRestart = () => {
     setServiceRestartEnabled.mutate({ id: systemId, enabled: true }, {
       onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartEnabled"), "success"),
@@ -3085,34 +3034,6 @@ function SystemDetailPage() {
   const handleDisableServiceRestart = () => {
     setServiceRestartEnabled.mutate({ id: systemId, enabled: false }, {
       onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartDisabled"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissServiceRestartWarning = (problem: ServiceRestartScanProblem) => {
-    dismissServiceRestartWarning.mutate({ id: systemId, problem }, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartWarningDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissServiceRestartBanner = () => {
-    dismissServiceRestartBanner.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartNoticeDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissServiceRestartBannerForAll = () => {
-    updateSettings.mutate({ show_service_restart_banner: "false" }, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartNoticeDismissedForAll"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissOsLifecycleWarning = () => {
-    dismissOsLifecycleWarning.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.eolWarningDismissed"), "success"),
       onError: (err) => addToast(err.message, "danger"),
     });
   };
@@ -3141,12 +3062,10 @@ function SystemDetailPage() {
     if (!pendingDismissIssue) return;
     const issue = pendingDismissIssue;
     setPendingDismissIssue(null);
-    dismissPackageIssue.mutate(
-      { systemId, issueId: issue.id },
-      {
-        onSuccess: () => addToast(t("pages.systemDetail.toast.packageManagerWarningDismissed"), "success"),
-        onError: (err) => addToast(err.message, "danger"),
-      },
+    dismissBanner(
+      `package-issue:${issue.id}`,
+      t("pages.systemDetail.toast.packageManagerWarningDismissed"),
+      () => dismissPackageIssue.mutateAsync({ systemId, issueId: issue.id }),
     );
   };
 
@@ -3213,28 +3132,263 @@ function SystemDetailPage() {
     });
   };
 
-  const renderRunningCancelAction = (label: string, className: string) => (
-    <button
-      type="button"
-      onClick={() => setShowCancelConfirm(true)}
-      disabled={!operationCancellable}
-      className={className}
-      aria-label={t("pages.systemDetail.cancelAction", { action: label.replace("...", "") })}
-    >
-      <span className="flex items-center justify-center gap-1.5">
-        <span className="spinner spinner-sm" />
-        <span>{activeOp?.cancelRequested || cancelOperation.isPending ? t("pages.systemDetail.cancelling") : label}</span>
-        <span className="mx-0.5 h-4 w-px bg-current opacity-25" aria-hidden="true" />
-        <svg className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.4} d="M6 18L18 6M6 6l12 12" />
-        </svg>
-      </span>
-    </button>
+  const upgradeCount = hasSelectedPackages ? packageSelectionState.selectedCount : system.updateCount;
+  const upgradeLabel = t(
+    hasSelectedPackages ? "pages.systemDetail.upgradeSelectedCount" : "pages.systemDetail.upgradeAllCount",
+    { count: upgradeCount },
   );
+  const renderRunningCancelAction = (label: string, className: string) => {
+    const cancelLabel = t("pages.systemDetail.cancelAction", { action: label.replace("...", "") });
+    return (
+      <button
+        type="button"
+        onClick={() => setShowCancelConfirm(true)}
+        disabled={!operationCancellable}
+        className={className}
+        title={cancelLabel}
+        aria-label={cancelLabel}
+      >
+        <span className="flex items-center justify-center gap-1.5">
+          <span className="spinner spinner-sm" />
+          <span className="max-sm:sr-only">{activeOp?.cancelRequested || cancelOperation.isPending ? t("pages.systemDetail.cancelling") : label}</span>
+          <span className="mx-0.5 h-4 w-px bg-current opacity-25" aria-hidden="true" />
+          <svg className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.4} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </span>
+      </button>
+    );
+  };
   const checkingCancelClass =
-    "px-3 py-1.5 text-sm rounded-lg border border-border hover:border-red-300 dark:hover:border-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50 min-w-32";
+    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-border hover:border-red-600 hover:bg-red-600 hover:text-white transition-colors disabled:opacity-50 sm:min-w-32";
   const upgradeCancelClass =
-    "px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-40";
+    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-40";
+
+  // Only one banner is visible at a time. The stack shows the most severe first;
+  // within the same severity they keep the order in which they are added here.
+  const banners: StackedBanner[] = [];
+  if (displayedOperationNoticeState && !operationNoticeDismissed) {
+    banners.push({
+      key: `operation:${operationId}`,
+      dismiss: operationId
+        ? () => dismissBanner(`operation:${operationId}`, t("pages.systemDetail.toast.bannerDismissed"), () => dismissOperationNotice(operationId))
+        : undefined,
+      severity: displayedOperationNoticeState.kind.endsWith("_failed") ? "danger" : "warning",
+      content: (
+        <OperationNoticeBanner
+          state={displayedOperationNoticeState}
+          onOpenSudoers={isReadOnly ? undefined : () => setSystemAction({ kind: "sudoers", system })}
+        />
+      ),
+    });
+  }
+  if (showHostKeyVerificationBanner && !isReadOnly) {
+    banners.push({
+      key: "host-key",
+      dismiss: () => dismissBanner("host-key", t("pages.systemDetail.toast.bannerDismissed"), () => dismissHostKeyBanner(hostKeyCheckId)),
+      severity: "warning",
+      content: (
+        <HostKeyVerificationBanner
+          systemName={system.name}
+          onOpenConfiguration={() => setSystemAction({ kind: "edit", system })}
+        />
+      ),
+    });
+  }
+  for (const issue of visiblePackageIssues) {
+    const busy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue;
+    banners.push({
+      key: `package-issue:${issue.id}`,
+      dismiss: isReadOnly ? undefined : () => setPendingDismissIssue(issue),
+      dismissDisabled: busy,
+      severity: "warning",
+      content: (
+        <PackageManagerIssueBanner
+          issues={[issue]}
+          busy={busy}
+          solvingIssueId={solvePackageIssue.isPending ? solvePackageIssue.variables?.issueId ?? null : null}
+          onSolve={isReadOnly || systemReadOnly ? undefined : setPendingSolveIssue}
+        />
+      ),
+    });
+  }
+  if (showOsLifecycleBanner) {
+    banners.push({
+      key: "os-lifecycle",
+      dismiss: isReadOnly ? undefined : () => dismissBanner(
+        "os-lifecycle",
+        t("pages.systemDetail.toast.eolWarningDismissed"),
+        () => dismissOsLifecycleWarning.mutateAsync(systemId),
+      ),
+      severity: system.osLifecycleStatus === "eol" ? "danger" : "warning",
+      content: (
+        <OsLifecycleWarningBanner
+          systemName={system.name}
+          status={
+            system.osLifecycleStatus === "eol" ||
+            system.osLifecycleStatus === "support_ending" ||
+            system.osLifecycleStatus === "support_ended"
+              ? system.osLifecycleStatus
+              : "approaching_eol"
+          }
+          label={system.osLifecycleLabel}
+          eolDate={system.osLifecycleEolDate}
+          daysUntilEol={system.osLifecycleDaysUntilEol}
+          supportEndDate={system.osLifecycleSupportEndDate}
+          daysUntilSupportEnd={system.osLifecycleDaysUntilSupportEnd}
+        />
+      ),
+    });
+  }
+  // A post-upgrade script that did not finish.
+  if (showPostUpgradePendingBanner) {
+    banners.push({
+      key: "post-upgrade-pending",
+      dismiss: isReadOnly ? undefined : () => dismissBanner(
+        "post-upgrade-pending",
+        t("pages.systemDetail.toast.postUpgradeWarningDismissed"),
+        () => dismissPostUpgradePending.mutateAsync(systemId),
+      ),
+      dismissDisabled: upgradeActionsBusy,
+      severity: "warning",
+      content: (
+        <BannerContent
+          icon="warning"
+          title={t("pages.systemDetail.postUpgradePending")}
+          actions={!isReadOnly && !systemReadOnly && system.upgradeScripts?.post && (
+            <button
+              onClick={handleRunPostUpgradeScript}
+              disabled={upgradeActionsBusy}
+              className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {t("pages.systemDetail.runPostUpgradeScript")}
+            </button>
+          )}
+        >
+          <p>{t("pages.systemDetail.postUpgradePendingDescription")}</p>
+        </BannerContent>
+      ),
+    });
+  }
+  if (system.needsReboot === 1) {
+    const busy = rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue;
+    banners.push({
+      key: "reboot",
+      dismiss: isReadOnly ? undefined : () => setShowDismissNeedsRebootConfirm(true),
+      dismissDisabled: busy,
+      severity: "warning",
+      content: (
+        <BannerContent
+          icon="warning"
+          title={t("pages.systemDetail.rebootRequired")}
+          actions={!isReadOnly && !systemReadOnly && (
+            <button
+              onClick={() => setShowRebootConfirm(true)}
+              disabled={busy}
+              className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {rebooting ? (
+                <span className="flex items-center gap-1.5">
+                  <span className="spinner spinner-sm" />
+                  {t("pages.systemDetail.rebooting")}
+                </span>
+              ) : t("pages.systemDetail.reboot")}
+            </button>
+          )}
+        >
+          <p>
+            {needrestartRebootReasons(system.serviceRestartInfo?.needrestartReboot, t).join(" ") ||
+              t("pages.systemDetail.rebootRequiredDescription")}
+          </p>
+        </BannerContent>
+      ),
+    });
+  }
+  if (serviceRestartWarning && !isReadOnly) {
+    banners.push({
+      key: "service-restart-warning",
+      dismiss: () => dismissBanner(
+        "service-restart-warning",
+        t("pages.systemDetail.toast.serviceRestartWarningDismissed"),
+        () => dismissServiceRestartWarning.mutateAsync({ id: systemId, problem: serviceRestartWarning }),
+      ),
+      dismissDisabled: setServiceRestartEnabled.isPending,
+      severity: "warning",
+      content: (
+        <ServiceRestartWarningBanner
+          problem={serviceRestartWarning}
+          systemName={system.name}
+          busy={setServiceRestartEnabled.isPending}
+          onOpenSudoers={() => setSystemAction({ kind: "sudoers", system })}
+          onDisable={handleDisableServiceRestart}
+        />
+      ),
+    });
+  }
+  if (serviceRestartPanelSeverity && serviceRestartSignature !== dismissedServiceRestart) {
+    banners.push({
+      key: "service-restart",
+      dismiss: () => dismissBanner("service-restart", t("pages.systemDetail.toast.bannerDismissed"), () => dismissServiceRestartPanel(serviceRestartSignature)),
+      severity: serviceRestartPanelSeverity,
+      neutral: serviceRestartPanelSeverity === "info",
+      content: (
+        <ServiceRestartPanel
+          system={system}
+          readOnly={isReadOnly}
+          restartAllowed={!systemReadOnly}
+          busy={rebooting || upgrading || autoremoving || checking || repairingPackageIssue || runningPostUpgradeScript}
+        />
+      ),
+    });
+  }
+  if (systemReadOnly && !dismissedReadOnlyNote) {
+    banners.push({
+      key: "read-only",
+      dismiss: () => dismissBanner("read-only", t("pages.systemDetail.toast.bannerDismissed"), () => dismissReadOnlyNote("1")),
+      severity: "info",
+      neutral: true,
+      content: (
+        <BannerContent icon="lock" title={t("pages.systemDetail.readOnlySystem")}>
+          <p>{t("pages.systemDetail.readOnlyDescription")}</p>
+        </BannerContent>
+      ),
+    });
+  }
+  if (showRootUserBanner && !isReadOnly) {
+    banners.push({
+      key: "root-user",
+      dismiss: () => dismissBanner(
+        "root-user",
+        t("pages.systemDetail.toast.rootUserNoticeDismissed"),
+        () => dismissRootUserBanner.mutateAsync(systemId),
+      ),
+      severity: "info",
+      content: (
+        <RootUserInfoBanner
+          systemName={system.name}
+          onOpenSudoers={() => setSystemAction({ kind: "sudoers", system })}
+        />
+      ),
+    });
+  }
+  if (showServiceRestartBanner && !isReadOnly) {
+    banners.push({
+      key: "service-restart-detection",
+      dismiss: () => dismissBanner(
+        "service-restart-detection",
+        t("pages.systemDetail.toast.serviceRestartNoticeDismissed"),
+        () => dismissServiceRestartBanner.mutateAsync(systemId),
+      ),
+      dismissDisabled: setServiceRestartEnabled.isPending,
+      severity: "info",
+      content: (
+        <ServiceRestartDetectionBanner
+          busy={setServiceRestartEnabled.isPending}
+          onEnable={handleEnableServiceRestart}
+        />
+      ),
+    });
+  }
 
   return (
     <Layout
@@ -3254,11 +3408,13 @@ function SystemDetailPage() {
           <CustomLinksMenu system={system} />
         </div>
       }
+      onBack={() => navigate(-1)}
       actions={
+        // Phones show symbols instead of labels, so all buttons fit in one row below the title.
         <div className="flex items-center gap-2 flex-wrap justify-end">
           <button
             onClick={() => navigate(-1)}
-            className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors flex items-center gap-1.5"
+            className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors flex items-center gap-1.5 max-md:hidden"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -3274,14 +3430,17 @@ function SystemDetailPage() {
             <button
               onClick={handleCheck}
               disabled={checking || upgrading || autoremoving || rebooting || restartingServices || repairingPackageIssue || runningCustomAction}
-              className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 min-w-24"
+              title={t(checking ? "common.checking" : "pages.systemDetail.refresh")}
+              className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 sm:min-w-24"
             >
               {checking ? (
-              <span className="flex items-center gap-1.5">
                 <span className="spinner spinner-sm" />
-                {t("common.checking")}
-              </span>
-              ) : t("pages.systemDetail.refresh")}
+              ) : (
+                <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+                  <path d="M3 11a9 9 0 0 1 16-5l2 3M21 3v6h-6M21 13a9 9 0 0 1-16 5l-2-3M3 21v-6h6" />
+                </svg>
+              )}
+              <span className="max-sm:sr-only">{t(checking ? "common.checking" : "pages.systemDetail.refresh")}</span>
             </button>
           )}
           {showUpgradeActions && (
@@ -3309,15 +3468,15 @@ function SystemDetailPage() {
                       ? setShowUpgradeSelectedConfirm(true)
                       : setShowUpgradeConfirm(true)}
                     disabled={upgradeActionsBusy || (!hasSelectedPackages && system.updateCount === 0)}
-                    className="px-3 py-1.5 text-sm rounded-l-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-32"
+                    title={upgradeLabel}
+                    className="px-2 sm:px-3 py-1.5 text-sm rounded-l-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-32"
                   >
-                    {hasSelectedPackages
-                      ? t("pages.systemDetail.upgradeSelectedCount", { count: packageSelectionState.selectedCount })
-                      : t("pages.systemDetail.upgradeAllCount", { count: system.updateCount })}
+                    <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
                   </button>
                   <button
                     onClick={() => setShowUpgradeDropdown((v) => !v)}
                     disabled={upgradeActionsBusy}
+                    title={t("pages.systemDetail.showMaintenanceActions")}
                     aria-label={t("pages.systemDetail.showMaintenanceActions")}
                     className="px-1.5 py-1.5 text-sm rounded-r-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 border-l border-blue-500"
                   >
@@ -3395,18 +3554,20 @@ function SystemDetailPage() {
               <button
                 onClick={() => setShowUpgradeSelectedConfirm(true)}
                 disabled={upgradeActionsBusy}
-                className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
+                title={upgradeLabel}
+                className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-36"
               >
-                {t("pages.systemDetail.upgradeSelectedCount", { count: packageSelectionState.selectedCount })}
+                <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
               </button>
             ) : (
               showUpgradeAllButton && (
                 <button
                   onClick={() => setShowUpgradeConfirm(true)}
                   disabled={upgradeActionsBusy}
-                  className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
+                  title={upgradeLabel}
+                  className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-36"
                 >
-                  {t("pages.systemDetail.upgradeAllCount", { count: system.updateCount })}
+                  <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
                 </button>
               )
             )
@@ -3414,9 +3575,9 @@ function SystemDetailPage() {
         </div>
       }
     >
-      {/* Info grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-px mb-6 rounded-xl border border-border bg-border overflow-hidden">
+      <div className="mb-6 grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-border bg-border lg:grid-cols-3">
         <SystemInfo
+          id="connection"
           title={t("pages.systemDetail.connection")}
           items={[
             { label: t("pages.systemDetail.hostname"), value: `${system.hostname}${system.port !== 22 ? `:${system.port}` : ""}` },
@@ -3443,6 +3604,7 @@ function SystemDetailPage() {
           ]}
         />
         <SystemInfo
+          id="system"
           title={t("pages.systemDetail.system")}
           items={[
             { label: t("pages.systemDetail.os"), value: system.osName },
@@ -3453,18 +3615,12 @@ function SystemDetailPage() {
               : [{ label: t("pages.systemDetail.lifecycle"), value: formatOsLifecycleField(system, t) }]),
             { label: t("pages.systemDetail.kernel"), value: system.kernel },
             { label: t("pages.systemDetail.architecture"), value: system.arch },
-            {
-              label: t("pages.systemDetail.pkgManagers"), value: (() => {
-                const detected: string[] = system.detectedPkgManagers ?? (system.pkgManager ? [system.pkgManager] : []);
-                const disabled: string[] = system.disabledPkgManagers ?? [];
-                const active = detected.filter((m) => !disabled.includes(m));
-                return active.length > 0 ? active.join(", ") : null;
-              })()
-            },
+            { label: t("pages.systemDetail.pkgManagers"), value: activeManagers.join(", ") || null },
             ...(system.needsReboot === 1 ? [{ label: t("pages.systemDetail.reboot"), value: t("pages.systemDetail.required") }] : []),
           ]}
         />
         <SystemInfo
+          id="resources"
           title={t("pages.systemDetail.resources")}
           items={[
             { label: t("pages.systemDetail.hostname"), value: system.hostnameRemote },
@@ -3476,176 +3632,7 @@ function SystemDetailPage() {
         />
       </div>
 
-      {systemReadOnly && (
-        <div
-          role="note"
-          className="flex items-start gap-2 px-4 py-3 mb-6 rounded-xl border border-border bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 text-sm"
-        >
-          <svg className="w-5 h-5 shrink-0 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-          </svg>
-          <span>
-            <span className="font-medium text-slate-700 dark:text-slate-200">{t("pages.systemDetail.readOnlySystem")}</span>{" "}
-            {t("pages.systemDetail.readOnlyDescription")}
-          </span>
-        </div>
-      )}
-
-      {showRootUserBanner && !isReadOnly && (
-        <RootUserInfoBanner
-          systemName={system.name}
-          busy={dismissingRootUserBanner}
-          onOpenSudoers={() => setSystemAction({ kind: "sudoers", system })}
-          onDismiss={handleDismissRootUserBanner}
-        />
-      )}
-
-      {showHostKeyVerificationBanner && !isReadOnly && (
-        <HostKeyVerificationBanner
-          systemName={system.name}
-          onOpenConfiguration={() => setSystemAction({ kind: "edit", system })}
-        />
-      )}
-
-      {showOsLifecycleBanner && (
-        <OsLifecycleWarningBanner
-          systemName={system.name}
-          status={
-            system.osLifecycleStatus === "eol" ||
-            system.osLifecycleStatus === "support_ending" ||
-            system.osLifecycleStatus === "support_ended"
-              ? system.osLifecycleStatus
-              : "approaching_eol"
-          }
-          label={system.osLifecycleLabel}
-          eolDate={system.osLifecycleEolDate}
-          daysUntilEol={system.osLifecycleDaysUntilEol}
-          supportEndDate={system.osLifecycleSupportEndDate}
-          daysUntilSupportEnd={system.osLifecycleDaysUntilSupportEnd}
-          busy={dismissingOsLifecycleWarning}
-          onDismiss={isReadOnly ? undefined : handleDismissOsLifecycleWarning}
-        />
-      )}
-
-      <PackageManagerIssueBanner
-        issues={visiblePackageIssues}
-        busy={upgrading || autoremoving || checking || rebooting || repairingPackageIssue}
-        solvingIssueId={solvePackageIssue.isPending ? solvePackageIssue.variables?.issueId ?? null : null}
-        dismissingIssueId={dismissPackageIssue.isPending ? dismissPackageIssue.variables?.issueId ?? null : null}
-        onSolve={isReadOnly || systemReadOnly ? undefined : setPendingSolveIssue}
-        onDismiss={isReadOnly ? undefined : setPendingDismissIssue}
-      />
-
-      {displayedOperationNoticeState?.kind === "check_warning" && checkId ? (
-        <CheckWarningBanner key={checkId} systemId={systemId} checkId={checkId} state={displayedOperationNoticeState} />
-      ) : (
-        <OperationNoticeBanner
-          state={displayedOperationNoticeState}
-          onOpenSudoers={isReadOnly ? undefined : () => setSystemAction({ kind: "sudoers", system })}
-        />
-      )}
-
-      {/* Post-upgrade script that did not finish */}
-      {showPostUpgradePendingBanner && (
-        <div className="flex items-center gap-2 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 text-sm">
-          <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
-          <span className="font-medium">{t("pages.systemDetail.postUpgradePending")}</span>
-          <span className="text-amber-600 dark:text-amber-500 flex-1">{t("pages.systemDetail.postUpgradePendingDescription")}</span>
-          {!isReadOnly && (
-          <>
-          {system.upgradeScripts?.post && !systemReadOnly && (
-            <button
-              onClick={handleRunPostUpgradeScript}
-              disabled={upgradeActionsBusy || dismissPostUpgradePending.isPending}
-              className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {t("pages.systemDetail.runPostUpgradeScript")}
-            </button>
-          )}
-          <button
-            onClick={handleDismissPostUpgradePending}
-            disabled={upgradeActionsBusy || dismissPostUpgradePending.isPending}
-            className="px-3 py-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 bg-white/70 dark:bg-slate-900/30 text-amber-700 dark:text-amber-400 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {t("pages.systemDetail.dismiss")}
-          </button>
-          </>
-          )}
-        </div>
-      )}
-
-      {/* Reboot required warning */}
-      {system.needsReboot === 1 && (
-        <div className="flex items-center gap-2 px-4 py-3 mb-6 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 text-sm">
-          <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
-          <span className="font-medium">{t("pages.systemDetail.rebootRequired")}</span>
-          <span className="text-amber-600 dark:text-amber-500 flex-1">
-            {needrestartRebootReasons(system.serviceRestartInfo?.needrestartReboot, t).join(" ") ||
-              t("pages.systemDetail.rebootRequiredDescription")}
-          </span>
-          {!isReadOnly && (
-          <>
-          {!systemReadOnly && (
-          <button
-            onClick={() => setShowRebootConfirm(true)}
-            disabled={rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue || dismissingNeedsReboot}
-            className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {rebooting ? (
-              <span className="flex items-center gap-1.5">
-                <span className="spinner spinner-sm" />
-                {t("pages.systemDetail.rebooting")}
-              </span>
-            ) : t("pages.systemDetail.reboot")}
-          </button>
-          )}
-          <button
-            onClick={() => setShowDismissNeedsRebootConfirm(true)}
-            disabled={dismissingNeedsReboot || rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue}
-            className="px-3 py-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 bg-white/70 dark:bg-slate-900/30 text-amber-700 dark:text-amber-400 hover:bg-white dark:hover:bg-slate-900/50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {dismissingNeedsReboot ? (
-              <span className="flex items-center gap-1.5">
-                <span className="spinner spinner-sm" />
-                {t("pages.systemDetail.dismissing")}
-              </span>
-            ) : t("pages.systemDetail.dismiss")}
-          </button>
-          </>
-          )}
-        </div>
-      )}
-
-      {showServiceRestartBanner && !isReadOnly && (
-        <ServiceRestartDetectionBanner
-          busy={serviceRestartBannerBusy}
-          onEnable={handleEnableServiceRestart}
-          onDismiss={handleDismissServiceRestartBanner}
-          onDismissAll={handleDismissServiceRestartBannerForAll}
-        />
-      )}
-
-      {serviceRestartWarning && !isReadOnly && (
-        <ServiceRestartWarningBanner
-          problem={serviceRestartWarning}
-          systemName={system.name}
-          busy={serviceRestartWarningBusy}
-          onOpenSudoers={() => setSystemAction({ kind: "sudoers", system })}
-          onDisable={handleDisableServiceRestart}
-          onDismiss={() => handleDismissServiceRestartWarning(serviceRestartWarning)}
-        />
-      )}
-
-      <ServiceRestartPanel
-        system={system}
-        readOnly={isReadOnly}
-        restartAllowed={!systemReadOnly}
-        busy={rebooting || upgrading || autoremoving || checking || repairingPackageIssue || runningPostUpgradeScript}
-      />
+      <BannerStack banners={banners.filter((banner) => !dismissedBannerKeys.includes(banner.key))} />
 
       {/* Available updates */}
       <AvailableUpdatesSection
@@ -3653,6 +3640,9 @@ function SystemDetailPage() {
         updates={updates}
         search={updateSearch}
         onSearchChange={setUpdateSearch}
+        managers={activeManagers}
+        manager={updateManager}
+        onManagerChange={setSelectedUpdateManager}
         onTogglePackage={handleTogglePackageSelection}
         onToggleAllPackages={handleToggleAllPackageSelection}
         selectedPackageNames={selectedAvailablePackageNames}
@@ -3668,6 +3658,7 @@ function SystemDetailPage() {
 
       <InstalledPackagesSection
         installedPackages={installedPackages}
+        managers={activeManagers}
         cacheTimestamp={system.cacheTimestamp}
         isStale={system.isStale}
         packageInfoManagers={system.packageInfoManagers}
@@ -3802,7 +3793,6 @@ function SystemDetailPage() {
         title={t("pages.systemDetail.dismissRebootWarning")}
         message={t("pages.systemDetail.dismissRebootWarningMessage", { systemName: system.name })}
         confirmLabel={t("pages.systemDetail.dismissWarning")}
-        loading={dismissingNeedsReboot}
       />
       <ConfirmDialog
         open={pendingSolveIssue !== null}
@@ -3834,7 +3824,6 @@ function SystemDetailPage() {
             : ""
         }
         confirmLabel={t("pages.systemDetail.dismissWarning")}
-        loading={dismissingPackageIssue}
       />
       <ConfirmDialog
         open={pendingHideUpdate !== null}

@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import dashboardRoutes from "../../server/routes/dashboard";
 import updatesRoutes from "../../server/routes/updates";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { systems, updateCache } from "../../server/db/schema";
@@ -323,6 +324,35 @@ describe("updates routes validation", () => {
       expect(body.status).toBe("started");
       expect(body.jobId).toEqual(expect.any(String));
     } finally {
+      closeDatabase();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps known updates while a refresh of all systems is running", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "ludash-updates-routes-test-"));
+    initDatabase(join(tempDir, "dashboard.db"));
+    // The checks never finish, so this is the state the dashboard shows meanwhile.
+    const checkAll = vi.spyOn(updateService, "checkAllSystems").mockReturnValue(new Promise(() => {}));
+
+    const app = new Hono();
+    app.route("/api", updatesRoutes);
+    app.route("/api/dashboard", dashboardRoutes);
+
+    try {
+      const systemId = seedSystemWithVisibleUpdate(["bash", "curl"]);
+      getDb().update(systems).set({ isReachable: 1 }).where(eq(systems.id, systemId)).run();
+
+      const res = await app.request("/api/cache/refresh", { method: "POST" });
+      expect(res.status).toBe(200);
+      expect(checkAll).toHaveBeenCalledOnce();
+
+      const { stats } = await (await app.request("/api/dashboard/stats")).json();
+      expect(stats).toMatchObject({ upToDate: 0, needsUpdates: 1, totalUpdates: 2 });
+      const { systems: listed } = await (await app.request("/api/dashboard/systems")).json();
+      expect(listed).toMatchObject([{ id: systemId, updateCount: 2 }]);
+    } finally {
+      checkAll.mockRestore();
       closeDatabase();
       rmSync(tempDir, { recursive: true, force: true });
     }

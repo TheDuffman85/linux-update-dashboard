@@ -75,17 +75,17 @@ function reportAwk(eachContainer: string, end: string): string {
 }
 
 /**
- * Shell lines that print each listed image built within the last `days` and collect
+ * Shell lines that print each listed image built within the last `hours` and collect
  * their IDs in $new_images. Like Watchtower, an unknown build date counts as too new.
  */
-function findNewImages(engine: ContainerEngine, days: number, listImages: string): string[] {
-  const cutoff = Math.floor(Date.now() / 1000) - days * 86_400;
+function findNewImages(engine: ContainerEngine, hours: number, listImages: string): string[] {
+  const cutoff = Math.floor(Date.now() / 1000) - hours * 3600;
   return [
     "new_images=",
     `for image in $(${listImages}); do`,
     `  built=$(${engine} image inspect "$image" | awk -F '"' -v cutoff=${cutoff} '${NEW_IMAGE_AWK}') || built=unknown`,
     '  if [ -n "$built" ]; then',
-    `    echo "Image $image is too new for the minimum age of ${days}d: built $built"`,
+    `    echo "Image $image is too new for the minimum age of ${hours}h: built $built"`,
     '    new_images="$new_images$image,"',
     "  fi",
     "done",
@@ -128,7 +128,7 @@ export function watchtowerCommand(
   // it has a private /tmp. -v would mount an empty directory and ignore the logins.
   const names = selected ? patterns.map(name => ` '${name}'`).join("") : "";
   const run = (flags: string, name = helper) => `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${flags}${names}`;
-  const minAge = containerConfig(config).watchtowerMinImageAgeDays;
+  const minAge = containerConfig(config).watchtowerMinImageAgeHours;
   if (check) {
     if (!minAge) return [...lines, run(" --monitor-only")].join("\n");
     return [
@@ -157,7 +157,7 @@ export function watchtowerCommand(
       // Names are regular expressions here too.
       `waiting=$(printf "%s" "$waiting" | sed 's/[.]/[.]/g')`,
     );
-    upgradeFlags = ` --cooldown-delay ${minAge}d \${waiting:+"--disable-containers=$waiting"}`;
+    upgradeFlags = ` --cooldown-delay ${minAge}h \${waiting:+"--disable-containers=$waiting"}`;
   }
 
   // Watchtower can exit successfully even when individual containers failed.

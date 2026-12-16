@@ -13,7 +13,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          # BuildKit itself also comes from the mirror, see buildkitd.toml
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config: .github/buildkitd.toml
+
       # The build stage type-checks source and tests, runs the test suite,
       # and builds both bundles. Release images use the same checks.
       - name: Check, test, and build
-        run: docker build --target build -f docker/Dockerfile .
+        run: docker buildx build --target build -f docker/Dockerfile .

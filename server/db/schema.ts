@@ -114,6 +114,8 @@ export const credentials = sqliteTable("credentials", {
   name: text("name").notNull(),
   kind: text("kind").notNull(),
   payload: text("payload").notNull(),
+  /** 1 when API tokens may see this credential and use it for the hosts they choose. */
+  apiAccess: integer("api_access").notNull().default(0),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -207,7 +209,7 @@ export const systems = sqliteTable("systems", {
   needsReboot: integer("needs_reboot").notNull().default(0),
   /** Latest service-restart scan as JSON (ServiceRestartInfo), or null when not collected. */
   serviceRestartInfo: text("service_restart_info"),
-  /** Flagged services that are not on the skip list; kept for lists and stats. */
+  /** Result of countServicesNeedingRestart for the latest scan; kept for lists and stats. */
   serviceRestartCount: integer("service_restart_count").notNull().default(0),
   /** JSON array of skip patterns; null uses the default skip list. */
   serviceRestartSkipPatterns: text("service_restart_skip_patterns"),

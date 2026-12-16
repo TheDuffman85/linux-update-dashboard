@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import i18next from "i18next";
@@ -11,6 +11,7 @@ import {
   filterInstalledPackages,
   formatOsLifecycleField,
   InstalledPackagesSection,
+  SystemInfo,
   getVisiblePackageIssuesForCurrentCheck,
   HostKeyVerificationBanner,
   isScrollNearBottom,
@@ -50,6 +51,31 @@ function createHistoryEntry(overrides: Partial<HistoryEntry> & Pick<HistoryEntry
     ...overrides,
   };
 }
+
+describe("SystemInfo", () => {
+  const render = (id: "connection" | "system" | "resources") =>
+    renderToStaticMarkup(createElement(SystemInfo, { id, title: "Section", items: [{ label: "Kernel", value: "6.1" }] }));
+
+  test("collapses by default only on mobile", () => {
+    const html = render("connection");
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-controls="system-info-connection"[^>]*md:hidden/);
+    expect(html).toMatch(/<dl id="system-info-connection"[^>]* max-md:hidden"/);
+    expect(html).toContain("Kernel");
+  });
+
+  test("restores each section's own mobile state", () => {
+    vi.stubGlobal("window", {
+      localStorage: { getItem: (key: string) => key === "ludash.system-detail.mobile-info.system" ? "true" : null },
+    });
+    try {
+      expect(render("system")).toContain('aria-expanded="true"');
+      expect(render("connection")).toContain('aria-expanded="false"');
+      expect(render("resources")).toContain('aria-expanded="false"');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe("autoremove action", () => {
   test("shows whenever a manager is supported and names skipped managers in the confirmation", () => {
@@ -97,7 +123,6 @@ describe("OS lifecycle presentation", () => {
       daysUntilEol: 1461,
       supportEndDate: "2028-08-09",
       daysUntilSupportEnd: 30,
-      onDismiss: () => {},
     }));
 
     expect(html).toContain("regular security support ends on 2028-08-09");
@@ -116,7 +141,6 @@ describe("OS lifecycle presentation", () => {
         daysUntilEol: 737,
         supportEndDate: "2026-07-11",
         daysUntilSupportEnd: 23,
-        onDismiss: () => {},
       }));
     } finally {
       await i18next.changeLanguage("en");
@@ -134,7 +158,6 @@ describe("ServiceRestartWarningBanner", () => {
     systemName: "pve",
     onOpenSudoers: () => {},
     onDisable: () => {},
-    onDismiss: () => {},
   }));
 
   test("offers sudoers setup only for a refused scan", () => {
@@ -143,8 +166,7 @@ describe("ServiceRestartWarningBanner", () => {
     expect(denied).toContain("sudo refused the scan on pve");
     expect(denied).toContain("Sudoers Setup");
     expect(denied).toContain("Turn off detection");
-    expect(denied).toContain("Dismiss");
-    expect(denied).toContain("bg-amber-50");
+    expect(denied).not.toContain("Dismiss");
 
     const partial = render("partial");
     expect(partial).toContain("Service restart check incomplete");
@@ -155,7 +177,7 @@ describe("ServiceRestartWarningBanner", () => {
     const unsupported = render("unsupported");
     expect(unsupported).toContain("Service restart check not available");
     expect(unsupported).not.toContain("Sudoers Setup");
-    expect(unsupported).toContain("Dismiss");
+    expect(unsupported).not.toContain("Dismiss");
   });
 
   test("explains an incomplete scan when results match credentials", () => {
@@ -208,17 +230,15 @@ describe("ServiceRestartWarningBanner", () => {
 });
 
 describe("ServiceRestartDetectionBanner", () => {
-  test("offers to enable detection, dismiss it once, or dismiss it for all systems", () => {
+  test("offers detection without inline or global dismissal", () => {
     const html = renderToStaticMarkup(createElement(ServiceRestartDetectionBanner, {
       onEnable: () => {},
-      onDismiss: () => {},
-      onDismissAll: () => {},
     }));
 
     expect(html).toContain("Find services that need a restart");
     expect(html).toContain("Sudoers setup");
     expect(html).toContain("Enable");
-    expect(html).toContain("Dismiss for all systems");
+    expect(html).not.toContain("Dismiss");
   });
 
   test("shows only on undecided systems while the notice is on", () => {
@@ -233,21 +253,17 @@ describe("ServiceRestartDetectionBanner", () => {
 });
 
 describe("RootUserInfoBanner", () => {
-  test("renders as an informational notice with sudoers and dismiss actions", () => {
+  test("renders as an informational notice with a sudoers action", () => {
     const html = renderToStaticMarkup(createElement(RootUserInfoBanner, {
       systemName: "Debian",
       onOpenSudoers: () => {},
-      onDismiss: () => {},
     }));
 
     expect(html).toContain("Least-privilege user recommended");
     expect(html).toContain("connects as");
     expect(html).toContain("root");
     expect(html).toContain("Sudoers Setup");
-    expect(html).toContain("Dismiss");
-    expect(html).toContain("bg-blue-50");
-    expect(html).not.toContain("bg-amber-50");
-    expect(html).not.toContain("bg-red-50");
+    expect(html).not.toContain("Dismiss");
   });
 
   test("reappears after a host key fingerprint change", () => {
@@ -327,21 +343,20 @@ describe("HostKeyVerificationBanner", () => {
     expect(html).toContain("SSH host-key approval required");
     expect(html).toContain("Debian needs its SSH host key reviewed");
     expect(html).toContain("Open Configuration");
-    expect(html).toContain("bg-amber-50");
+    expect(html).not.toContain("Dismiss");
   });
 });
 
 describe("OperationNoticeBanner", () => {
-  test("offers dismissal only for update check warnings", () => {
+  test("leaves dismissal of check and operation notices to the stack", () => {
     const render = (action: string, status: string) => renderToStaticMarkup(createElement(OperationNoticeBanner, {
       state: getOperationNoticeState(createHistoryEntry({
         id: 8, startedAt: "2026-01-01 00:00:00", action, status, pkgManager: "docker", error: "Pull refused",
       }), 0),
-      onDismiss: () => {},
     }));
-    expect(render("check", "warning")).toContain("Dismiss");
+    expect(render("check", "warning")).not.toContain("Dismiss");
     expect(render("check", "failed")).not.toContain("Dismiss");
-    expect(render("upgrade_all", "warning")).not.toContain("Dismiss");
+    expect(render("upgrade_all", "failed")).not.toContain("Dismiss");
   });
 
   test("links to the sudoers setup when sudo refused a service restart", () => {
@@ -375,8 +390,6 @@ describe("OperationNoticeBanner", () => {
 
     expect(html).toContain("Update check failed");
     expect(html).toContain("All configured authentication methods failed");
-    expect(html).toContain("mb-6");
-    expect(html).toContain("bg-red-50");
     expect(html).not.toContain("mx-4");
   });
 
@@ -423,7 +436,6 @@ describe("OperationNoticeBanner", () => {
     });
     expect(html).toContain("Upgrade failed");
     expect(html).toContain("Could not get lock");
-    expect(html).toContain("mb-6");
     expect(html).toContain("max-h-64 overflow-x-auto overflow-y-auto");
     expect(html).toContain("break-all");
   });
@@ -925,17 +937,16 @@ describe("PackageManagerIssueBanner", () => {
     updatedAt: "2026-05-17 10:00:00",
   };
 
-  test("renders solve and dismiss actions for visible package manager issues", () => {
+  test("keeps the solve action in the package manager issue banner", () => {
     const html = renderToStaticMarkup(createElement(PackageManagerIssueBanner, {
       issues: [issue],
       onSolve: () => {},
-      onDismiss: () => {},
     }));
 
     expect(html).toContain("APT needs repair");
     expect(html).toContain("dpkg was interrupted");
     expect(html).toContain("Solve");
-    expect(html).toContain("Dismiss");
+    expect(html).not.toContain("Dismiss");
   });
 
   test("hides update warning when package issue banner already shows the same warning", () => {
@@ -1095,6 +1106,7 @@ describe("InstalledPackagesSection", () => {
   test("renders collapsed with count, search, and inventory columns", () => {
     const html = renderToStaticMarkup(createElement(InstalledPackagesSection, {
       installedPackages: packages,
+      managers: ["apt", "flatpak", "pipx"],
       cacheTimestamp: "2026-06-01 10:00:00",
     }));
 
@@ -1105,6 +1117,8 @@ describe("InstalledPackagesSection", () => {
     expect(html).toContain("Search installed packages");
     expect(html).toContain("Installed Version");
     expect(html).toContain('type="text"');
+    expect(html).toContain('aria-label="Filter by package manager"');
+    expect(html).toMatch(/>flatpak<span[^>]*>1</);
     expect(html).toContain("Architecture");
     expect(html).not.toContain("Repository");
     expect(html).toContain("command line tool for transferring data");
@@ -1115,6 +1129,7 @@ describe("InstalledPackagesSection", () => {
   test("offers details only for managers the server lists as having a lookup", () => {
     const html = renderToStaticMarkup(createElement(InstalledPackagesSection, {
       installedPackages: packages,
+      managers: ["apt", "flatpak", "pipx"],
       packageInfoManagers: ["apt", "flatpak"],
       onShowPackageInfo: () => {},
     }));
@@ -1127,6 +1142,7 @@ describe("InstalledPackagesSection", () => {
     // A custom manager gets details once it has a package_info script.
     const withCustom = renderToStaticMarkup(createElement(InstalledPackagesSection, {
       installedPackages: packages,
+      managers: ["apt", "flatpak", "pipx"],
       packageInfoManagers: ["apt", "flatpak", "pipx"],
       onShowPackageInfo: () => {},
     }));
@@ -1143,8 +1159,23 @@ describe("InstalledPackagesSection", () => {
     expect(filterInstalledPackages(packages, "missing")).toEqual([]);
   });
 
-  test("renders a distinct empty snapshot message", () => {
-    const html = renderToStaticMarkup(createElement(InstalledPackagesSection, { installedPackages: [] }));
+  test("shows active managers with no installed packages", () => {
+    const html = renderToStaticMarkup(createElement(InstalledPackagesSection, {
+      installedPackages: [packages[0]],
+      managers: ["apt", "flatpak"],
+    }));
+    expect(html).toMatch(/>apt<span[^>]*>1</);
+    expect(html).toMatch(/>flatpak<span[^>]*>0</);
+  });
+
+  test("keeps the manager filter alongside the empty snapshot message", () => {
+    const html = renderToStaticMarkup(createElement(InstalledPackagesSection, {
+      installedPackages: [],
+      managers: ["apt", "flatpak"],
+    }));
+    expect(html).toContain('aria-label="Filter by package manager"');
+    expect(html).toMatch(/>apt<span[^>]*>0</);
+    expect(html).toMatch(/>flatpak<span[^>]*>0</);
     expect(html).toContain("No installed package snapshot collected. Run Refresh to collect one.");
   });
 });

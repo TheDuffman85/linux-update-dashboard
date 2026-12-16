@@ -7,6 +7,7 @@ import {
   normalizeSelectedPackageNames,
   toggleMatchingPackageNames,
 } from "../../client/pages/SystemDetail";
+import { filterByManager, resolveManagerFilter } from "../../client/components/systems/ManagerFilter";
 import { translateForLanguage } from "../../client/lib/i18n";
 import type { CachedUpdate } from "../../client/lib/systems";
 
@@ -89,6 +90,24 @@ describe("available update search", () => {
     expect(filterAvailableUpdates(updates, "bourne", t, summaries)).toEqual([]);
     expect(filterAvailableUpdates(updates, "transferring", t)).toEqual([]);
   });
+
+  test("shows and matches the image of a container instead of its state", () => {
+    const container = { ...updates[0], packageName: "web", pkgManager: "docker", repository: "ghcr.io/acme/web:latest" };
+    const summaries = new Map([["docker\0web", "Running (healthy)"]]);
+    expect(filterAvailableUpdates([container], "acme/web", t, summaries)).toEqual([container]);
+    expect(filterAvailableUpdates([container], "running", t, summaries)).toEqual([]);
+    const html = renderToStaticMarkup(
+      <AvailableUpdatesSection
+        system={{ securityCount: 0, keptBackCount: 0, cacheTimestamp: null, isStale: false }}
+        updates={[container]} managers={["docker"]} packageSummaries={summaries}
+        search="" onSearchChange={() => {}} manager={null} onManagerChange={() => {}}
+        onHide={() => {}} onTogglePackage={() => {}} onToggleAllPackages={() => {}}
+        selectedPackageNames={[]} selectionDisabled={false} hideBusy={false}
+      />,
+    );
+    expect(html).not.toContain("Running");
+    expect(html.match(/>ghcr\.io\/acme\/web:latest</g)).toHaveLength(1);
+  });
 });
 
 describe("selection across searches", () => {
@@ -145,6 +164,8 @@ function renderSection(
   selectedPackageNames: string[] = [],
   data = updates,
   selectionDisabled = false,
+  manager: string | null = null,
+  managers = ["apt", "dnf"],
 ) {
   return renderToStaticMarkup(
     <AvailableUpdatesSection
@@ -152,6 +173,9 @@ function renderSection(
       updates={data}
       search={search}
       onSearchChange={() => {}}
+      managers={managers}
+      manager={manager}
+      onManagerChange={() => {}}
       selectedPackageNames={selectedPackageNames}
       onHide={() => {}}
       onTogglePackage={() => {}}
@@ -169,7 +193,7 @@ describe("AvailableUpdatesSection", () => {
     expect(html).not.toContain("Showing 1 of 2 updates");
     expect(html).toContain("Selected packages: 2");
     expect(html).toContain(
-      "Selected packages outside the current search results: 1",
+      "Selected packages outside the current results: 1",
     );
     expect(html).toContain('aria-label="Select curl"');
     expect(html).not.toContain('aria-label="Select bash"');
@@ -179,11 +203,55 @@ describe("AvailableUpdatesSection", () => {
     const noMatches = renderSection("missing", ["curl"]);
     expect(noMatches).toContain("No updates match your search.");
     expect(noMatches).toContain(
-      "Selected packages outside the current search results: 1",
+      "Selected packages outside the current results: 1",
     );
     expect(renderSection("", [], [])).toContain("No updates available");
     expect(renderSection("", [], [])).not.toContain("No updates match");
     expect(renderSection("curl", [], [])).toContain("No updates available");
+  });
+
+  test("limits the list to one package manager and counts matches per manager", () => {
+    const all = renderSection("");
+    expect(all).toContain('aria-label="Filter by package manager"');
+    expect(all).toMatch(/aria-pressed="true"[^>]*>All<span[^>]*>2</);
+    expect(all).toMatch(/aria-pressed="false"[^>]*>apt<span[^>]*>1</);
+
+    const dnf = renderSection("", ["curl"], updates, false, "dnf");
+    expect(dnf).toMatch(/aria-pressed="true"[^>]*>dnf<span[^>]*>1</);
+    expect(dnf).toContain('aria-label="Select bash"');
+    expect(dnf).not.toContain('aria-label="Select curl"');
+    expect(dnf).toContain("Selected packages outside the current results: 1");
+
+    // Search and manager combine; managers without a match stay available.
+    const combined = renderSection("curl", [], updates, false, "dnf");
+    expect(combined).toContain("No updates match your search.");
+    expect(combined).toMatch(/>dnf<span[^>]*>0</);
+  });
+
+  test("shows active managers even with one or zero sources of updates", () => {
+    const html = renderSection("", [], [updates[0]], false, "dnf");
+    expect(html).toMatch(/>apt<span[^>]*>1</);
+    expect(html).toMatch(/aria-pressed="true"[^>]*>dnf<span[^>]*>0</);
+    expect(html).toContain("No updates match your search.");
+    expect(html).not.toContain('aria-label="Select curl"');
+
+    const empty = renderSection("", [], []);
+    expect(empty).toMatch(/>apt<span[^>]*>0</);
+    expect(empty).toMatch(/>dnf<span[^>]*>0</);
+    expect(empty).toContain("No updates available");
+  });
+
+  test("offers no manager filter when there is only one active manager", () => {
+    expect(renderSection("", [], [updates[0]], false, null, ["apt"])).not.toContain("Filter by package manager");
+  });
+
+  test("falls back to all managers when the choice is no longer available", () => {
+    expect(resolveManagerFilter(["apt", "dnf"], "dnf")).toBe("dnf");
+    expect(resolveManagerFilter(["apt", "snap"], "dnf")).toBeNull();
+    expect(resolveManagerFilter(["dnf"], "dnf")).toBeNull();
+    expect(resolveManagerFilter(["apt", "dnf"], null)).toBeNull();
+    expect(filterByManager(updates, "apt").map((update) => update.id)).toEqual([1]);
+    expect(filterByManager(updates, null)).toBe(updates);
   });
 
   test("keeps update selection disabled while a system operation is busy", () => {

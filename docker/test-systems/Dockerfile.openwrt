@@ -1,0 +1,37 @@
+# An early 25.12 release, so the release's package feeds hold newer versions.
+# 25.12 is the first release that uses apk instead of opkg.
+FROM openwrt/rootfs:x86-64-25.12.0
+
+# OpenWrt fixture: procd runs as PID 1, dropbear is the SSH server, and root is
+# the only login, as on a router. At boot, files that running services use are
+# replaced, so the first scan for service restarts flags them.
+
+# The default network setup would move eth0 to 192.168.1.1 and cut off Docker's
+# port mapping, so only loopback is configured. Services that manage the
+# network, DNS, or the clock would interfere with Docker as well.
+RUN printf '%s\n' \
+      "config interface 'loopback'" \
+      "	option device 'lo'" \
+      "	option proto 'static'" \
+      "	option ipaddr '127.0.0.1'" \
+      "	option netmask '255.0.0.0'" \
+      > /etc/config/network && \
+    for service in firewall dnsmasq odhcpd sysntpd; do \
+      rm -f /etc/rc.d/S??"$service" /etc/rc.d/K??"$service"; \
+    done
+
+# Copies of busybox named after the applet they run.
+COPY openwrt/ludash-demo.init /etc/init.d/ludash-demo
+COPY openwrt/ludash-simulate-upgrade.init /etc/init.d/ludash-simulate-upgrade
+COPY openwrt/simulate-upgrade.sh /usr/sbin/ludash-simulate-upgrade
+RUN mkdir -p /opt/ludash-demo/bin /opt/ludash-demo/orphan && \
+    cp /bin/busybox /opt/ludash-demo/bin/sleep && \
+    cp /bin/busybox /opt/ludash-demo/orphan/sleep && \
+    chmod 755 /etc/init.d/ludash-demo /etc/init.d/ludash-simulate-upgrade /usr/sbin/ludash-simulate-upgrade && \
+    ln -s ../init.d/ludash-demo /etc/rc.d/S90ludash-demo && \
+    ln -s ../init.d/ludash-simulate-upgrade /etc/rc.d/S99ludash-simulate-upgrade
+
+RUN printf 'testpass\ntestpass\n' | passwd root
+
+EXPOSE 22
+CMD ["/sbin/init"]

@@ -477,7 +477,7 @@ export const SCRIPT_OPERATION_PROFILES: Record<ScriptOperation, ScriptOperationP
     purpose: "Finds services that still run replaced binaries or libraries. It runs before system info, only on systems with service restart detection turned on.",
     stepBehavior: "Steps run in order as separate commands, and their output is read together. With a sudo password, use one sudo call per step.",
     outputConsumer: "The built-in parser reads the ===RESTART_SERVICES=== section into the system page's service list. The result is stored in activity history.",
-    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
+    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|procd|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
     exitCodeBehavior: "Exit codes are ignored. Without a ===RESTART_SERVICES=== section, the previous list is kept and marked out of date.",
     relevantPlaceholders: ["{{sudo:COMMAND}}"],
     defaultStepBadge: "service list",
@@ -565,7 +565,7 @@ export const PLACEHOLDER_HELP: PlaceholderHelpEntry[] = [
   { name: "{{packages}}", description: "All selected package names joined by spaces after validation.", example: "dnf upgrade -y {{packages}}" },
   { name: "{{quotedPackage}}", description: "The first selected package shell-quoted with single quotes.", example: "tool upgrade {{quotedPackage}}" },
   { name: "{{quotedPackages}}", description: "All selected packages shell-quoted and joined by spaces.", example: "tool upgrade {{quotedPackages}}" },
-  { name: "{{service}}", description: "The service to restart, validated before execution: a systemd unit such as nginx.service, or an OpenRC service name.", example: "systemctl restart -- {{service}}" },
+  { name: "{{service}}", description: "The service to restart, validated before execution: a systemd unit such as nginx.service, or an OpenRC or OpenWrt service name.", example: "systemctl restart -- {{service}}" },
   { name: "{{manager}}", description: "The package manager key for the current operation.", example: "echo Checking {{manager}}" },
   { name: "{{sudo:COMMAND}}", description: "Wraps COMMAND with the dashboard sudo fallback helper.", example: "{{sudo:apk update}} 2>&1" },
 ];
@@ -1628,7 +1628,7 @@ export function getBuiltinScripts(): ScriptDefinition[] {
       "service_restart_scan",
       null,
       SERVICE_RESTART_SCAN_LABEL,
-      "Finds services that still run replaced binaries or libraries through /proc, with systemd or OpenRC.",
+      "Finds services that still run replaced binaries or libraries through /proc, with systemd, OpenRC, or procd (OpenWrt).",
       [{ label: SERVICE_RESTART_SCAN_LABEL, command: SERVICE_RESTART_SCAN_SCRIPT }],
     ),
     builtinScript(
@@ -1652,7 +1652,7 @@ export function getBuiltinScripts(): ScriptDefinition[] {
       "restart_services",
       null,
       "Restart services",
-      "Restarts a service that still runs replaced binaries or libraries, with systemd or OpenRC.",
+      "Restarts a service that still runs replaced binaries or libraries, with systemd, OpenRC, or procd (OpenWrt).",
       [{ label: "Restart service", command: getRestartServiceCommand() }],
     ),
   ];
@@ -2963,7 +2963,7 @@ export function resolveCustomActionSteps(script: ScriptDefinition): RuntimeScrip
 
 /**
  * True when the system restarts services with commands of its own. The
- * built-in script supports only systemd and OpenRC; other commands may support
+ * built-in script supports only systemd, OpenRC, and procd; other commands may support
  * more. A copy of the built-in script whose commands are unchanged (relabeled
  * or pasted by hand included) fails the same way, so it does not count.
  */
@@ -3072,8 +3072,8 @@ function withConfigDefaults(
     ? config as Record<string, unknown>
     : {};
   const builtinDefaults: Record<string, Record<string, unknown>> = {
-    docker: { watchtowerEnabled: false, watchtowerMinImageAgeDays: 0 },
-    podman: { watchtowerEnabled: false, watchtowerMinImageAgeDays: 0 },
+    docker: { watchtowerEnabled: false, watchtowerMinImageAgeHours: 0 },
+    podman: { watchtowerEnabled: false, watchtowerMinImageAgeHours: 0 },
     apt: {
       defaultUpgradeMode: "upgrade",
     },

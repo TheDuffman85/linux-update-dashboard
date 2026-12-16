@@ -356,13 +356,13 @@ describe("checkUpdates", () => {
       expect(visibleNames(systemId)).toEqual(["org.example.Free"]);
     });
 
-    test.each([true, false])("keeps a known pin after the cache refresh clears the cache (auto-hide %s)", async (autoHide) => {
+    test.each([true, false])("keeps a known pin after the cache is cleared (auto-hide %s)", async (autoHide) => {
       const { systemId, host } = createFlatpakSystem(autoHide);
       await checkUpdates(systemId);
       expect(getDb().select().from(hiddenUpdates).where(eq(hiddenUpdates.systemId, systemId)).all())
         .toHaveLength(autoHide ? 1 : 0);
 
-      invalidateCache();
+      invalidateCache(systemId);
       host.maskStatus = 1;
       const updates = await checkUpdates(systemId);
 
@@ -390,7 +390,7 @@ describe("checkUpdates", () => {
     test("releases a pin removed during a cleared cache once detection recovers", async () => {
       const { systemId, host } = createFlatpakSystem(false);
       await checkUpdates(systemId);
-      invalidateCache();
+      invalidateCache(systemId);
       host.maskStatus = 1;
       await checkUpdates(systemId);
 
@@ -399,7 +399,7 @@ describe("checkUpdates", () => {
       await checkUpdates(systemId);
       expect(() => validateSelectedPackageUpgradeRequest(systemId, ["org.example.App"])).not.toThrow();
 
-      invalidateCache();
+      invalidateCache(systemId);
       host.maskStatus = 1;
       const updates = await checkUpdates(systemId);
       expect(updates.every((update) => !update.isKeptBack)).toBe(true);

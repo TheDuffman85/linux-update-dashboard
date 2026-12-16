@@ -35,6 +35,8 @@ export interface CredentialSummary {
   name: string;
   kind: CredentialKind;
   summary: string;
+  /** Whether API tokens may see this credential and use it for systems. */
+  apiAccess: boolean;
   referenceCount: number;
   references: CredentialReference[];
 }
@@ -202,6 +204,7 @@ function serializeSummary(row: typeof credentials.$inferSelect): CredentialSumma
     name: row.name,
     kind,
     summary: buildSummary(kind, payload),
+    apiAccess: row.apiAccess === 1,
     referenceCount: refs.length,
     references: refs,
   };
@@ -293,6 +296,7 @@ export function validateCredentialInput(data: {
 
 export function listCredentials(filters?: {
   kind?: CredentialKind;
+  apiAccessOnly?: boolean;
 }): CredentialSummary[] {
   const db = getDb();
   const rows = db
@@ -304,7 +308,8 @@ export function listCredentials(filters?: {
   return rows
     .filter((row): row is typeof row & { kind: CredentialKind } =>
       (CREDENTIAL_KINDS as readonly string[]).includes(row.kind) &&
-      (!filters?.kind || row.kind === filters.kind)
+      (!filters?.kind || row.kind === filters.kind) &&
+      (!filters?.apiAccessOnly || row.apiAccess === 1)
     )
     .map(serializeSummary);
 }
@@ -327,10 +332,16 @@ export function getCredential(id: number): CredentialDetail | null {
   };
 }
 
+/** The first of these credentials that API tokens may not use, an unknown one included. */
+export function findCredentialClosedToApi(ids: number[]): number | null {
+  return ids.find((id) => getCredentialRow(id)?.apiAccess !== 1) ?? null;
+}
+
 export function createCredential(data: {
   name: string;
   kind: CredentialKind;
   payload: Record<string, string>;
+  apiAccess?: boolean;
 }): number {
   const db = getDb();
   const persistedPayload = buildPersistedPayload(data.kind, data.payload);
@@ -348,6 +359,7 @@ export function createCredential(data: {
       name: data.name.trim(),
       kind: data.kind,
       payload: JSON.stringify(persistedPayload),
+      apiAccess: data.apiAccess ? 1 : 0,
     })
     .returning({ id: credentials.id })
     .get();
@@ -359,6 +371,8 @@ export function updateCredential(
   data: {
     name: string;
     payload: Record<string, string>;
+    /** Left out, the setting stays as it is. */
+    apiAccess?: boolean;
   }
 ): boolean {
   const existing = getCredentialRow(id);
@@ -371,7 +385,12 @@ export function updateCredential(
   const updatedAt = new Date().toISOString().replace("T", " ").slice(0, 19);
   getDb().transaction((tx) => {
     tx.update(credentials)
-      .set({ name: data.name.trim(), payload: JSON.stringify(persistedPayload), updatedAt })
+      .set({
+        name: data.name.trim(),
+        payload: JSON.stringify(persistedPayload),
+        ...(data.apiAccess === undefined ? {} : { apiAccess: data.apiAccess ? 1 : 0 }),
+        updatedAt,
+      })
       .where(eq(credentials.id, id))
       .run();
 

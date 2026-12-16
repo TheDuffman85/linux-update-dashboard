@@ -4,7 +4,7 @@ All API routes are served below `/api` and return JSON unless a route explicitly
 
 All HTTP endpoints require authentication unless noted. `GET /api/health` bypasses auth only for loopback requests, which is used by the Docker health check. Auth setup/login routes are intentionally public so first-run setup and login can work.
 
-State-changing browser requests are protected by CSRF middleware. Bearer token requests are stateless and do not use CSRF, but tokens cannot access management endpoints.
+State-changing browser requests are protected by CSRF middleware. Bearer token requests are stateless and do not use CSRF, but tokens cannot access management endpoints, except for [reading credentials](#credentials) that allow it.
 
 ## API Tokens
 
@@ -14,7 +14,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Expiry options: 30, 60, 90, 365 days, or never.
 - Storage: only the SHA-256 token hash is stored; the plain token is shown once.
 - Limit: 25 tokens per user.
-- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/credentials`, `/api/users`, or `/api/account`.
+- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, or `/api/account`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
 - SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
@@ -44,9 +44,15 @@ Tokens from before permissions existed were migrated: read-only tokens have no p
 
 `systems:add` and `systems:edit` let the token choose the host a stored credential connects to, so a stored password or sudo password is sent to that host. Only grant them to tokens you protect like an administrator password.
 
+These tokens can only use credentials with **Allow use by API** (`apiAccess`) turned on, which is off by default. Requests that use another credential return `403`:
+
+- Adding a system or testing a connection needs it for every credential in the request. Duplicating with `sourceSystemId` also needs it for the source's credential.
+- Changing a system's host, port, credential, or jump host, turning off its host-key verification, or trusting a new host key needs it for every credential the system uses, including registry logins. It also needs it for the credentials of systems that connect through it without host-key verification.
+- Other changes, such as renaming a system, work with any credential the system already uses.
+
 To add a system with host-key verification:
 
-1. Call `POST /api/systems/test-connection` with `hostname`, `port`, and `credentialId`. For an unknown host, the response contains `hostKeyChallenges` and `trustChallengeToken`.
+1. Call `POST /api/systems/test-connection` with `hostname`, `port`, and `credentialId`. `GET /api/credentials` lists the credentials the token can use. For an unknown host, the response contains `hostKeyChallenges` and `trustChallengeToken`.
 2. Compare the challenge's `fingerprintSha256` with the expected fingerprint, then repeat the call with `trustChallengeToken` and the challenges as `approvedHostKeys`. The response contains `validatedConfigToken` and `detectedManagers` with its `detectionRevision`, which are left out when the connection works but detection fails or does not finish for every package manager. Send both with `detectedPkgManagers` when creating or updating the system; a system saved without a current `detectionRevision` detects its package managers again at its next check.
 3. Call `POST /api/systems` with `name`, the same connection fields, and `validatedConfigToken`.
 
@@ -238,7 +244,8 @@ assigns credentials by ID. Secret config entries such as
 `{ "deb-get": { "githubToken": 12 } }` require a credential of kind `secret`.
 For Watchtower, use `{ "docker": { "registry:docker.io": 7, "registry:ghcr.io": 8 }, "podman": { "registry:mirror.local:5000": 9 } }`.
 Each `registry:` key takes a lowercase host with an optional port and a
-`usernamePassword` credential ID. API tokens get `403` for `registry:` keys, also when sending back a
+`usernamePassword` credential ID, or a `secret` one that holds only an access token. A secret is sent
+with the username `token` and is rejected for Docker Hub, which needs the account name. API tokens get `403` for `registry:` keys, also when sending back a
 `GET` response. Registry assignments stay as they are when a token updates a system,
 and are not copied when it duplicates one with `sourceSystemId`.
 Send `{}` to clear all other assignments, or with a login session all of them. Omit
@@ -246,7 +253,9 @@ the field to keep the current ones. Plaintext values for secret entries are reje
 `pkgManagerConfigs`. System responses include `pkgManagerSecretRefs` as
 credential IDs only.
 
-Docker and Podman each accept the boolean `watchtowerEnabled` in `pkgManagerConfigs`. It defaults to `false` for inventory only. For example, `"pkgManagerConfigs": {"docker": {"watchtowerEnabled": true}}` enables on-demand image checks and upgrades for Docker. Both also accept `watchtowerMinImageAgeDays`, a whole number from 0 to 3650. Updates whose image was built fewer days ago are not offered or installed. If it is omitted or `0`, there is no minimum, and `0` is not stored. See [Docker and Podman](README.md#docker-and-podman).
+Docker and Podman each accept the boolean `watchtowerEnabled` in `pkgManagerConfigs`. It defaults to `false` for inventory only. For example, `"pkgManagerConfigs": {"docker": {"watchtowerEnabled": true}}` enables on-demand image checks and upgrades for Docker. Both also accept `watchtowerMinImageAgeHours`, a whole number from 0 to 87600. Updates whose image was built fewer hours ago are not offered or installed. If it is omitted or `0`, there is no minimum, and `0` is not stored. See [Docker and Podman](README.md#docker-and-podman).
+
+For pkg, `"pkgManagerConfigs": {"pkg": {"allowPfSenseFirmwareUpgrade": true}}` allows firmware upgrades on pfSense. It defaults to `false`. See [FreeBSD and pfSense](README.md#freebsd-and-pfsense).
 
 ## Dashboard Groups
 
@@ -282,7 +291,7 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/systems/dashboard-groups/:id/post-upgrade-script/run` | Run a group's post-upgrade script on its system, for example after it failed in a batch. A script that runs on each system runs on the systems it is still owed to, or on the group's non-read-only systems when none are recorded; the response lists them in `systemIds`. `LUDASH_GROUP_SYSTEMS` holds the group's `postUpgradePendingSystems`: the systems of the batches that left the script pending, under the names those batches started with. It runs as a batch of its own, so it resumes after a dashboard restart and later batches of the group wait for it. Success also clears `upgradeUnknownSystems` (`[{ systemId, name }]`), the systems whose upgrade may still be running, which hold back the post-upgrade script of later batches; confirm those upgrades have ended before calling it. Returns `409` while a batch still upgrades the group, the script is already running, an operation is queued or running on a system it runs on, or such a system is read-only. |
 | POST   | `/api/systems/:id/custom-actions/:actionId/run`  | Run a custom action the system offers. `:actionId` is the number of the custom script (`custom:<actionId>`); the system detail response lists the offered actions in `system.customActions`. Returns `404` when the system does not offer the action and `409` while an operation is queued or running. |
 | POST   | `/api/systems/:id/upgrade/:packageName`          | Compatibility alias for upgrading one selected package.             |
-| POST   | `/api/cache/refresh`                             | Invalidate cache and re-check all systems.                          |
+| POST   | `/api/cache/refresh`                             | Re-check all systems. Known updates stay until each check finishes. |
 
 ## Notifications
 
@@ -409,6 +418,10 @@ characters, `url` at most 2000, and `description` at most 200. A link that canno
 | DELETE | `/api/credentials/:id`     | Delete a credential.                   |
 
 Credential kinds are `usernamePassword`, `sshKey`, `certificate`, and `secret`.
+`POST` and `PUT` accept `apiAccess` (boolean, default `false`), which allows API
+tokens to use the credential; `PUT` keeps the current value if it is left out. API
+tokens with `systems:add` or `systems:edit` can call the two `GET` routes, which then
+leave out credentials without `apiAccess`. Tokens cannot change credentials.
 A `secret` credential has a single `value` field. It must be one line of at
 most 4096 characters, and responses mask it as `(stored)`. A credential that a
 system references, either for SSH or for a secret config entry, cannot be

@@ -3,6 +3,7 @@ import type { SSHConnectionManager } from "../ssh/connection";
 import { SecretInput } from "../ssh/secret-input";
 import {
   REPOSITORY_SOURCE_CONTENT_ENV,
+  encodeRepositorySourceContent,
   REPOSITORY_SOURCE_MAX_EDIT_BYTES,
   buildRepositorySourceWriteCommand,
   buildRepositorySourcesCommand,
@@ -231,7 +232,9 @@ export async function saveRepositorySource(
       {
         secretInput: new SecretInput([{
           envVar: REPOSITORY_SOURCE_CONTENT_ENV,
-          value: newBytes.toString("base64"),
+          value: encodeRepositorySourceContent(newBytes.toString("utf8")),
+          // Kept out of the environment, whose strings may not exceed 128 KiB.
+          shellOnly: true,
         }]),
       },
     );

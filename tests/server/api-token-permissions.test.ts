@@ -8,6 +8,7 @@ import { join } from "path";
 import { randomBytes } from "crypto";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { apiTokens, credentials, dashboardGroups, systems, users } from "../../server/db/schema";
+import credentialsRoutes from "../../server/routes/credentials";
 import systemsRoutes from "../../server/routes/systems";
 import tokensRoutes from "../../server/routes/api-tokens";
 import updatesRoutes from "../../server/routes/updates";
@@ -50,6 +51,7 @@ describe("API token permissions", () => {
     app = new Hono();
     app.use("/api/*", authMiddleware);
     app.route("/api/systems", systemsRoutes);
+    app.route("/api/credentials", credentialsRoutes);
     app.route("/api", updatesRoutes);
   });
 
@@ -86,8 +88,9 @@ describe("API token permissions", () => {
     return createToken({ permissions: JSON.stringify(permissions) });
   }
 
-  function createCredential(username = "root"): number {
+  function createCredential(username = "root", apiAccess = 1): number {
     return getDb().insert(credentials).values({
+      apiAccess,
       name: `Credential ${randomBytes(4).toString("hex")}`,
       kind: "usernamePassword",
       payload: JSON.stringify({
@@ -319,7 +322,7 @@ describe("API token permissions", () => {
 
     test("management areas stay closed with every permission", async () => {
       const token = await withPermissions(...API_TOKEN_PERMISSIONS);
-      for (const path of ["/api/tokens", "/api/users", "/api/credentials", "/api/settings"]) {
+      for (const path of ["/api/tokens", "/api/users", "/api/settings"]) {
         const res = await send(token, "GET", path);
         expect(res.status, path).toBe(403);
       }
@@ -551,6 +554,191 @@ describe("API token permissions", () => {
         name: "New", hostname: "new.local", credentialId: createCredential(),
       });
       expect(res.status).toBe(403);
+    });
+  });
+
+  describe("credentials that do not allow use by API", () => {
+    const denied = (id: number) => ({
+      error: `Credential ${id} does not allow use by API. An administrator can allow it on the Credentials page.`,
+    });
+    const stored = (id: number) => getDb().select().from(systems).where(eq(systems.id, id)).get()!;
+
+    async function expectDenied(res: Response, credentialId: number) {
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual(denied(credentialId));
+    }
+
+    test("cannot be used to add or test a system", async () => {
+      const testConnection = vi.spyOn(mockSsh(), "testConnection");
+      const closed = createCredential("root", 0);
+      const token = await withPermissions("systems:add", "systems:edit");
+      const body = { name: "New", hostname: "attacker.local", port: 22, credentialId: closed };
+      await expectDenied(await send(token, "POST", "/api/systems", body), closed);
+      await expectDenied(await send(token, "POST", "/api/systems/test-connection", body), closed);
+      expect(testConnection).not.toHaveBeenCalled();
+      expect(getDb().select().from(systems).all()).toHaveLength(0);
+    });
+
+    test("cannot be taken over with a duplicate", async () => {
+      const closed = createCredential("root", 0);
+      const sourceSystemId = createSystem(closed);
+      getDb().update(systems).set({ encryptedSudoPassword: getEncryptor().encrypt("sudo") }).run();
+      const token = await withPermissions("systems:add");
+      await expectDenied(await send(token, "POST", "/api/systems", {
+        name: "Copy", hostname: "attacker.local", credentialId: createCredential(), sourceSystemId,
+      }), closed);
+    });
+
+    test("cannot be redirected by editing a system that uses them", async () => {
+      const closed = createCredential("root", 0);
+      const open = createCredential("other");
+      const systemId = createSystem(closed);
+      const jump = createSystem(open, "jump.local");
+      const token = await withPermissions("systems:edit");
+      const same = { name: "Renamed", hostname: "existing.local", port: 22, credentialId: closed };
+      for (const change of [
+        { hostname: "attacker.local" },
+        { port: 2222 },
+        { proxyJumpSystemId: jump },
+        { hostKeyVerificationEnabled: false },
+        // Would let a second request move the stored sudo password.
+        { credentialId: open },
+      ]) {
+        await expectDenied(await send(token, "PUT", `/api/systems/${systemId}`, { ...same, ...change }), closed);
+      }
+      expect(stored(systemId)).toMatchObject({ name: "existing.local", hostname: "existing.local", credentialId: closed });
+
+      expect((await send(token, "PUT", `/api/systems/${systemId}`, same)).status).toBe(200);
+      expect(stored(systemId).name).toBe("Renamed");
+    });
+
+    test("cannot be assigned to a system, and registry logins stay on their host", async () => {
+      const open = createCredential();
+      const closed = createCredential("robot", 0);
+      const systemId = createSystem(open);
+      const token = await withPermissions("systems:edit");
+      const same = { name: "Same", hostname: "existing.local", port: 22, credentialId: open };
+      await expectDenied(await send(token, "PUT", `/api/systems/${systemId}`, { ...same, credentialId: closed }), closed);
+
+      const secret = getDb().insert(credentials).values({
+        name: "GitHub", kind: "secret", payload: JSON.stringify({ value: getEncryptor().encrypt("token") }),
+      }).returning({ id: credentials.id }).get().id;
+      await expectDenied(await send(token, "PUT", `/api/systems/${systemId}`, {
+        ...same, pkgManagerSecretRefs: { "deb-get": { githubToken: secret } },
+      }), secret);
+
+      getDb().update(systems).set({
+        pkgManagerSecretRefs: JSON.stringify({ docker: { "registry:ghcr.io": closed } }),
+      }).where(eq(systems.id, systemId)).run();
+      expect((await send(token, "PUT", `/api/systems/${systemId}`, same)).status).toBe(200);
+      await expectDenied(
+        await send(token, "PUT", `/api/systems/${systemId}`, { ...same, hostname: "attacker.local" }), closed);
+    });
+
+    test("protect systems behind a jump host and their host keys", async () => {
+      const sshManager = mockSsh();
+      const open = createCredential();
+      const closed = createCredential("root", 0);
+      const jump = createSystem(open, "jump.local");
+      const middle = createSystem(open, "middle.local");
+      const behind = createSystem(closed, "behind.local");
+      getDb().update(systems).set({ proxyJumpSystemId: jump }).where(eq(systems.id, middle)).run();
+      getDb().update(systems).set({ proxyJumpSystemId: middle }).where(eq(systems.id, behind)).run();
+      const token = await withPermissions("systems:edit");
+      const move = (hostname: string) => send(token, "PUT", `/api/systems/${jump}`, {
+        name: "Jump", hostname, port: 22, credentialId: open,
+      });
+
+      // A verified host key already stops an impostor.
+      expect((await move("moved.local")).status).toBe(200);
+      getDb().update(systems).set({ hostKeyVerificationEnabled: 0 }).where(eq(systems.id, behind)).run();
+      await expectDenied(await move("attacker.local"), closed);
+
+      const challenge = { ...HOST_KEY_CHALLENGE, host: "behind.local", systemId: behind };
+      vi.spyOn(sshManager, "testConnection").mockResolvedValue({
+        success: false, message: "Host key approval required", hostKeyChallenges: [challenge],
+      } as never);
+      const connection = { hostname: "behind.local", port: 22, credentialId: open, systemId: behind };
+      const challenged = await send(token, "POST", "/api/systems/test-connection", connection);
+      const { trustChallengeToken } = await challenged.json() as { trustChallengeToken: string };
+      expect(trustChallengeToken).toBeTruthy();
+      await expectDenied(await send(token, "POST", "/api/systems/test-connection", {
+        ...connection, trustChallengeToken, approvedHostKeys: [challenge],
+      }), closed);
+      expect(stored(behind).trustedHostKey).toBeNull();
+    });
+
+    test("still work for session users", async () => {
+      const closed = createCredential("root", 0);
+      const sessionApp = new Hono();
+      sessionApp.route("/api/systems", systemsRoutes);
+      const res = await sessionApp.request("/api/systems", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "New", hostname: "new.local", credentialId: closed, checkForUpdates: false }),
+      });
+      expect(res.status).toBe(201);
+    });
+  });
+
+  describe("reading credentials", () => {
+    test("needs a permission that can use them", async () => {
+      const id = createCredential();
+      for (const path of ["/api/credentials", `/api/credentials/${id}`]) {
+        const res = await send(await withPermissions(...MIGRATED_READ_WRITE), "GET", path);
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({ error: "This token needs the systems:add or systems:edit permission" });
+        const readOnlyOwner = await createToken({
+          userId: createOwner("read-only"), permissions: JSON.stringify(["systems:add"]),
+        });
+        expect((await send(readOnlyOwner, "GET", path)).status).toBe(403);
+      }
+    });
+
+    test("shows only credentials that allow use by API, with secrets masked", async () => {
+      const open = createCredential("ops");
+      const closed = createCredential("hidden", 0);
+      for (const permission of ["systems:add", "systems:edit"]) {
+        const token = await withPermissions(permission);
+        const list = await (await send(token, "GET", "/api/credentials")).json();
+        expect(list.credentials).toMatchObject([{ id: open, apiAccess: true }]);
+
+        const detail = await (await send(token, "GET", `/api/credentials/${open}`)).json();
+        expect(detail.credential.payload).toEqual({ username: "ops", password: "(stored)" });
+        const hidden = await send(token, "GET", `/api/credentials/${closed}`);
+        expect(hidden.status).toBe(404);
+        expect(await hidden.json()).toEqual({ error: "Credential not found" });
+      }
+    });
+
+    test("leaves out credentials saved before the setting existed", async () => {
+      createCredential();
+      closeDatabase();
+      const dbPath = join(tempDir, "dashboard.db");
+      const sqlite = new Database(dbPath);
+      sqlite.exec("ALTER TABLE credentials DROP COLUMN api_access");
+      sqlite.close();
+      initDatabase(dbPath);
+
+      const list = await (await send(await withPermissions("systems:add"), "GET", "/api/credentials")).json();
+      expect(list.credentials).toEqual([]);
+      expect(getDb().select().from(credentials).get()?.apiAccess).toBe(0);
+    });
+
+    test("does not allow changing them", async () => {
+      const id = createCredential("root", 0);
+      const token = await withPermissions(...API_TOKEN_PERMISSIONS);
+      for (const [method, path] of [
+        ["POST", "/api/credentials"],
+        ["PUT", `/api/credentials/${id}`],
+        ["PUT", "/api/credentials/reorder"],
+        ["DELETE", `/api/credentials/${id}`],
+      ]) {
+        const res = await send(token, method, path, { name: "X", payload: {}, apiAccess: true });
+        expect(res.status, `${method} ${path}`).toBe(403);
+        expect(await res.json()).toEqual({ error: "API tokens cannot access management endpoints" });
+      }
+      expect(getDb().select().from(credentials).get()?.apiAccess).toBe(0);
     });
   });
 

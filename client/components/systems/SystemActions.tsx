@@ -507,7 +507,7 @@ export function SystemActionsMenu({
             ) : (
               <ActionIcon kind="edit" className={iconClass} />
             )}
-            <span aria-hidden="true">{t("pages.systemsList.edit")}</span>
+            <span aria-hidden="true" className={compact ? undefined : "max-sm:hidden"}>{t("pages.systemsList.edit")}</span>
           </button>
         )}
         <button

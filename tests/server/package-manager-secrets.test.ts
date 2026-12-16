@@ -186,7 +186,7 @@ describe("package manager secrets", () => {
       return "$exit_code"
     }`;
     for (const exitCode of [0, 17]) {
-      const command = watchtowerCommand(engine, "all", { watchtowerEnabled: true, watchtowerMinImageAgeDays: 2 });
+      const command = watchtowerCommand(engine, "all", { watchtowerEnabled: true, watchtowerMinImageAgeHours: 48 });
       const script = input.preamble() + stub + "\n" + command.replace(/^test -S .*$/m, "");
       expect(script).not.toContain(auth);
       expect(script).not.toContain(TOKEN);
@@ -199,6 +199,24 @@ describe("package manager secrets", () => {
       if (!exitCode) expect(secondFile).toBe(file);
       expect(existsSync(file)).toBe(false);
     }
+  });
+
+  test("uses a secret credential as a registry token, except for Docker Hub", () => {
+    const id = createCredential({ name: "PAT", kind: "secret", payload: { value: TOKEN } });
+    const assignments = { docker: { "registry:ghcr.io": id } };
+    expect(validateSecretRefCredentials(assignments)).toBeNull();
+    const input = resolveSecretInput({ pkgManagerSecretRefs: JSON.stringify(assignments) }, "docker", true)!;
+    const auth = Buffer.from(`token:${TOKEN}`).toString("base64");
+    expect(JSON.parse(input.stdinPrefix())).toEqual({ auths: { "ghcr.io": { auth } } });
+    expect(input.redact(`${auth} ${TOKEN}`)).toBe("*** ***");
+
+    for (const host of ["docker.io", "index.docker.io"]) {
+      const hub = { docker: { [`registry:${host}`]: id } };
+      expect(validateSecretRefCredentials(hub)).toContain("Docker Hub needs a username");
+      expect(() => resolveSecretInput({ pkgManagerSecretRefs: JSON.stringify(hub) }, "docker", true))
+        .toThrow("Docker Hub needs a username");
+    }
+    expect(validateSecretRefCredentials({ docker: { "registry:notdocker.io": id } })).toBeNull();
   });
 
   test("names the colon when a registry username cannot be used", () => {

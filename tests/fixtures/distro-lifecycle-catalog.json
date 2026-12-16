@@ -32,5 +32,11 @@
       { "cycle": "9", "eol": "2032-05-31", "supportEnd": "2027-05-31" },
       { "cycle": "8", "eol": "2029-05-31", "supportEnd": "2024-05-31" }
     ]
+  },
+  "openwrt": {
+    "label": "OpenWrt",
+    "entries": [
+      { "cycle": "25.12", "eol": "2027-02-28" }
+    ]
   }
 }

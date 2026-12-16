@@ -3,7 +3,7 @@
 # Usage:
 #   docker compose up -d --build
 #
-# Credentials (all containers):
+# Credentials (all containers except OpenWrt, which only has root / testpass):
 #   User:     testuser
 #   Password: testpass
 #   Sudo:     package-manager-specific least-privilege allowlists
@@ -30,6 +30,7 @@
 #   Ubuntu  (service restart detection, systemd) → localhost:2019
 #   Debian  (docker fixture) → localhost:2020
 #   Debian  (podman fixture) → localhost:2021
+#   OpenWrt (APK, procd, root login) → localhost:2022
 #
 # SSH examples:
 #   ssh testuser@localhost -p 2001   # Ubuntu  (APT)
@@ -53,6 +54,7 @@
 #   ssh testuser@localhost -p 2019   # Ubuntu  (service restart detection; also root, denied, partial, unsupported)
 #   ssh testuser@127.0.0.1 -p 2020   # Debian  (Docker)
 #   ssh testuser@127.0.0.1 -p 2021   # Debian  (Podman)
+#   ssh root@127.0.0.1 -p 2022       # OpenWrt (APK, procd)
 #
 # Note: Flatpak needs --privileged for bubblewrap (used during install/update).
 # Snap needs systemd as PID 1 + --privileged for snapd to function.
@@ -288,4 +290,16 @@ services:
     hostname: podman-test
     ports:
       - "127.0.0.1:2021:22"
+    restart: unless-stopped
+
+  openwrt:
+    build:
+      context: .
+      dockerfile: Dockerfile.openwrt
+    # The base image exists only for x86-64.
+    platform: linux/amd64
+    container_name: ludash-test-openwrt
+    hostname: openwrt-test
+    ports:
+      - "127.0.0.1:2022:22"
     restart: unless-stopped

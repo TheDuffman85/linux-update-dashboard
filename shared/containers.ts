@@ -7,15 +7,15 @@ export interface ContainerDetectionWarning {
 
 export interface ContainerConfig {
   watchtowerEnabled?: boolean;
-  /** Days since an image was built before its update is offered. Unset for no minimum. */
-  watchtowerMinImageAgeDays?: number;
+  /** Hours since an image was built before its update is offered. Unset for no minimum. */
+  watchtowerMinImageAgeHours?: number;
 }
 
-export const MAX_IMAGE_AGE_DAYS = 3650;
+export const MAX_IMAGE_AGE_HOURS = 3650 * 24;
 
-/** Whole days. 0 means no minimum. */
-export function isImageAgeDays(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_IMAGE_AGE_DAYS;
+/** Whole hours. 0 means no minimum. */
+export function isImageAgeHours(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_IMAGE_AGE_HOURS;
 }
 
 export function isContainerEngine(value: unknown): value is ContainerEngine {
@@ -38,10 +38,20 @@ export function isRegistryRef(manager: string, key: string): boolean {
     && isRegistryHost(key.slice(REGISTRY_PREFIX.length));
 }
 
+/** Docker Hub checks the account name, so a token alone cannot sign in there. */
+export function registryNeedsUsername(host: string): boolean {
+  return /(^|\.)docker\.io(:|$)/.test(host);
+}
+
 export function containerConfig(value: unknown): ContainerConfig {
-  const { watchtowerEnabled, watchtowerMinImageAgeDays } = (value ?? {}) as ContainerConfig;
+  const { watchtowerEnabled, watchtowerMinImageAgeHours, watchtowerMinImageAgeDays } =
+    (value ?? {}) as ContainerConfig & { watchtowerMinImageAgeDays?: unknown };
+  // The first dev builds with this setting stored whole days.
+  const minAge = watchtowerMinImageAgeHours === undefined && Number.isInteger(watchtowerMinImageAgeDays)
+    ? Number(watchtowerMinImageAgeDays) * 24
+    : watchtowerMinImageAgeHours;
   return {
     ...(typeof watchtowerEnabled === "boolean" ? { watchtowerEnabled } : {}),
-    ...(isImageAgeDays(watchtowerMinImageAgeDays) && watchtowerMinImageAgeDays > 0 ? { watchtowerMinImageAgeDays } : {}),
+    ...(isImageAgeHours(minAge) && minAge > 0 ? { watchtowerMinImageAgeHours: minAge } : {}),
   };
 }

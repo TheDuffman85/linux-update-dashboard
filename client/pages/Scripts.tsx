@@ -223,7 +223,7 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     purpose: "Finds services that still run replaced binaries or libraries. It runs before system info, only on systems with service restart detection turned on.",
     stepBehavior: "Steps run in order as separate commands, and their output is read together. With a sudo password, use one sudo call per step.",
     outputConsumer: "The built-in parser reads the ===RESTART_SERVICES=== section into the system page's service list. The result is stored in activity history.",
-    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
+    parserBehavior: "No parser configuration is used. The section holds INIT=systemd|openrc|procd|other, STATUS=ok|partial|denied|unsupported, and one tab-separated line per process: SERVICE, MANAGER, SESSION, or PROCESS, then the unit, PID, command name, and replaced files.",
     exitCodeBehavior: "Exit codes are ignored. Without a ===RESTART_SERVICES=== section, the previous list is kept and marked out of date.",
     relevantPlaceholders: ["{{sudo:COMMAND}}"],
     defaultStepBadge: "service list",
@@ -315,7 +315,7 @@ const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
 const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "service_restart_scan", "needrestart_scan", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
 const WATCHTOWER_KEYS = [
   { key: "watchtowerEnabled", descriptionKey: "components.systemForm.useWatchtower", description: "Use Watchtower" },
-  { key: "watchtowerMinImageAgeDays", descriptionKey: "components.systemForm.watchtowerMinImageAge", description: "Minimum image age (days)" },
+  { key: "watchtowerMinImageAgeHours", descriptionKey: "components.systemForm.watchtowerMinImageAge", description: "Minimum image age (hours)" },
   { key: "watchtowerCheck", descriptionKey: "pages.scripts.operation.checkUpdates", description: "Check updates" },
   { key: "watchtowerAll", descriptionKey: "pages.scripts.operation.upgradeAll", description: "Upgrade all" },
   { key: "watchtowerSelected", descriptionKey: "pages.scripts.operation.upgradeSelected", description: "Upgrade selected" },
@@ -2646,10 +2646,12 @@ export default function Scripts() {
             className="hidden"
             onChange={handleImportPackageManager}
           />
-          <button onClick={openPackageManagerModal} className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
-            {t("pages.scripts.newPackageManager")}
+          <button onClick={openPackageManagerModal} className="px-2 sm:px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
+            {/* Phones get a shorter label, so the buttons fit beside the title. */}
+            <span className="sm:hidden" aria-hidden="true">{t("pages.scripts.newManager")}</span>
+            <span className="max-sm:sr-only">{t("pages.scripts.newPackageManager")}</span>
           </button>
-          <button onClick={() => setEditing(emptyScript(t))} className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors">
+          <button onClick={() => setEditing(emptyScript(t))} className="px-2 sm:px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors">
             {t("pages.scripts.newScript")}
           </button>
         </>

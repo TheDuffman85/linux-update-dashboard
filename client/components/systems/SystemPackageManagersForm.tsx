@@ -4,8 +4,8 @@ import { CredentialForm } from "../credentials/CredentialForm";
 import { Modal } from "../Modal";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 import { ContainerDetectionWarnings } from "./ContainerDetectionWarnings";
-import { RegistryCredentials, registryLogins, withRegistryLogins, type RegistryLogin } from "./RegistryCredentials";
-import { useCreateCredential, useCredentials, type CredentialKind } from "../../lib/credentials";
+import { RegistryCredentials, registryCredentialKinds, registryLogins, withRegistryLogins, type RegistryLogin } from "./RegistryCredentials";
+import { useCreateCredential, useCredentials, type CredentialInput } from "../../lib/credentials";
 import {
   getLegacyCustomConfigKey,
   normalizePackageManagerConfigs,
@@ -24,7 +24,7 @@ import {
 import { useSettingsResponse } from "../../lib/settings";
 import { useDetectSystemPackageManagers, type System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
-import { isContainerEngine, MAX_IMAGE_AGE_DAYS, type ContainerDetectionWarning } from "../../../shared/containers";
+import { isContainerEngine, MAX_IMAGE_AGE_HOURS, type ContainerDetectionWarning } from "../../../shared/containers";
 import { usesPinnedUpdates } from "../../../shared/pinned-updates";
 
 export interface SystemPackageManagersData {
@@ -290,11 +290,7 @@ export function SystemPackageManagersForm({
     });
   };
 
-  const handleCreateSecret = (data: {
-    name: string;
-    kind: CredentialKind;
-    payload: Record<string, string>;
-  }) => {
+  const handleCreateSecret = (data: CredentialInput) => {
     if (!createSecretTarget) return;
     const target = createSecretTarget;
     createCredential.mutate(data, {
@@ -497,13 +493,13 @@ export function SystemPackageManagersForm({
                       <input
                         type="number"
                         min={0}
-                        max={MAX_IMAGE_AGE_DAYS}
+                        max={MAX_IMAGE_AGE_HOURS}
                         step={1}
                         placeholder="0"
-                        value={pkgManagerConfigs[manager]?.watchtowerMinImageAgeDays ?? ""}
+                        value={pkgManagerConfigs[manager]?.watchtowerMinImageAgeHours ?? ""}
                         onChange={event => setManagerConfig(manager, {
                           ...pkgManagerConfigs[manager],
-                          watchtowerMinImageAgeDays: event.target.value === "" ? undefined : Number(event.target.value),
+                          watchtowerMinImageAgeHours: event.target.value === "" ? undefined : Number(event.target.value),
                         })}
                         className={`${inputClass} mt-1 max-w-32`}
                       />
@@ -922,7 +918,9 @@ export function SystemPackageManagersForm({
         dismissible={!createCredential.isPending}
       >
         <CredentialForm
-          kinds={[creatingRegistryLogin ? "usernamePassword" : "secret"]}
+          kinds={createSecretTarget && "registryIndex" in createSecretTarget
+            ? registryCredentialKinds(registryEdits[createSecretTarget.manager]?.[createSecretTarget.registryIndex]?.host ?? "")
+            : ["secret"]}
           onSubmit={handleCreateSecret}
           onCancel={() => setCreateSecretTarget(null)}
           loading={createCredential.isPending}

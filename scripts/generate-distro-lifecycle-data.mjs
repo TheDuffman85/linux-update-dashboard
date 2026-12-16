@@ -21,6 +21,7 @@ const PRODUCTS = [
   { key: "centos", product: "centos", label: "CentOS", cycle: "major" },
   { key: "centos-stream", product: "centos-stream", label: "CentOS Stream", cycle: "major" },
   { key: "alpine", product: "alpine", label: "Alpine Linux", cycle: "majorMinor" },
+  { key: "openwrt", product: "openwrt", label: "OpenWrt", cycle: "majorMinor" },
   { key: "proxmox", product: "proxmox-ve", label: "Proxmox VE", cycle: "major" },
 ];
 

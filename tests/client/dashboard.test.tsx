@@ -367,14 +367,14 @@ describe("Dashboard", () => {
     expect(readOnly).not.toContain("Edit system Alpha");
   });
 
-  test("keeps the Upgrade All launcher available when no systems currently qualify", () => {
+  test.each([
+    ["has updates", { updateCount: 0 }],
+    ["with updates can be changed", { updateCount: 7, readOnly: 1 }],
+  ])("disables the Upgrade All launcher when no system %s", (_, overrides) => {
     const current = mockUseDashboardSystems();
     mockUseDashboardSystems.mockReturnValue({
       ...current,
-      data: current.data.map((system: System) => ({
-        ...system,
-        updateCount: 0,
-      })),
+      data: current.data.map((system: System) => ({ ...system, ...overrides })),
     });
 
     const html = renderToStaticMarkup(
@@ -384,7 +384,7 @@ describe("Dashboard", () => {
     );
 
     expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade All"))).toBe(
-      false,
+      true,
     );
   });
 

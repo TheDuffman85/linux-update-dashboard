@@ -22,7 +22,7 @@ import {
 } from "../services/system-service";
 import type { ApprovedHostKeyInput } from "../services/system-connection-validation";
 import type { SecretInput } from "./secret-input";
-import { shellQuote } from "../utils/shell";
+import { encodeForPrintf, shellQuote } from "../utils/shell";
 
 const { Client: SshClient, utils } = ssh2;
 
@@ -66,8 +66,7 @@ export function wrapRemoteCommand(command: string): string {
   // csh/tcsh reject literal newlines in quotes and expand history markers.
   // Decode inside sh, leaving stdin available for sudo and secret input.
   if (/[\r\n!]/.test(command)) {
-    const encoded = Buffer.from(PATH_PREFIX + command).toString("base64");
-    return `sh -c 'script=$(printf %s ${encoded} | base64 -d) || exit 1; exec sh -c "$script"'`;
+    return `sh -c 'script=$(printf %b "$1") || exit 1; exec sh -c "$script"' sh '${encodeForPrintf(PATH_PREFIX + command)}'`;
   }
   return `sh -c ${shellQuote(PATH_PREFIX + command)}`;
 }
@@ -109,7 +108,6 @@ export function buildPersistentSetupCommand(
     'exit "$RC"',
     "",
   ].join("\n");
-  const base64Cmd = Buffer.from(scriptBody).toString("base64");
   const setupCmdParts = [
     'BASE=$(mktemp /tmp/ludash_XXXXXX)',
     'SCRIPT="${BASE}.sh"',
@@ -121,7 +119,7 @@ export function buildPersistentSetupCommand(
       'chmod 600 "$STDINFILE"',
     ] : []),
     'rm -f "$BASE"',
-    `printf '%s' '${base64Cmd}' | base64 -d > "$SCRIPT"`,
+    `printf %b '${encodeForPrintf(scriptBody)}' > "$SCRIPT"`,
     'chmod 700 "$SCRIPT"',
   ];
   const redirects = `> "$3" 2>&1${useStdinPipe ? ' < "$4"' : " < /dev/null"}`;
@@ -129,12 +127,16 @@ export function buildPersistentSetupCommand(
   // leader's PID before opening the input FIFO, not the short-lived parent.
   const daemonScript = `echo "$$"; exec sh "$1" "$2" ${redirects}`;
   const launchInnerCmd = [
-    'if command -v setsid >/dev/null 2>&1; then',
+    'if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then',
     `  nohup setsid sh "$1" "$2" ${redirects} &`,
     '  pid=$!',
     'elif [ "$(uname -s)" = FreeBSD ]; then',
     `  pid=$(/usr/sbin/daemon sh -c ${shellQuote(daemonScript)} _ "$@") || exit 1`,
     '  [ -n "$pid" ] || exit 1',
+    // OpenWrt has no nohup. A new session gets no hangup signal either.
+    'elif command -v setsid >/dev/null 2>&1; then',
+    `  setsid sh "$1" "$2" ${redirects} &`,
+    '  pid=$!',
     'else',
     `  nohup sh "$1" "$2" ${redirects} &`,
     '  pid=$!',
@@ -164,12 +166,19 @@ function processAlive(pid: string): string {
 // A sudo child can outlive the session leader and be invisible to kill -0.
 // BusyBox lacks pgrep -g. Read both columns in one snapshot, and require a
 // successful listing with numeric rows before declaring the group empty.
+// OpenWrt's ps has no -o, so read /proc there, and only there: elsewhere a
+// failed ps must stay a failure. The name in a stat line is in parentheses and
+// may hold spaces.
 const PROCESS_GROUP_STATE = `if kill -0 "$PID" 2>/dev/null; then
   echo alive
 else
   case "$(uname -s)" in
     FreeBSD) rows=$(ps -axo pid,pgid) || exit 1 ;;
-    *) rows=$(ps -eo pid,pgid) || exit 1 ;;
+    *) if [ -x /sbin/procd ]; then
+        rows=$(cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\\([0-9]*\\) (.*) [^ ]* [0-9]* \\([0-9]*\\) .*/\\1 \\2/p')
+      else
+        rows=$(ps -eo pid,pgid) || exit 1
+      fi ;;
   esac
   printf '%s\\n' "$rows" | awk -v pid="$PID" '
     $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {

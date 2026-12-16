@@ -1,6 +1,14 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { execFileSync, spawnSync } from "child_process";
 import { randomBytes } from "crypto";
 import { EventEmitter } from "events";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { getRebootCommand } from "../../server/ssh/reboot";
+import { getRestartServiceCommand } from "../../server/ssh/service-restart";
+import { SERVICE_RESTART_SCAN_SCRIPT, SYSTEM_INFO_CMD } from "../../server/ssh/system-info";
+import { decodePrintf, remoteScript } from "../helpers/remote-command";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import {
   buildPersistentSetupCommand,
@@ -24,8 +32,23 @@ describe("wrapRemoteCommand", () => {
     const script = "echo 'first!'\nread value\necho \"$value\"";
     const wrapped = wrapRemoteCommand(script);
     expect(wrapped).not.toMatch(/[!\r\n]/);
-    const payload = /printf %s ([A-Za-z0-9+/=]+) /.exec(wrapped);
-    expect(Buffer.from(payload?.[1] ?? "", "base64").toString()).toContain(script);
+    expect(remoteScript(wrapped)).toContain(script);
+    // OpenWrt has no base64 command.
+    expect(wrapped).not.toContain("base64");
+  });
+
+  test.each(["sh", "bash", "dash", "zsh", "fish", "tcsh", "csh"])("delivers any script unchanged through a %s login shell", (shell) => {
+    if (spawnSync(shell, ["-c", "exit 0"]).status !== 0) return;
+    const text = "it's \"fine\" `x` $HOME ${A} \\ \\\\ \\n \\0101 %s 100% ! !! # ~ * \t ünï 日本\\";
+    const script = `cat <<'LUDASH_END'\n${text}\n\n  indented\nLUDASH_END\nread value\nprintf '%s|' "$value"`;
+    const result = spawnSync(shell, ["-c", wrapRemoteCommand(script)], { input: "from stdin\n" });
+    expect(result.stdout.toString()).toBe(`${text}\n\n  indented\nfrom stdin|`);
+  });
+
+  test("keeps the scripts OpenWrt runs below dropbear's command length limit", () => {
+    for (const script of [SYSTEM_INFO_CMD, SERVICE_RESTART_SCAN_SCRIPT, getRestartServiceCommand(), getRebootCommand()]) {
+      expect(wrapRemoteCommand(script).length).toBeLessThan(9000);
+    }
   });
 
   test("does not invoke a login shell that would source profile files", () => {
@@ -106,9 +129,9 @@ describe("buildPersistentSetupCommand", () => {
     expect(setupCmd).toContain('chmod 600 "$STDINFILE"');
     expect(setupCmd).toContain('cat > "$4"');
     expect(setupCmd).toContain('rm -f "$4"');
-    const scriptBase64 = setupCmd.match(/printf '%s' '([^']+)' \| base64 -d/)?.[1];
-    expect(scriptBase64).toBeDefined();
-    const scriptBody = Buffer.from(scriptBase64 ?? "", "base64").toString("utf8");
+    const encodedScript = setupCmd.match(/printf %b '([^']+)' > "\$SCRIPT"/)?.[1];
+    expect(encodedScript).toBeDefined();
+    const scriptBody = decodePrintf(encodedScript ?? "");
     expect(scriptBody).toContain("sudo -S -p '' apk upgrade");
   });
 
@@ -121,9 +144,9 @@ describe("buildPersistentSetupCommand", () => {
     );
 
     expect(useSudoStdin).toBe(false);
-    const scriptBase64 = setupCmd.match(/printf '%s' '([^']+)' \| base64 -d/)?.[1];
-    expect(scriptBase64).toBeDefined();
-    const scriptBody = Buffer.from(scriptBase64 ?? "", "base64").toString("utf8");
+    const encodedScript = setupCmd.match(/printf %b '([^']+)' > "\$SCRIPT"/)?.[1];
+    expect(encodedScript).toBeDefined();
+    const scriptBody = decodePrintf(encodedScript ?? "");
     expect(scriptBody).toContain("sudo -n apk upgrade");
     expect(scriptBody).not.toContain("sudo -S -p '' apk upgrade");
   });
@@ -134,11 +157,32 @@ describe("buildPersistentSetupCommand", () => {
       false
     );
 
-    const scriptBase64 = setupCmd.match(/printf '%s' '([^']+)' \| base64 -d/)?.[1];
-    expect(scriptBase64).toBeDefined();
-    const scriptBody = Buffer.from(scriptBase64 ?? "", "base64").toString("utf8");
+    const encodedScript = setupCmd.match(/printf %b '([^']+)' > "\$SCRIPT"/)?.[1];
+    expect(encodedScript).toBeDefined();
+    const scriptBody = decodePrintf(encodedScript ?? "");
     expect(scriptBody).toContain("(\nset -- update\nexit 7\n)\nRC=$?");
     expect(scriptBody).toContain('printf "%s" "$RC" > "$1"');
+  });
+});
+
+describe("buildPersistentSetupCommand without nohup", () => {
+  test("starts the script in its own session and records its exit code", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ludash-no-nohup-"));
+    try {
+      // The PATH holds what a stock OpenWrt has: setsid, but neither nohup nor base64.
+      for (const tool of ["sh", "cat", "chmod", "mktemp", "rm", "setsid", "uname"]) {
+        symlinkSync(execFileSync("sh", ["-c", `command -v ${tool}`]).toString().trim(), join(dir, tool));
+      }
+      const { setupCmd } = buildPersistentSetupCommand("echo \"it's done\"\nexit 7", false);
+      const output = execFileSync("/bin/sh", ["-c", setupCmd], { env: { PATH: dir } }).toString();
+      const [, log, exit] = /LOG=(\S+) EXIT=(\S+)/.exec(output) ?? [];
+      await vi.waitFor(() => expect(readFileSync(exit, "utf8")).toBe("7"), { timeout: 5000 });
+      expect(readFileSync(log, "utf8")).toBe("it's done\n");
+      rmSync(log);
+      rmSync(exit);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

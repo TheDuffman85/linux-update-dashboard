@@ -60,7 +60,7 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         expect(JSON.parse(getSystem(id)!.detectedPkgManagers!)).toEqual(["apt", engine]);
         const inventory = getInstalledPackages(id);
         expect(inventory.map(pkg => pkg.packageName)).toEqual(["archived", "cache", "web-1", "web.1"]);
-        expect(inventory[0]).toMatchObject({ pkgManager: engine, summary: expect.stringContaining("Exited") });
+        expect(inventory[0]).toMatchObject({ pkgManager: engine, summary: "Exited (0)" });
         expect(JSON.stringify(getDb().select().from(updateHistory).all())).not.toContain("watchtower");
 
         const registryId = createCredential({

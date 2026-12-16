@@ -86,13 +86,8 @@ export function getCacheAge(systemId: number): string | null {
   }
 }
 
-export function invalidateCache(systemId?: number): void {
-  const db = getDb();
-  if (systemId) {
-    db.delete(updateCache).where(eq(updateCache.systemId, systemId)).run();
-  } else {
-    db.delete(updateCache).run();
-  }
+export function invalidateCache(systemId: number): void {
+  getDb().delete(updateCache).where(eq(updateCache.systemId, systemId)).run();
 }
 
 export function getAllSystemIds(): number[] {

@@ -98,6 +98,22 @@ export function findTokenWriteRule(method: string, path: string): TokenWriteRule
   return TOKEN_WRITE_RULES.find((rule) => rule.method === method && pathMatches(rule.path, path));
 }
 
+const CREDENTIAL_READ_PERMISSIONS: readonly ApiTokenPermission[] = ["systems:add", "systems:edit"];
+
+/**
+ * Reading credentials is the one management route open to tokens, for those that can
+ * use them. The route itself leaves out credentials that do not allow use by API.
+ */
+export function isCredentialRead(method: string, path: string): boolean {
+  return method === "GET" && (path === "/api/credentials" || path.startsWith("/api/credentials/"));
+}
+
+/** Why a token may not read credentials, or null when it may. */
+export function getTokenCredentialReadDenial(permissions: readonly ApiTokenPermission[]): string | null {
+  if (CREDENTIAL_READ_PERMISSIONS.some((permission) => permissions.includes(permission))) return null;
+  return `This token needs the ${CREDENTIAL_READ_PERMISSIONS.join(" or ")} permission`;
+}
+
 /** Why a token may not call a state-changing route, or null when it may. */
 export function getTokenWriteDenial(
   method: string,
