@@ -16,7 +16,7 @@ const banner = (key: string, severity: BannerSeverity, dismiss?: () => void): St
 });
 
 const render = (banners: StackedBanner[]) =>
-  renderToStaticMarkup(<BannerStack banners={banners} onDismissAll={() => {}} />);
+  renderToStaticMarkup(<BannerStack banners={banners} />);
 
 describe("BannerStack", () => {
   test("shows the most severe banner first and hides the others", () => {
@@ -41,29 +41,25 @@ describe("BannerStack", () => {
     expect(html).toContain('aria-label="Dismiss"');
     expect(html).not.toContain("Previous banner");
     expect(html).not.toContain("Next banner");
-    expect(html).not.toContain("Dismiss all");
     expect(render([banner("reboot", "warning")])).not.toContain("<button");
     expect(render([])).toBe("");
   });
 
-  test("navigation comes before the banners, which each keep their own dismissal", () => {
-    const html = render([banner("tip", "info", () => {}), banner("locked", "danger")]);
-    expect(html.indexOf("Next banner")).toBeLessThan(html.indexOf("<p>locked</p>"));
-    // Only the hidden tip can be dismissed.
+  test("several banners share one row for navigation and the shown banner's dismissal", () => {
+    const dismiss = () => {};
+    const html = render([banner("tip", "info", dismiss), banner("locked", "danger", dismiss)]);
     expect(html.match(/aria-label="Dismiss"/g)).toHaveLength(1);
-    expect(html).toMatch(/<div hidden="">.*<p>tip<\/p>.*aria-label="Dismiss"/);
+    expect(html.indexOf("Next banner")).toBeLessThan(html.indexOf('aria-label="Dismiss"'));
+    expect(html.indexOf('aria-label="Dismiss"')).toBeLessThan(html.indexOf("<p>locked</p>"));
+    // Only the hidden tip can be dismissed, so the button's place stays empty.
+    const locked = render([banner("tip", "info", dismiss), banner("locked", "danger")]);
+    expect(locked).not.toContain('aria-label="Dismiss"');
+    expect(locked).toContain('<span class="size-7"></span>');
   });
 
-  test("disables dismissal while it is not possible or under way", () => {
+  test("disables dismissal while it is not possible", () => {
     const warning = banner("warning", "warning", () => {});
     expect(render([{ ...warning, dismissDisabled: true }])).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Dismiss"/);
-    expect(render([{ ...warning, dismissing: true }])).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Dismissing/);
-  });
-
-  test("offers to dismiss all only when several banners can be dismissed", () => {
-    const dismiss = () => {};
-    expect(render([banner("a", "info", dismiss), banner("b", "info", dismiss), banner("c", "info")])).toContain("Dismiss all");
-    expect(render([banner("a", "info", dismiss), banner("b", "info")])).not.toContain("Dismiss all");
   });
 
   test("keeps the chosen banner, and moves to the one in its place when it is gone", () => {

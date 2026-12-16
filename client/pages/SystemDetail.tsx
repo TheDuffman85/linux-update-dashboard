@@ -79,6 +79,7 @@ import { highlightShell } from "../lib/shell-highlight";
 import { formatScriptCommand } from "../lib/scripts";
 import { useSettings } from "../lib/settings";
 import { useI18n, type TranslationValues } from "../lib/i18n";
+import { useUndoableDismissals } from "../lib/undoable-dismissals";
 import { isPinnedUpdate } from "../../shared/pinned-updates";
 
 const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -2647,8 +2648,7 @@ function SystemDetailPage() {
   const [dismissedHostKeyCheck, dismissHostKeyBanner] = useBannerDismissal("host-key", systemId);
   const [dismissedServiceRestart, dismissServiceRestartPanel] = useBannerDismissal("service-restart", systemId);
   const [dismissedReadOnlyNote, dismissReadOnlyNote] = useBannerDismissal("read-only", systemId);
-  const [showDismissAllConfirm, setShowDismissAllConfirm] = useState(false);
-  const [dismissingAll, setDismissingAll] = useState(false);
+  const { hiddenKeys: dismissedBannerKeys, dismiss: dismissUndoably, flush: saveLastDismissal } = useUndoableDismissals();
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [showAutoremoveConfirm, setShowAutoremoveConfirm] = useState(false);
   const [showUpgradeSelectedConfirm, setShowUpgradeSelectedConfirm] = useState(false);
@@ -2752,10 +2752,6 @@ function SystemDetailPage() {
   const runningGroupScript = activeOp?.type === "group_pre_upgrade" || activeOp?.type === "group_post_upgrade";
   // A group script blocks the same actions a custom action does.
   const runningCustomAction = runCustomAction.isPending || activeOp?.type === "custom_action" || runningGroupScript;
-  const dismissingNeedsReboot = dismissNeedsReboot.isPending;
-  const dismissingRootUserBanner = dismissRootUserBanner.isPending;
-  const dismissingOsLifecycleWarning = dismissOsLifecycleWarning.isPending;
-  const dismissingPackageIssue = dismissPackageIssue.isPending;
   const operationCancellable = !!activeOp && !activeOp.cancelRequested && !cancelOperation.isPending;
   const updatesSignature = data?.updates
     .map((update) => `${update.pkgManager}:${update.packageName}:${update.newVersion || ""}`)
@@ -2866,10 +2862,7 @@ function SystemDetailPage() {
   const rootUserCheckEnabled = settings?.enable_root_user_check !== "false";
   const showRootUserBanner = rootUserCheckEnabled && shouldShowRootUserInfoBanner(system);
   const showServiceRestartBanner = shouldShowServiceRestartBanner(system, settings);
-  const serviceRestartBannerBusy =
-    setServiceRestartEnabled.isPending || dismissServiceRestartBanner.isPending;
   const serviceRestartWarning = getServiceRestartWarning(system);
-  const serviceRestartWarningBusy = setServiceRestartEnabled.isPending || dismissServiceRestartWarning.isPending;
   const serviceRestartPanelSeverity = getServiceRestartPanelSeverity(system);
   const serviceRestartSignature = system.serviceRestartInfo
     ? getServiceRestartPanelSignature(system.serviceRestartInfo)
@@ -2885,6 +2878,7 @@ function SystemDetailPage() {
 
   const handleCheck = () => {
     commandOutput.clear();
+    saveLastDismissal();
     // Services can only be restarted from this list, so a refresh brings it back.
     dismissServiceRestartPanel(null);
     checkUpdates.mutate(systemId, {
@@ -2975,12 +2969,13 @@ function SystemDetailPage() {
     });
   };
 
+  /** Hides the banner with this key. `save` makes that last, unless the user undoes it. */
+  const dismissBanner = (key: string, message: string, save: () => unknown) =>
+    dismissUndoably({ key, message, undoLabel: t("pages.systemDetail.undo"), save });
+
   const handleDismissNeedsReboot = () => {
     setShowDismissNeedsRebootConfirm(false);
-    dismissNeedsReboot.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.rebootWarningDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
+    dismissBanner("reboot", t("pages.systemDetail.toast.rebootWarningDismissed"), () => dismissNeedsReboot.mutateAsync(systemId));
   };
 
   const handleRunPostUpgradeScript = () => {
@@ -3016,20 +3011,6 @@ function SystemDetailPage() {
     });
   };
 
-  const handleDismissPostUpgradePending = () => {
-    dismissPostUpgradePending.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.postUpgradeWarningDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissRootUserBanner = () => {
-    dismissRootUserBanner.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.rootUserNoticeDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
   const handleEnableServiceRestart = () => {
     setServiceRestartEnabled.mutate({ id: systemId, enabled: true }, {
       onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartEnabled"), "success"),
@@ -3040,27 +3021,6 @@ function SystemDetailPage() {
   const handleDisableServiceRestart = () => {
     setServiceRestartEnabled.mutate({ id: systemId, enabled: false }, {
       onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartDisabled"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissServiceRestartWarning = (problem: ServiceRestartScanProblem) => {
-    dismissServiceRestartWarning.mutate({ id: systemId, problem }, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartWarningDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissServiceRestartBanner = () => {
-    dismissServiceRestartBanner.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.serviceRestartNoticeDismissed"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleDismissOsLifecycleWarning = () => {
-    dismissOsLifecycleWarning.mutate(systemId, {
-      onSuccess: () => addToast(t("pages.systemDetail.toast.eolWarningDismissed"), "success"),
       onError: (err) => addToast(err.message, "danger"),
     });
   };
@@ -3089,12 +3049,10 @@ function SystemDetailPage() {
     if (!pendingDismissIssue) return;
     const issue = pendingDismissIssue;
     setPendingDismissIssue(null);
-    dismissPackageIssue.mutate(
-      { systemId, issueId: issue.id },
-      {
-        onSuccess: () => addToast(t("pages.systemDetail.toast.packageManagerWarningDismissed"), "success"),
-        onError: (err) => addToast(err.message, "danger"),
-      },
+    dismissBanner(
+      `package-issue:${issue.id}`,
+      t("pages.systemDetail.toast.packageManagerWarningDismissed"),
+      () => dismissPackageIssue.mutateAsync({ systemId, issueId: issue.id }),
     );
   };
 
@@ -3190,7 +3148,9 @@ function SystemDetailPage() {
   if (displayedOperationNoticeState && !operationNoticeDismissed) {
     banners.push({
       key: `operation:${operationId}`,
-      dismiss: operationId ? () => dismissOperationNotice(operationId) : undefined,
+      dismiss: operationId
+        ? () => dismissBanner(`operation:${operationId}`, t("pages.systemDetail.toast.bannerDismissed"), () => dismissOperationNotice(operationId))
+        : undefined,
       severity: displayedOperationNoticeState.kind.endsWith("_failed") ? "danger" : "warning",
       content: (
         <OperationNoticeBanner
@@ -3203,7 +3163,7 @@ function SystemDetailPage() {
   if (showHostKeyVerificationBanner && !isReadOnly) {
     banners.push({
       key: "host-key",
-      dismiss: () => dismissHostKeyBanner(hostKeyCheckId),
+      dismiss: () => dismissBanner("host-key", t("pages.systemDetail.toast.bannerDismissed"), () => dismissHostKeyBanner(hostKeyCheckId)),
       severity: "warning",
       content: (
         <HostKeyVerificationBanner
@@ -3215,18 +3175,15 @@ function SystemDetailPage() {
   }
   for (const issue of visiblePackageIssues) {
     const busy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue;
-    const dismissing = dismissingPackageIssue && dismissPackageIssue.variables?.issueId === issue.id;
     banners.push({
       key: `package-issue:${issue.id}`,
-      dismiss: isReadOnly ? undefined : () => dismissPackageIssue.mutateAsync({ systemId, issueId: issue.id }),
-      dismissIndividually: () => setPendingDismissIssue(issue),
+      dismiss: isReadOnly ? undefined : () => setPendingDismissIssue(issue),
       dismissDisabled: busy,
-      dismissing,
       severity: "warning",
       content: (
         <PackageManagerIssueBanner
           issues={[issue]}
-          busy={busy || dismissing}
+          busy={busy}
           solvingIssueId={solvePackageIssue.isPending ? solvePackageIssue.variables?.issueId ?? null : null}
           onSolve={isReadOnly || systemReadOnly ? undefined : setPendingSolveIssue}
         />
@@ -3236,9 +3193,11 @@ function SystemDetailPage() {
   if (showOsLifecycleBanner) {
     banners.push({
       key: "os-lifecycle",
-      dismiss: isReadOnly ? undefined : () => dismissOsLifecycleWarning.mutateAsync(systemId),
-      dismissIndividually: handleDismissOsLifecycleWarning,
-      dismissing: dismissingOsLifecycleWarning,
+      dismiss: isReadOnly ? undefined : () => dismissBanner(
+        "os-lifecycle",
+        t("pages.systemDetail.toast.eolWarningDismissed"),
+        () => dismissOsLifecycleWarning.mutateAsync(systemId),
+      ),
       severity: system.osLifecycleStatus === "eol" ? "danger" : "warning",
       content: (
         <OsLifecycleWarningBanner
@@ -3263,10 +3222,12 @@ function SystemDetailPage() {
   if (showPostUpgradePendingBanner) {
     banners.push({
       key: "post-upgrade-pending",
-      dismiss: isReadOnly ? undefined : () => dismissPostUpgradePending.mutateAsync(systemId),
-      dismissIndividually: handleDismissPostUpgradePending,
+      dismiss: isReadOnly ? undefined : () => dismissBanner(
+        "post-upgrade-pending",
+        t("pages.systemDetail.toast.postUpgradeWarningDismissed"),
+        () => dismissPostUpgradePending.mutateAsync(systemId),
+      ),
       dismissDisabled: upgradeActionsBusy,
-      dismissing: dismissPostUpgradePending.isPending,
       severity: "warning",
       content: (
         <BannerContent
@@ -3275,7 +3236,7 @@ function SystemDetailPage() {
           actions={!isReadOnly && !systemReadOnly && system.upgradeScripts?.post && (
             <button
               onClick={handleRunPostUpgradeScript}
-              disabled={upgradeActionsBusy || dismissPostUpgradePending.isPending}
+              disabled={upgradeActionsBusy}
               className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {t("pages.systemDetail.runPostUpgradeScript")}
@@ -3291,10 +3252,8 @@ function SystemDetailPage() {
     const busy = rebooting || restartingServices || upgrading || autoremoving || checking || repairingPackageIssue;
     banners.push({
       key: "reboot",
-      dismiss: isReadOnly ? undefined : () => dismissNeedsReboot.mutateAsync(systemId),
-      dismissIndividually: () => setShowDismissNeedsRebootConfirm(true),
+      dismiss: isReadOnly ? undefined : () => setShowDismissNeedsRebootConfirm(true),
       dismissDisabled: busy,
-      dismissing: dismissingNeedsReboot,
       severity: "warning",
       content: (
         <BannerContent
@@ -3303,7 +3262,7 @@ function SystemDetailPage() {
           actions={!isReadOnly && !systemReadOnly && (
             <button
               onClick={() => setShowRebootConfirm(true)}
-              disabled={busy || dismissingNeedsReboot}
+              disabled={busy}
               className="px-3 py-1 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {rebooting ? (
@@ -3326,16 +3285,18 @@ function SystemDetailPage() {
   if (serviceRestartWarning && !isReadOnly) {
     banners.push({
       key: "service-restart-warning",
-      dismiss: () => dismissServiceRestartWarning.mutateAsync({ id: systemId, problem: serviceRestartWarning }),
-      dismissIndividually: () => handleDismissServiceRestartWarning(serviceRestartWarning),
+      dismiss: () => dismissBanner(
+        "service-restart-warning",
+        t("pages.systemDetail.toast.serviceRestartWarningDismissed"),
+        () => dismissServiceRestartWarning.mutateAsync({ id: systemId, problem: serviceRestartWarning }),
+      ),
       dismissDisabled: setServiceRestartEnabled.isPending,
-      dismissing: dismissServiceRestartWarning.isPending,
       severity: "warning",
       content: (
         <ServiceRestartWarningBanner
           problem={serviceRestartWarning}
           systemName={system.name}
-          busy={serviceRestartWarningBusy}
+          busy={setServiceRestartEnabled.isPending}
           onOpenSudoers={() => setSystemAction({ kind: "sudoers", system })}
           onDisable={handleDisableServiceRestart}
         />
@@ -3345,7 +3306,7 @@ function SystemDetailPage() {
   if (serviceRestartPanelSeverity && serviceRestartSignature !== dismissedServiceRestart) {
     banners.push({
       key: "service-restart",
-      dismiss: () => dismissServiceRestartPanel(serviceRestartSignature),
+      dismiss: () => dismissBanner("service-restart", t("pages.systemDetail.toast.bannerDismissed"), () => dismissServiceRestartPanel(serviceRestartSignature)),
       severity: serviceRestartPanelSeverity,
       neutral: serviceRestartPanelSeverity === "info",
       content: (
@@ -3361,7 +3322,7 @@ function SystemDetailPage() {
   if (systemReadOnly && !dismissedReadOnlyNote) {
     banners.push({
       key: "read-only",
-      dismiss: () => dismissReadOnlyNote("1"),
+      dismiss: () => dismissBanner("read-only", t("pages.systemDetail.toast.bannerDismissed"), () => dismissReadOnlyNote("1")),
       severity: "info",
       neutral: true,
       content: (
@@ -3374,9 +3335,11 @@ function SystemDetailPage() {
   if (showRootUserBanner && !isReadOnly) {
     banners.push({
       key: "root-user",
-      dismiss: () => dismissRootUserBanner.mutateAsync(systemId),
-      dismissIndividually: handleDismissRootUserBanner,
-      dismissing: dismissingRootUserBanner,
+      dismiss: () => dismissBanner(
+        "root-user",
+        t("pages.systemDetail.toast.rootUserNoticeDismissed"),
+        () => dismissRootUserBanner.mutateAsync(systemId),
+      ),
       severity: "info",
       content: (
         <RootUserInfoBanner
@@ -3389,29 +3352,21 @@ function SystemDetailPage() {
   if (showServiceRestartBanner && !isReadOnly) {
     banners.push({
       key: "service-restart-detection",
-      dismiss: () => dismissServiceRestartBanner.mutateAsync(systemId),
-      dismissIndividually: handleDismissServiceRestartBanner,
+      dismiss: () => dismissBanner(
+        "service-restart-detection",
+        t("pages.systemDetail.toast.serviceRestartNoticeDismissed"),
+        () => dismissServiceRestartBanner.mutateAsync(systemId),
+      ),
       dismissDisabled: setServiceRestartEnabled.isPending,
-      dismissing: dismissServiceRestartBanner.isPending,
       severity: "info",
       content: (
         <ServiceRestartDetectionBanner
-          busy={serviceRestartBannerBusy}
+          busy={setServiceRestartEnabled.isPending}
           onEnable={handleEnableServiceRestart}
         />
       ),
     });
   }
-
-  const handleDismissAllBanners = async () => {
-    setShowDismissAllConfirm(false);
-    setDismissingAll(true);
-    const results = await Promise.allSettled(banners.map(async (banner) => banner.dismiss?.()));
-    setDismissingAll(false);
-    const failure = results.find((result) => result.status === "rejected");
-    if (failure) addToast((failure.reason as Error).message, "danger");
-    else addToast(t("pages.systemDetail.toast.bannersDismissed"), "success");
-  };
 
   return (
     <Layout
@@ -3648,12 +3603,7 @@ function SystemDetailPage() {
         />
       </div>
 
-      <BannerStack
-        banners={banners}
-        dismissAllDisabled={dismissingAll || upgradeActionsBusy}
-        // Read-only users only dismiss banners in their own browser, so there is nothing to confirm.
-        onDismissAll={isReadOnly ? handleDismissAllBanners : () => setShowDismissAllConfirm(true)}
-      />
+      <BannerStack banners={banners.filter((banner) => !dismissedBannerKeys.includes(banner.key))} />
 
       {/* Available updates */}
       <AvailableUpdatesSection
@@ -3808,21 +3758,12 @@ function SystemDetailPage() {
         loading={cancelOperation.isPending}
       />
       <ConfirmDialog
-        open={showDismissAllConfirm}
-        onClose={() => setShowDismissAllConfirm(false)}
-        onConfirm={handleDismissAllBanners}
-        title={t("pages.systemDetail.dismissAllBanners")}
-        message={t("pages.systemDetail.dismissAllBannersMessage", { systemName: system.name })}
-        confirmLabel={t("components.bannerStack.dismissAll")}
-      />
-      <ConfirmDialog
         open={showDismissNeedsRebootConfirm}
         onClose={() => setShowDismissNeedsRebootConfirm(false)}
         onConfirm={handleDismissNeedsReboot}
         title={t("pages.systemDetail.dismissRebootWarning")}
         message={t("pages.systemDetail.dismissRebootWarningMessage", { systemName: system.name })}
         confirmLabel={t("pages.systemDetail.dismissWarning")}
-        loading={dismissingNeedsReboot}
       />
       <ConfirmDialog
         open={pendingSolveIssue !== null}
@@ -3854,7 +3795,6 @@ function SystemDetailPage() {
             : ""
         }
         confirmLabel={t("pages.systemDetail.dismissWarning")}
-        loading={dismissingPackageIssue}
       />
       <ConfirmDialog
         open={pendingHideUpdate !== null}

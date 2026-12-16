@@ -8,14 +8,11 @@ export interface StackedBanner {
   severity: BannerSeverity;
   /** Grey instead of the severity's color, for a plain note. */
   neutral?: boolean;
-  /** Drawn inside the stack's box. Needs a BannerContent, which shows the dismiss button. */
+  /** Drawn inside the stack's box. Needs a BannerContent, which shows a lone banner's dismiss button. */
   content: ReactNode;
   /** Omit when this user may not dismiss the banner. */
-  dismiss?: () => unknown;
-  /** Individual dismissals can have their own confirmation and success message. */
-  dismissIndividually?: () => void;
+  dismiss?: () => void;
   dismissDisabled?: boolean;
-  dismissing?: boolean;
 }
 
 export interface BannerSelection {
@@ -53,7 +50,7 @@ export function getShownBannerIndex(keys: string[], selection: BannerSelection |
   return index >= 0 ? index : Math.max(0, Math.min(selection.index, keys.length - 1));
 }
 
-/** The dismiss button of the banner around it, which BannerContent lines up with its own buttons. */
+/** A lone banner's dismiss button, which BannerContent lines up with its own buttons. */
 const DismissButtonContext = createContext<ReactNode>(null);
 
 /** Icon, title, text and buttons of one banner. */
@@ -84,7 +81,12 @@ export function BannerContent({
             {children}
           </div>
         </div>
-        {actions && <div className="flex flex-wrap gap-2 ps-8 sm:shrink-0 sm:ps-0">{actions}</div>}
+        {actions && (
+          // In their own row, the buttons end at the box's edge, below the dismiss button.
+          <div className={`flex flex-wrap justify-end gap-2 ps-8 sm:shrink-0 sm:ps-0 ${dismissButton ? "max-sm:-me-8" : ""}`}>
+            {actions}
+          </div>
+        )}
       </div>
       {dismissButton && (
         <div className={`-my-1 -me-2 shrink-0 self-start ${tall ? "" : "sm:self-center"}`}>{dismissButton}</div>
@@ -94,16 +96,7 @@ export function BannerContent({
 }
 
 /** A box that shows one banner at a time, with its controls inside. */
-export function BannerStack({
-  banners,
-  dismissAllDisabled,
-  onDismissAll,
-}: {
-  banners: StackedBanner[];
-  dismissAllDisabled?: boolean;
-  /** Offered when at least two banners can be dismissed. */
-  onDismissAll?: () => void;
-}) {
+export function BannerStack({ banners }: { banners: StackedBanner[] }) {
   const { t } = useI18n();
   const sorted = sortBannersBySeverity(banners);
   const keys = sorted.map((banner) => banner.key);
@@ -127,41 +120,32 @@ export function BannerStack({
 
   const shown = sorted[shownIndex];
   const multiple = sorted.length > 1;
-  const dismissible = sorted.filter((banner) => banner.dismiss);
+  const dismissButton = shown.dismiss && (
+    <StackButton
+      label={t("pages.systemDetail.dismiss")}
+      path="M6 18 18 6M6 6l12 12"
+      onClick={shown.dismiss}
+      disabled={shown.dismissDisabled}
+    />
+  );
 
   return (
     <div className={`mb-6 rounded-xl border ${TONES[shown.neutral ? "neutral" : shown.severity]}`}>
       {multiple && (
-        <div className="flex items-center gap-1 border-b border-current/15 px-2 py-1 text-xs">
+        <div className="flex items-center justify-end gap-1 border-b border-current/15 px-2 py-1 text-xs">
           <StackButton label={t("components.bannerStack.previous")} path="m15 6-6 6 6 6" onClick={() => move(-1)} />
           <span aria-live="polite" className="min-w-12 text-center tabular-nums">
             {t("components.bannerStack.position", { index: shownIndex + 1, count: sorted.length })}
           </span>
           <StackButton label={t("components.bannerStack.next")} path="m9 6 6 6-6 6" onClick={() => move(1)} />
-          {onDismissAll && dismissible.length > 1 && (
-            <button
-              type="button"
-              onClick={onDismissAll}
-              disabled={dismissAllDisabled || dismissible.some((banner) => banner.dismissing || banner.dismissDisabled)}
-              className="ms-auto h-7 rounded-lg px-2 font-medium transition-colors enabled:hover:bg-current/10 disabled:opacity-50"
-            >
-              {t("components.bannerStack.dismissAll")}
-            </button>
-          )}
+          {/* Keeps the arrows in place, so a click on "next" never lands on a dismiss button that just appeared. */}
+          {dismissButton ?? (sorted.some((banner) => banner.dismiss) && <span className="size-7" />)}
         </div>
       )}
       {/* Hidden banners stay mounted, so a selection made in one is kept. */}
       {sorted.map((banner, index) => (
         <div key={banner.key} hidden={index !== shownIndex}>
-          <DismissButtonContext value={banner.dismiss && (
-            <StackButton
-              label={t(banner.dismissing ? "pages.systemDetail.dismissing" : "pages.systemDetail.dismiss")}
-              path="M6 18 18 6M6 6l12 12"
-              onClick={banner.dismissIndividually ?? banner.dismiss}
-              disabled={banner.dismissDisabled || banner.dismissing}
-              busy={banner.dismissing}
-            />
-          )}>
+          <DismissButtonContext value={multiple ? null : dismissButton}>
             {banner.content}
           </DismissButtonContext>
         </div>
@@ -170,12 +154,11 @@ export function BannerStack({
   );
 }
 
-function StackButton({ label, path, onClick, disabled, busy }: {
+function StackButton({ label, path, onClick, disabled }: {
   label: string;
   path: string;
   onClick: () => void;
   disabled?: boolean;
-  busy?: boolean;
 }) {
   return (
     <button
@@ -186,11 +169,9 @@ function StackButton({ label, path, onClick, disabled, busy }: {
       title={label}
       className="grid size-7 place-items-center rounded-lg transition-colors enabled:hover:bg-current/10 disabled:opacity-50"
     >
-      {busy ? <span className="spinner spinner-sm" /> : (
-        <svg className="size-4 rtl:-scale-x-100" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={path} />
-        </svg>
-      )}
+      <svg className="size-4 rtl:-scale-x-100" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={path} />
+      </svg>
     </button>
   );
 }

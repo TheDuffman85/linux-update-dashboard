@@ -1032,12 +1032,15 @@ export function useSetServiceRestartEnabled() {
   });
 }
 
+// The page saves banner dismissals late, so they can be undone. `keepalive` lets
+// one that is saved while the page closes still reach the server.
 export function useDismissServiceRestartWarning() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, problem }: { id: number; problem: ServiceRestartScanProblem }) =>
       apiFetch<{ status: string }>(`/systems/${id}/dismiss-service-restart-warning`, {
         method: "POST",
+        keepalive: true,
         body: JSON.stringify({ problem }),
       }),
     onSuccess: async (_data, { id }) => {
@@ -1050,7 +1053,7 @@ export function useDismissServiceRestartBanner() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) =>
-      apiFetch<{ status: string }>(`/systems/${id}/dismiss-service-restart-banner`, { method: "POST" }),
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-service-restart-banner`, { method: "POST", keepalive: true }),
     onSuccess: async (_data, id) => {
       await qc.invalidateQueries({ queryKey: ["system", id] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
@@ -1078,7 +1081,7 @@ export function useDismissNeedsReboot() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) =>
-      apiFetch<{ status: string }>(`/systems/${id}/dismiss-needs-reboot`, { method: "POST" }),
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-needs-reboot`, { method: "POST", keepalive: true }),
     onSuccess: async (_data, id) => {
       await qc.invalidateQueries({ queryKey: ["system", id] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
@@ -1134,7 +1137,7 @@ export function useDismissPostUpgradePending() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) =>
-      apiFetch<{ status: string }>(`/systems/${id}/dismiss-post-upgrade-pending`, { method: "POST" }),
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-post-upgrade-pending`, { method: "POST", keepalive: true }),
     onSuccess: async (_data, id) => {
       await qc.invalidateQueries({ queryKey: ["system", id] });
     },
@@ -1145,7 +1148,7 @@ export function useDismissRootUserBanner() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) =>
-      apiFetch<{ status: string }>(`/systems/${id}/dismiss-root-user-banner`, { method: "POST" }),
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-root-user-banner`, { method: "POST", keepalive: true }),
     onSuccess: async (_data, id) => {
       await qc.invalidateQueries({ queryKey: ["system", id] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
@@ -1157,7 +1160,7 @@ export function useDismissOsLifecycleWarning() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) =>
-      apiFetch<{ status: string }>(`/systems/${id}/dismiss-os-lifecycle-warning`, { method: "POST" }),
+      apiFetch<{ status: string }>(`/systems/${id}/dismiss-os-lifecycle-warning`, { method: "POST", keepalive: true }),
     onSuccess: async (_data, id) => {
       await qc.invalidateQueries({ queryKey: ["system", id] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
@@ -1191,7 +1194,7 @@ export function useDismissPackageIssue() {
     mutationFn: ({ systemId, issueId }: { systemId: number; issueId: number }) =>
       apiFetch<{ status: string }>(
         `/systems/${systemId}/package-issues/${issueId}/dismiss`,
-        { method: "POST" },
+        { method: "POST", keepalive: true },
       ),
     onSuccess: async (_data, vars) => {
       await qc.invalidateQueries({ queryKey: ["system", vars.systemId] });
