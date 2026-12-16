@@ -2615,6 +2615,21 @@ export default function SystemDetail() {
   return <SystemDetailPage key={id} />;
 }
 
+/** An upgrade button's label; phones show an arrow and the number of packages instead. */
+function UpgradeLabel({ label, count }: { label: string; count: number }) {
+  return (
+    <>
+      <span className="flex items-center gap-1.5 sm:hidden" aria-hidden="true">
+        <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2">
+          <path d="M12 20V4m-7 7 7-7 7 7" />
+        </svg>
+        {count}
+      </span>
+      <span className="max-sm:sr-only">{label}</span>
+    </>
+  );
+}
+
 function SystemDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -3119,28 +3134,37 @@ function SystemDetailPage() {
     });
   };
 
-  const renderRunningCancelAction = (label: string, className: string) => (
-    <button
-      type="button"
-      onClick={() => setShowCancelConfirm(true)}
-      disabled={!operationCancellable}
-      className={className}
-      aria-label={t("pages.systemDetail.cancelAction", { action: label.replace("...", "") })}
-    >
-      <span className="flex items-center justify-center gap-1.5">
-        <span className="spinner spinner-sm" />
-        <span>{activeOp?.cancelRequested || cancelOperation.isPending ? t("pages.systemDetail.cancelling") : label}</span>
-        <span className="mx-0.5 h-4 w-px bg-current opacity-25" aria-hidden="true" />
-        <svg className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.4} d="M6 18L18 6M6 6l12 12" />
-        </svg>
-      </span>
-    </button>
+  const upgradeCount = hasSelectedPackages ? packageSelectionState.selectedCount : system.updateCount;
+  const upgradeLabel = t(
+    hasSelectedPackages ? "pages.systemDetail.upgradeSelectedCount" : "pages.systemDetail.upgradeAllCount",
+    { count: upgradeCount },
   );
+  const renderRunningCancelAction = (label: string, className: string) => {
+    const cancelLabel = t("pages.systemDetail.cancelAction", { action: label.replace("...", "") });
+    return (
+      <button
+        type="button"
+        onClick={() => setShowCancelConfirm(true)}
+        disabled={!operationCancellable}
+        className={className}
+        title={cancelLabel}
+        aria-label={cancelLabel}
+      >
+        <span className="flex items-center justify-center gap-1.5">
+          <span className="spinner spinner-sm" />
+          <span className="max-sm:sr-only">{activeOp?.cancelRequested || cancelOperation.isPending ? t("pages.systemDetail.cancelling") : label}</span>
+          <span className="mx-0.5 h-4 w-px bg-current opacity-25" aria-hidden="true" />
+          <svg className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.4} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </span>
+      </button>
+    );
+  };
   const checkingCancelClass =
-    "px-3 py-1.5 text-sm rounded-lg border border-border hover:border-red-300 dark:hover:border-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50 min-w-32";
+    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-border hover:border-red-600 hover:bg-red-600 hover:text-white transition-colors disabled:opacity-50 sm:min-w-32";
   const upgradeCancelClass =
-    "px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-40";
+    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-40";
 
   // Only one banner is visible at a time. The stack shows the most severe first;
   // within the same severity they keep the order in which they are added here.
@@ -3386,11 +3410,13 @@ function SystemDetailPage() {
           <CustomLinksMenu system={system} />
         </div>
       }
+      onBack={() => navigate(-1)}
       actions={
+        // Phones show symbols instead of labels, so all buttons fit in one row below the title.
         <div className="flex items-center gap-2 flex-wrap justify-end">
           <button
             onClick={() => navigate(-1)}
-            className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors flex items-center gap-1.5"
+            className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors flex items-center gap-1.5 max-md:hidden"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -3406,14 +3432,17 @@ function SystemDetailPage() {
             <button
               onClick={handleCheck}
               disabled={checking || upgrading || autoremoving || rebooting || restartingServices || repairingPackageIssue || runningCustomAction}
-              className="px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 min-w-24"
+              title={t(checking ? "common.checking" : "pages.systemDetail.refresh")}
+              className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 sm:min-w-24"
             >
               {checking ? (
-              <span className="flex items-center gap-1.5">
                 <span className="spinner spinner-sm" />
-                {t("common.checking")}
-              </span>
-              ) : t("pages.systemDetail.refresh")}
+              ) : (
+                <svg className="size-4 sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
+                  <path d="M3 11a9 9 0 0 1 16-5l2 3M21 3v6h-6M21 13a9 9 0 0 1-16 5l-2-3M3 21v-6h6" />
+                </svg>
+              )}
+              <span className="max-sm:sr-only">{t(checking ? "common.checking" : "pages.systemDetail.refresh")}</span>
             </button>
           )}
           {showUpgradeActions && (
@@ -3441,15 +3470,15 @@ function SystemDetailPage() {
                       ? setShowUpgradeSelectedConfirm(true)
                       : setShowUpgradeConfirm(true)}
                     disabled={upgradeActionsBusy || (!hasSelectedPackages && system.updateCount === 0)}
-                    className="px-3 py-1.5 text-sm rounded-l-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-32"
+                    title={upgradeLabel}
+                    className="px-2 sm:px-3 py-1.5 text-sm rounded-l-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-32"
                   >
-                    {hasSelectedPackages
-                      ? t("pages.systemDetail.upgradeSelectedCount", { count: packageSelectionState.selectedCount })
-                      : t("pages.systemDetail.upgradeAllCount", { count: system.updateCount })}
+                    <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
                   </button>
                   <button
                     onClick={() => setShowUpgradeDropdown((v) => !v)}
                     disabled={upgradeActionsBusy}
+                    title={t("pages.systemDetail.showMaintenanceActions")}
                     aria-label={t("pages.systemDetail.showMaintenanceActions")}
                     className="px-1.5 py-1.5 text-sm rounded-r-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 border-l border-blue-500"
                   >
@@ -3527,18 +3556,20 @@ function SystemDetailPage() {
               <button
                 onClick={() => setShowUpgradeSelectedConfirm(true)}
                 disabled={upgradeActionsBusy}
-                className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
+                title={upgradeLabel}
+                className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-36"
               >
-                {t("pages.systemDetail.upgradeSelectedCount", { count: packageSelectionState.selectedCount })}
+                <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
               </button>
             ) : (
               showUpgradeAllButton && (
                 <button
                   onClick={() => setShowUpgradeConfirm(true)}
                   disabled={upgradeActionsBusy}
-                  className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap min-w-36"
+                  title={upgradeLabel}
+                  className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-36"
                 >
-                  {t("pages.systemDetail.upgradeAllCount", { count: system.updateCount })}
+                  <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
                 </button>
               )
             )
