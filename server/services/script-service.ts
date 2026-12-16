@@ -3072,8 +3072,8 @@ function withConfigDefaults(
     ? config as Record<string, unknown>
     : {};
   const builtinDefaults: Record<string, Record<string, unknown>> = {
-    docker: { watchtowerEnabled: false, watchtowerMinImageAgeDays: 0 },
-    podman: { watchtowerEnabled: false, watchtowerMinImageAgeDays: 0 },
+    docker: { watchtowerEnabled: false, watchtowerMinImageAgeHours: 0 },
+    podman: { watchtowerEnabled: false, watchtowerMinImageAgeHours: 0 },
     apt: {
       defaultUpgradeMode: "upgrade",
     },

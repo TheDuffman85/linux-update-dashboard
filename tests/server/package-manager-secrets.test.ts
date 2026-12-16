@@ -186,7 +186,7 @@ describe("package manager secrets", () => {
       return "$exit_code"
     }`;
     for (const exitCode of [0, 17]) {
-      const command = watchtowerCommand(engine, "all", { watchtowerEnabled: true, watchtowerMinImageAgeDays: 2 });
+      const command = watchtowerCommand(engine, "all", { watchtowerEnabled: true, watchtowerMinImageAgeHours: 48 });
       const script = input.preamble() + stub + "\n" + command.replace(/^test -S .*$/m, "");
       expect(script).not.toContain(auth);
       expect(script).not.toContain(TOKEN);

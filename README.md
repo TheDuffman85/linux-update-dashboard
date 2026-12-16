@@ -453,7 +453,7 @@ The dashboard sends the assigned logins over SSH during checks and upgrades. It 
 
 Pending updates show the image reference below the container name, and image IDs as versions because the image tag can stay the same. **Upgrade selected** targets container names. If another manager has a pending update with the same name, the dashboard rejects the ambiguous selection. **Upgrade all**, including scheduled runs, applies to the full Watchtower scope. Upgrades can recreate containers and their dependents. Review [Podman recreation limits](https://watchtower.nickfedor.com/configuration/docker-connection/#recreating-containers-on-podman) before enabling updates.
 
-To hold back new images, set **Minimum image age (days)** below **Use Watchtower**. There is no minimum by default. Checks then leave out updates whose image is younger, and upgrades do not install them. Scheduled upgrades follow the same rule.
+To hold back new images, set **Minimum image age (hours)** below **Use Watchtower**. There is no minimum by default. Checks then leave out updates whose image is younger, and upgrades do not install them. Scheduled upgrades follow the same rule.
 
 - The age counts from the image's build date, not from when it was pushed. An image without a build date is held back, and the check shows a warning.
 - The minimum also delays security fixes.

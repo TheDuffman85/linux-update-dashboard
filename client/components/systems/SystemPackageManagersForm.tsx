@@ -24,7 +24,7 @@ import {
 import { useSettingsResponse } from "../../lib/settings";
 import { useDetectSystemPackageManagers, type System } from "../../lib/systems";
 import { useI18n } from "../../lib/i18n";
-import { isContainerEngine, MAX_IMAGE_AGE_DAYS, type ContainerDetectionWarning } from "../../../shared/containers";
+import { isContainerEngine, MAX_IMAGE_AGE_HOURS, type ContainerDetectionWarning } from "../../../shared/containers";
 import { usesPinnedUpdates } from "../../../shared/pinned-updates";
 
 export interface SystemPackageManagersData {
@@ -497,13 +497,13 @@ export function SystemPackageManagersForm({
                       <input
                         type="number"
                         min={0}
-                        max={MAX_IMAGE_AGE_DAYS}
+                        max={MAX_IMAGE_AGE_HOURS}
                         step={1}
                         placeholder="0"
-                        value={pkgManagerConfigs[manager]?.watchtowerMinImageAgeDays ?? ""}
+                        value={pkgManagerConfigs[manager]?.watchtowerMinImageAgeHours ?? ""}
                         onChange={event => setManagerConfig(manager, {
                           ...pkgManagerConfigs[manager],
-                          watchtowerMinImageAgeDays: event.target.value === "" ? undefined : Number(event.target.value),
+                          watchtowerMinImageAgeHours: event.target.value === "" ? undefined : Number(event.target.value),
                         })}
                         className={`${inputClass} mt-1 max-w-32`}
                       />

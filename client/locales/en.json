@@ -215,7 +215,7 @@
   "components.systemForm.watchtowerRequired": "Required to check for and install container updates.",
   "components.systemForm.watchtowerOff": "Without Watchtower, update checks and upgrades don’t work for these containers. The dashboard only lists running and stopped containers.",
   "components.systemForm.watchtowerPull": "The dashboard runs Watchtower temporarily for each check and upgrade. If this image is not on the system yet, it is pulled from its registry.",
-  "components.systemForm.watchtowerMinImageAge": "Minimum image age (days)",
+  "components.systemForm.watchtowerMinImageAge": "Minimum image age (hours)",
   "components.systemForm.watchtowerMinImageAgeDescription": "Updates wait until the new image is this old, counted from its build date. This also delays security fixes. Leave empty for no minimum.",
   "components.systemForm.registryCredentials": "Registry credentials",
   "components.systemForm.registryHint": "Use a username and password for each registry. If the registry accepts an access token with any username, a Secret with the token is enough. Watchtower receives these credentials on this system during checks and upgrades. Use docker.io for Docker Hub.",

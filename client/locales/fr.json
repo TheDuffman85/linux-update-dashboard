@@ -215,7 +215,7 @@
   "components.systemForm.watchtowerRequired": "Nécessaire pour rechercher et installer les mises à jour des conteneurs.",
   "components.systemForm.watchtowerOff": "Sans Watchtower, la recherche et l’installation des mises à jour ne fonctionnent pas pour ces conteneurs. Le tableau de bord liste uniquement les conteneurs actifs et arrêtés.",
   "components.systemForm.watchtowerPull": "Le tableau de bord lance temporairement Watchtower pour chaque vérification et chaque mise à jour. Si cette image n’est pas encore sur le système, elle est téléchargée depuis son registre.",
-  "components.systemForm.watchtowerMinImageAge": "Âge minimal de l’image (jours)",
+  "components.systemForm.watchtowerMinImageAge": "Âge minimal de l’image (heures)",
   "components.systemForm.watchtowerMinImageAgeDescription": "Les mises à jour attendent que la nouvelle image ait cet âge, compté depuis sa date de build. Cela retarde aussi les correctifs de sécurité. Laissez vide pour ne pas fixer de minimum.",
   "components.systemForm.registryCredentials": "Identifiants des registres",
   "components.systemForm.registryHint": "Utilisez un nom d’utilisateur et un mot de passe par registre. Si le registre accepte un jeton d’accès avec n’importe quel nom d’utilisateur, un Secret contenant le jeton suffit. Watchtower reçoit ces identifiants sur ce système lors des vérifications et des mises à jour. Pour Docker Hub, utilisez docker.io.",

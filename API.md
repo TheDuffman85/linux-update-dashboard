@@ -247,7 +247,7 @@ the field to keep the current ones. Plaintext values for secret entries are reje
 `pkgManagerConfigs`. System responses include `pkgManagerSecretRefs` as
 credential IDs only.
 
-Docker and Podman each accept the boolean `watchtowerEnabled` in `pkgManagerConfigs`. It defaults to `false` for inventory only. For example, `"pkgManagerConfigs": {"docker": {"watchtowerEnabled": true}}` enables on-demand image checks and upgrades for Docker. Both also accept `watchtowerMinImageAgeDays`, a whole number from 0 to 3650. Updates whose image was built fewer days ago are not offered or installed. If it is omitted or `0`, there is no minimum, and `0` is not stored. See [Docker and Podman](README.md#docker-and-podman).
+Docker and Podman each accept the boolean `watchtowerEnabled` in `pkgManagerConfigs`. It defaults to `false` for inventory only. For example, `"pkgManagerConfigs": {"docker": {"watchtowerEnabled": true}}` enables on-demand image checks and upgrades for Docker. Both also accept `watchtowerMinImageAgeHours`, a whole number from 0 to 87600. Updates whose image was built fewer hours ago are not offered or installed. If it is omitted or `0`, there is no minimum, and `0` is not stored. See [Docker and Podman](README.md#docker-and-podman).
 
 ## Dashboard Groups
 
