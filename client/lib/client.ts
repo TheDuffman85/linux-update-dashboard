@@ -1,6 +1,9 @@
+import { SESSION_ROLE_HEADER } from "../../shared/session-role";
+
 const BASE_URL = "/api";
 const CSRF_COOKIE = "ludash_csrf";
 const CSRF_HEADER = "X-CSRF-Token";
+export const AUTH_STATUS_PATH = "/auth/status";
 
 function getCookie(name: string): string | null {
   if (typeof document === "undefined") return null;
@@ -26,6 +29,29 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+
+/** What an API response reveals about the session it was sent with. */
+export interface SessionHint {
+  /** Answered with 401: the session may have ended, but a wrong password does this too. */
+  unauthorized: boolean;
+  /** The session's current role, or null when the response does not state it. */
+  role: string | null;
+}
+
+type SessionHintListener = (hint: SessionHint) => void;
+const sessionHintListeners = new Set<SessionHintListener>();
+
+/**
+ * Calls `listener` for every API response, so a session that ended or changed its role
+ * elsewhere is noticed. The sign-in status check itself is not reported, so reacting
+ * with that check cannot repeat itself.
+ */
+export function onSessionHint(listener: SessionHintListener): () => void {
+  sessionHintListeners.add(listener);
+  return () => {
+    sessionHintListeners.delete(listener);
+  };
 }
 
 export async function apiFetch<T>(
@@ -62,6 +88,14 @@ export async function apiRequest(
     credentials: "include",
     headers,
   });
+
+  if (path !== AUTH_STATUS_PATH && sessionHintListeners.size > 0) {
+    const hint = {
+      unauthorized: res.status === 401,
+      role: res.headers.get(SESSION_ROLE_HEADER),
+    };
+    for (const listener of [...sessionHintListeners]) listener(hint);
+  }
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));

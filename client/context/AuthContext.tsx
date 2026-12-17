@@ -8,7 +8,13 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ApiError, apiFetch } from "../lib/client";
+import {
+  ApiError,
+  AUTH_STATUS_PATH,
+  apiFetch,
+  onSessionHint,
+  type SessionHint,
+} from "../lib/client";
 import {
   setOidcAutoLoginRetried,
   setOidcAutoLoginSuppressed,
@@ -59,6 +65,11 @@ export function isHardAuthRefreshFailure(error: unknown): boolean {
   );
 }
 
+/** Whether a response suggests the session ended or its role differs from the loaded one. */
+export function isSessionOutdated(hint: SessionHint, role: UserRole | undefined): boolean {
+  return hint.unauthorized || (hint.role !== null && hint.role !== role);
+}
+
 export function getRecoverableAuthRefreshState(state: AuthState): AuthState {
   return {
     ...state,
@@ -97,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         passkeysAvailable: boolean;
         hasPassword: boolean;
         totpEnabled: boolean;
-      }>("/auth/status");
+      }>(AUTH_STATUS_PATH);
 
       setState({
         user: data.authenticated ? data.user : null,
@@ -143,19 +154,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [signedIn]);
 
+  // A session can end or change its role while the page is open, for example by a
+  // password change or an SSO sign-in on another device. Without this check, pages
+  // would keep loading data in vain or show controls that no longer match the role.
+  const role = state.user?.role;
+  useEffect(() => {
+    if (!signedIn) return;
+    let checking = false;
+    return onSessionHint((hint) => {
+      if (checking || !isSessionOutdated(hint, role)) return;
+      checking = true;
+      void refresh().finally(() => {
+        checking = false;
+      });
+    });
+  }, [refresh, role, signedIn]);
+
   // Cached responses hold per-user data such as preferences and passkeys, so
-  // they must not carry over to the next account.
+  // they must not carry over to the next account. They also depend on the role.
   const queryClient = useQueryClient();
   const userId = state.user?.userId ?? null;
-  const cachedUserId = useRef(userId);
+  const cachedFor = useRef({ userId, role });
   useEffect(() => {
-    const previousUserId = cachedUserId.current;
-    cachedUserId.current = userId;
+    const previous = cachedFor.current;
+    cachedFor.current = { userId, role };
     // Signing out already cleared the cache, so signing in needs no reset.
-    if (previousUserId !== null && previousUserId !== userId) {
+    if (previous.userId === null) return;
+    if (previous.userId !== userId) {
       void queryClient.resetQueries();
+    } else if (previous.role !== role) {
+      // The same account keeps its page: what is shown reloads in place.
+      queryClient.removeQueries({ type: "inactive" });
+      void queryClient.invalidateQueries();
     }
-  }, [queryClient, userId]);
+  }, [queryClient, role, userId]);
 
   const login = async (
     username: string,

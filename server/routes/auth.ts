@@ -262,7 +262,9 @@ function upsertOidcUser(params: {
       authProvider: "oidc",
       oidcIssuer: params.issuer,
       oidcSubject: params.subject,
-      sessionVersion: user.sessionVersion + 1,
+      // Sessions on other devices stay signed in and follow the new role, which is
+      // read on every request. Only claiming an account without an identity ends them.
+      ...(user.oidcSubject ? {} : { sessionVersion: user.sessionVersion + 1 }),
     })
     .where(eq(users.id, user.id))
     .run();
@@ -1539,7 +1541,8 @@ auth.get("/oidc/callback", async (c) => {
       return c.redirect(oidcLoginErrorUrl(c, "oidc_unauthorized"));
     }
 
-    // Signing in again ends the identity's earlier sessions (see upsertOidcUser).
+    // This browser's streams follow its new session; ones that were ended, for
+    // example by merging or claiming an account, close.
     await closeEndedStreams(
       getSessionToken(c),
       await createSession(c, user.id, user.username, "oidc", {

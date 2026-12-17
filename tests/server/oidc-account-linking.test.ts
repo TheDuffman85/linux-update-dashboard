@@ -445,15 +445,17 @@ describe("linking local and SSO sign-in", () => {
       expect(await me(local)).toMatchObject({ role: "read-only" });
     });
 
-    test("a new SSO sign-in ends earlier SSO sessions only", async () => {
+    test("a new SSO sign-in keeps SSO sessions on other devices, with the new role", async () => {
       const local = await linkedAdmin();
       const first = browser();
-      await ssoSignIn(first, identity());
-      expect(await me(first)).not.toBeNull();
+      await ssoSignIn(first, identity({ role: "admin" }));
+      expect(await me(first)).toMatchObject({ role: "admin" });
 
-      await ssoSignIn(browser(), identity());
-      expect(await me(first)).toBeNull();
-      expect(await me(local)).not.toBeNull();
+      const second = browser();
+      await ssoSignIn(second, identity({ role: "read-only" }));
+      expect(await me(second)).toMatchObject({ role: "read-only" });
+      expect(await me(first)).toMatchObject({ role: "read-only" });
+      expect(await me(local)).toMatchObject({ role: "admin" });
     });
 
     test("denial ends SSO sessions and keeps local sign-in", async () => {
@@ -768,7 +770,8 @@ describe("linking local and SSO sign-in", () => {
       await ssoSignIn(browser(), identity({ role: "read-only" }));
       expect(await validateToken(token)).toMatchObject({ role: "read-only", permissions: [] });
       expect(await validateToken("ludash_local")).toMatchObject({ role: "admin", permissions: WRITE_PERMISSIONS });
-      expect((await sso.request(`/api/tokens/${id}`)).status).toBe(401);
+      // The earlier SSO session stays signed in, but is demoted too.
+      expect((await sso.request(`/api/tokens/${id}`)).status).toBe(403);
     });
 
     test("a local session sees all of the account's tokens", async () => {

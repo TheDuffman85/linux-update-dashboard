@@ -14,6 +14,7 @@ import settingsRoutes from "../../server/routes/settings";
 import { initSession } from "../../server/auth/session";
 import { hashToken } from "../../server/auth/api-token";
 import { initEncryptor } from "../../server/security";
+import { SESSION_ROLE_HEADER } from "../../shared/session-role";
 import {
   getOidcPolicy,
   parseOidcScope,
@@ -211,6 +212,19 @@ describe("read-only enforcement", () => {
     });
     expect(put.status).toBe(403);
     expect(readSetting("oidc_unmatched_role")).toBe("deny");
+  });
+
+  test("responses state the session's current role, also when access is denied", async () => {
+    const cookie = await sessionCookie(viewerId, "viewer");
+    const roleOf = async (path: string) =>
+      (await app.request(path, { headers: { cookie } })).headers.get(SESSION_ROLE_HEADER);
+    expect(await roleOf("/api/systems")).toBe("read-only");
+    expect(await roleOf("/api/credentials")).toBe("read-only");
+
+    getDb().update(users).set({ role: "admin" }).where(eq(users.id, viewerId)).run();
+    expect(await roleOf("/api/systems")).toBe("admin");
+
+    expect((await app.request("/api/systems")).headers.get(SESSION_ROLE_HEADER)).toBeNull();
   });
 
   test("admin sessions keep full access", async () => {

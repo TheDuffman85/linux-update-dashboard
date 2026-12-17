@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   getRecoverableAuthRefreshState,
   isHardAuthRefreshFailure,
+  isSessionOutdated,
   type AuthState,
 } from "../../client/context/AuthContext";
 import { ApiError } from "../../client/lib/client";
@@ -49,5 +50,18 @@ describe("auth refresh recovery", () => {
     expect(isHardAuthRefreshFailure(new ApiError(403, "Forbidden"))).toBe(true);
     expect(isHardAuthRefreshFailure(new ApiError(503, "Unavailable"))).toBe(false);
     expect(isHardAuthRefreshFailure(new TypeError("network down"))).toBe(false);
+  });
+});
+
+describe("session hints", () => {
+  test("a changed role or a 401 asks for a refresh", () => {
+    expect(isSessionOutdated({ unauthorized: false, role: "read-only" }, "admin")).toBe(true);
+    expect(isSessionOutdated({ unauthorized: false, role: "admin" }, "read-only")).toBe(true);
+    expect(isSessionOutdated({ unauthorized: true, role: null }, "admin")).toBe(true);
+  });
+
+  test("the same or an unstated role does not", () => {
+    expect(isSessionOutdated({ unauthorized: false, role: "admin" }, "admin")).toBe(false);
+    expect(isSessionOutdated({ unauthorized: false, role: null }, "admin")).toBe(false);
   });
 });

@@ -353,7 +353,10 @@ export function linkOidcIdentity(
   });
 }
 
-/** Records the role and name from a linked identity's SSO sign-in and ends its earlier SSO sessions. */
+/**
+ * Records the role and name from a linked identity's SSO sign-in. Its SSO sessions on
+ * other devices stay signed in and follow the new role, which is read on every request.
+ */
 export function updateLinkedOidcIdentity(
   userId: number,
   identity: Pick<OidcIdentity, "username" | "role">,
@@ -363,7 +366,6 @@ export function updateLinkedOidcIdentity(
     .set({
       oidcUsername: identity.username,
       oidcRole: identity.role,
-      oidcSessionVersion: sql`${users.oidcSessionVersion} + 1`,
     })
     .where(eq(users.id, userId))
     .run();
