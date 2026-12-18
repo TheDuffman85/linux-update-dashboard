@@ -256,7 +256,7 @@ export function ServiceRestartPanel({
                     <span className="spinner spinner-sm" />
                     {t("pages.systemDetail.serviceRestart.restarting")}
                   </span>
-                ) : t("pages.systemDetail.serviceRestart.restartSelected", { count: selectedUnits.length })}
+                ) : t("pages.systemDetail.serviceRestart.restart")}
               </button>
             )}
           </>

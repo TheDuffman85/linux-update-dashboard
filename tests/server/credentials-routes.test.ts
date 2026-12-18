@@ -238,6 +238,8 @@ describe("credentials routes", () => {
     });
     getDb().update(systems).set({
       serviceRestartInfo: "{}", serviceRestartCount: 1, serviceRestartNeedrestart: 1, pkgManagersDetectionStale: 0,
+      needsReboot: 1, rebootDismissedAt: "2026-04-14 12:00:00",
+      bootId: "boot-a", uptime: "up 3 days", uptimeSeconds: 259200, lastSeenAt: "2026-04-14 12:00:00",
     }).run();
     const edit = (username: string) => app.request(`/api/credentials/${credentialId}`, {
       method: "PUT",
@@ -246,7 +248,10 @@ describe("credentials routes", () => {
     });
     expect((await edit("jump")).status).toBe(200);
     for (const id of [jump, target]) {
-      expect(getSystem(id)).toMatchObject({ serviceRestartCount: 1, serviceRestartNeedrestart: 1, pkgManagersDetectionStale: 0 });
+      expect(getSystem(id)).toMatchObject({
+        serviceRestartCount: 1, serviceRestartNeedrestart: 1, pkgManagersDetectionStale: 0, needsReboot: 1,
+        bootId: "boot-a",
+      });
     }
 
     expect((await edit("renamed")).status).toBe(200);
@@ -254,6 +259,7 @@ describe("credentials routes", () => {
     for (const id of [jump, target]) {
       expect(getSystem(id)).toMatchObject({
         serviceRestartInfo: null, serviceRestartCount: 0, serviceRestartNeedrestart: 0, pkgManagersDetectionStale: 1,
+        needsReboot: 0, rebootDismissedAt: null, bootId: null, uptime: null, uptimeSeconds: null, lastSeenAt: null,
       });
     }
   });

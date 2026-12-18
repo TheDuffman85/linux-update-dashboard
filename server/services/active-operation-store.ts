@@ -23,6 +23,12 @@ interface ActiveOperationRecord {
 
 const activeOperations = new Map<number, ActiveOperationRecord>();
 
+/** Accepted work that waits: for its turn, or after a reboot until the system is back. By system. */
+const reservations = new Map<number, ActiveOperation>();
+
+/** Called once when the next reservation ends. */
+let reservationEndListeners: Array<() => void> = [];
+
 export class OperationCancelledError extends Error {
   constructor(message = "Operation cancelled") {
     super(message);
@@ -58,6 +64,38 @@ export function setActiveOperation(systemId: number, operation: ActiveOperation)
 export function clearActiveOperation(systemId: number): void {
   activeOperations.get(systemId)?.releaseSecrets();
   activeOperations.delete(systemId);
+}
+
+/**
+ * Holds a system for work that starts later, or until it is back after a reboot. A new hold
+ * replaces the old one. The returned function ends the hold.
+ */
+export function reserveSystem(
+  systemId: number,
+  operation: Pick<ActiveOperation, "type" | "startedAt"> & { phase: "queued" | "reconnecting" },
+): () => void {
+  const reservation: ActiveOperation = { ...operation };
+  reservations.set(systemId, reservation);
+  return () => {
+    if (reservations.get(systemId) !== reservation) return;
+    reservations.delete(systemId);
+    const listeners = reservationEndListeners;
+    reservationEndListeners = [];
+    for (const listener of listeners) listener();
+  };
+}
+
+export function getReservedSystemIds(): number[] {
+  return Array.from(reservations.keys());
+}
+
+/** Resolves once any reservation ends. */
+export function waitForReservationEnd(): Promise<void> {
+  return new Promise((resolve) => reservationEndListeners.push(resolve));
+}
+
+export function getReservation(systemId: number): ActiveOperation | null {
+  return reservations.get(systemId) ?? null;
 }
 
 export function getActiveOperation(systemId: number): ActiveOperation | null {

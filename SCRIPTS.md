@@ -104,7 +104,7 @@ Use these to prepare a system for patching and restore it afterwards, for exampl
 - **On every system:** star it on the **Scripts** page to make it the default. It then runs on all systems that have no choice of their own, including ones you add later.
 - **On one system:** choose **Scripts** in the system's actions menu and pick the script. **Standard** follows the default, and **None** opts the system out, so it stays out even if the default changes.
 
-Each script runs once per upgrade, however many package managers the system has. They wrap Upgrade All, full upgrades, and selected-package upgrades from every source, including schedules, MQTT, Telegram, and the API. Autoremove, repairs, and reboots do not trigger them.
+Each script runs once per upgrade, however many package managers the system has. They wrap bulk upgrades, full upgrades, and selected-package upgrades from every source, including schedules, MQTT, Telegram, and the API. Autoremove, repairs, and reboots do not trigger them.
 
 | Situation | Upgrade | Post-upgrade script |
 |---|---|---|
@@ -113,12 +113,12 @@ Each script runs once per upgrade, however many package managers the system has.
 | Upgrade succeeds, fails, or is cancelled | Ran | Runs |
 | SSH drops or the host reboots during the upgrade | Reconnects | Runs after reconnecting |
 | The host does not come back within 5 minutes | Unknown | Does not run, because the upgrade may still be running; the system page offers to run it |
-| The dashboard restarts during an **Upgrade All Systems** run | Resumes | Runs when the upgrade finishes |
-| The dashboard restarts during a script in an **Upgrade All Systems** run | Not repeated | Attaches to the running step and runs the remaining steps |
+| The dashboard restarts during an **Upgrade Systems** run | Resumes | Runs when the upgrade finishes |
+| The dashboard restarts during a script in an **Upgrade Systems** run | Not repeated | Attaches to the running step and runs the remaining steps |
 | The dashboard restarts during any other upgrade | Continues on the host | Does not run; the system page offers to run it |
 | You cancel while the dashboard is reconnecting and the host cannot be reached | Unknown | Does not run, because the upgrade may still be running; the system page offers to run it |
 
-- **Failures:** a failed pre- or post-upgrade script fails the operation. In an **Upgrade All Systems** run or an update schedule, it also cancels the later priorities in the same dashboard group. Cancelling a pre-upgrade script does the same once it has started on the host, or when a post-upgrade script is already pending, because the node may still be out of service. A post-upgrade script that did not finish leaves a warning on the system page, with buttons to run it or dismiss the warning. Before you run it, check that no upgrade is still running on the host.
+- **Failures:** a failed pre- or post-upgrade script fails the operation. In an **Upgrade Systems** run or an update schedule, it also cancels the later priorities in the same dashboard group. Cancelling a pre-upgrade script does the same once it has started on the host, or when a post-upgrade script is already pending, because the node may still be out of service. A post-upgrade script that did not finish leaves a warning on the system page, with buttons to run it or dismiss the warning. Before you run it, check that no upgrade is still running on the host.
 - **Steps:** each step runs as its own command with its own shell state, and a failed step stops the script.
 - **Sudo:** when the system has a dashboard sudo password, use one `{{sudo:COMMAND}}` per step, because the password is delivered once per step. Scripts that apply to the system, including defaults, are included in the **Sudoers setup** output.
 - **Warnings:** a step that an [output rule](#output-rules) marks as a warning does not stop the script. The upgrade still runs, and its result becomes a warning.
@@ -133,7 +133,7 @@ In dashboard **Edit mode**, open **Group scripts** in the group's header, then p
 
 Instead of a system, **Runs on** can also be **Each system of this group in the batch**. The script then runs at the same time on every system of the group that the batch upgrades, for example to put each node of a cluster into standby before any of them is patched, and to bring them all back afterwards. Group members without updates, and read-only ones, are left alone. Each phase chooses on its own, so a pre-upgrade script on each node can be paired with a post-upgrade script on a manager, or the other way around.
 
-Group scripts run when a batch upgrades systems of the group: **Upgrade All Systems**, the group's **Upgrade** button, and update schedules. Upgrading a single system from its page, MQTT, Telegram, or the per-system API does not run them.
+Group scripts run when a batch upgrades systems of the group: the **Upgrade** button of the dashboard or the group, and update schedules. Upgrading a single system from its page, MQTT, Telegram, or the per-system API does not run them.
 
 - **Order:** group pre-upgrade script, then the group's upgrades by system priority (each with its own pre- and post-upgrade scripts), then the group post-upgrade script. Each group script runs once per batch, or once on each of the group's systems in the batch.
 - **One batch at a time:** when two batches upgrade systems of the same group and either runs group scripts, the later batch waits until the earlier one has finished with the group, so one batch's post-upgrade script cannot bring the group back while the other is still upgrading it. A batch also waits while the group's post-upgrade script runs from the dashboard warning, including after a dashboard restart.
@@ -144,7 +144,7 @@ Group scripts run when a batch upgrades systems of the group: **Upgrade All Syst
 - **On each system:** a post-upgrade script that runs on each system is owed only to the systems where it failed or did not run. Running it from the warning repeats it on just those systems, all at once, and clears each system where it succeeds. If the warning holds no systems, it runs on the group's systems that are not read-only. A system it is owed to cannot be deleted, and the run is refused while one of them is read-only.
 - **Update schedules:** a group script that does not pass makes the schedule's result a warning, even when every upgrade succeeded.
 - **Restarts:** a dashboard restart resumes the batch; a running group script attaches to its running step, and a pending post-upgrade script still runs. If the system it runs on was made read-only in the meantime, the step already running is followed to its end but no further step starts.
-- **Environment:** `LUDASH_OPERATION` (`upgrade_all`, or `manual` when run from the warning), `LUDASH_GROUP_NAME`, and `LUDASH_GROUP_SYSTEMS` with the names of the group's systems in the batch, one per line. The post-upgrade script also gets `LUDASH_UPGRADE_RESULT` with the group's worst result: `failed`, `cancelled`, `warning`, `success`, or `unknown`.
+- **Environment:** `LUDASH_OPERATION` (`upgrade_all`, `full_upgrade_all`, or `manual` when run from the warning), `LUDASH_GROUP_NAME`, and `LUDASH_GROUP_SYSTEMS` with the names of the group's systems in the batch, one per line. The post-upgrade script also gets `LUDASH_UPGRADE_RESULT` with the group's worst result: `failed`, `cancelled`, `warning`, `success`, or `unknown`.
 - **Activity:** the runs appear in the activity history of the system they run on. A batch is refused while that system is read-only, and a script that a group uses cannot be deleted. A group cannot be deleted while a batch still has work for it, and the system a group script runs on cannot be deleted while that script is queued, running, or still owed.
 - **Sudo:** the **Sudoers setup** output of the system a group script runs on includes that script's commands. A script that runs on each system is included in the output of every system in the group. A system that leaves the group while the post-upgrade script is still owed to it keeps that script's commands until it has run or the warning is dismissed.
 
@@ -196,7 +196,7 @@ Where rules apply:
 What each result does:
 
 - **Success** treats the result as successful, even with a non-zero exit code. In update checks it also hides the parser's warning for that step.
-- **Warning** keeps going but flags the result: the step and the operation show a warning, schedules and **Upgrade All Systems** count it as a warning, and post-upgrade scripts get `LUDASH_UPGRADE_RESULT=warning`.
+- **Warning** keeps going but flags the result: the step and the operation show a warning, schedules and **Upgrade Systems** runs count it as a warning, and post-upgrade scripts get `LUDASH_UPGRADE_RESULT=warning`.
 - **Failed** fails the result even with exit code 0. Where steps run separately, a failed step stops the script, as a non-zero exit code would.
 - Rules only change how a result is reported. Parsers still read update lists, pins, and installed packages from the output as usual. Results the dashboard has to guess after a reboot, without a real exit code, are never matched.
 

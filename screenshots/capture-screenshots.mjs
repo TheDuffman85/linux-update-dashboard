@@ -298,12 +298,12 @@ async function main() {
       await clickFirst(cdp, "button[aria-label='More actions for web-01']");
 
       await clickByText(cdp, "Group badges");
-      await clickByText(cdp, "Group upgrade");
+      await clickByText(cdp, "Group controls");
       await clickByText(cdp, "Done");
       await clickFirst(cdp, "button[aria-label='Grid view']");
       await screenshot(cdp, "14.png");
 
-      await clickByText(cdp, "Upgrade All");
+      await clickFirst(cdp, "button[title='Upgrade']");
       await screenshot(cdp, "12.png");
 
       await navigate(cdp, "/systems/1");

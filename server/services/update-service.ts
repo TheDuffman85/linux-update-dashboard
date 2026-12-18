@@ -45,6 +45,7 @@ import {
   getActiveOperation as getStoredActiveOperation,
   getAllActiveOperations as getStoredActiveOperations,
   getActiveOperationSignal,
+  getReservation,
   isOperationCancelledError,
   setActiveOperation,
   throwIfActiveOperationCancelled,
@@ -85,7 +86,7 @@ type OperationResult = {
   /** The dashboard lost track of the upgrade before it ended, so it may still be running on the host. */
   stateUnknown?: boolean;
 };
-type RebootResult = { success: boolean; message: string; blocked?: boolean };
+type RebootResult = { success: boolean; message: string; blocked?: boolean; busy?: boolean; cancelled?: boolean };
 
 export interface UpgradeAllCommandSnapshot {
   systemId: number;
@@ -329,6 +330,8 @@ async function withLock<T>(
     resolve!();
   }
 }
+
+export const SYSTEM_BUSY_MESSAGE = "An operation is already queued or running on this system";
 
 /**
  * The result an action that changes a system gives on a read-only one. Checked
@@ -768,6 +771,8 @@ function getSystemPackageManagerConfigs(system: {
   return parsePackageManagerConfigs(system.pkgManagerConfigs ?? null, listPackageManagerDefinitions());
 }
 
+export type UpgradeAllOperation = "upgrade_all" | "full_upgrade_all";
+
 function getUpgradeAllPkgManagers(systemId: number, system: { pkgManager?: string | null }): string[] {
   const db = getDb();
   const cachedManagers = db
@@ -819,9 +824,12 @@ function uniquePackageNames(updates: VisibleCachedUpdate[]): string[] {
   return Array.from(new Set(updates.map((update) => update.packageName)));
 }
 
+type UpgradeAllSelection =
+  Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages"> & { operation?: UpgradeAllOperation };
+
 export function getUpgradeAllCommandSnapshot(
   systemId: number,
-  options?: Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages">,
+  options?: UpgradeAllSelection,
 ): UpgradeAllCommandSnapshot {
   const system = systemService.getSystem(systemId);
   if (!system) {
@@ -831,14 +839,15 @@ export function getUpgradeAllCommandSnapshot(
     getSystemPackageManagerConfigs(system),
     options?.defaultUpgradeModeOverride,
   );
-  const remaining = getRemainingPackages(systemId, "upgrade_all", pkgManagerConfigs, options?.excludedPackages);
+  const operation = options?.operation ?? "upgrade_all";
+  const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
   const pkgManagers = getUpgradeAllPkgManagers(systemId, system)
     .filter((pmName) => remaining.get(pmName)?.length !== 0);
   const commands = pkgManagers.flatMap((pmName) => {
     const updates = remaining.get(pmName);
     const steps = resolveUpgradeAllSteps(
       systemId,
-      "upgrade_all",
+      operation,
       pmName,
       getManagerConfig(pkgManagerConfigs, pmName),
       updates && uniquePackageNames(updates),
@@ -858,7 +867,7 @@ export function getUpgradeAllCommandSnapshot(
 /** Refuses excluded packages that leave a system nothing to upgrade, or that a manager cannot leave out. */
 export function validateExcludedPackages(
   systemId: number,
-  options: Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages">,
+  options: UpgradeAllSelection,
 ): void {
   if (!options.excludedPackages?.length) return;
   const name = systemService.getSystem(systemId)?.name ?? `System ${systemId}`;
@@ -2892,8 +2901,11 @@ export async function applyUpgradeAll(
 }
 
 /** Like applyUpgradeAll, with each manager's full-upgrade steps where it has them. */
-export async function applyFullUpgradeAll(systemId: number): Promise<OperationResult> {
-  return runUpgradeAll(systemId, "full_upgrade_all");
+export async function applyFullUpgradeAll(
+  systemId: number,
+  options?: UpgradeAllExecutionOptions,
+): Promise<OperationResult> {
+  return runUpgradeAll(systemId, "full_upgrade_all", options);
 }
 
 const WATCHTOWER_STOP_UNCONFIRMED =
@@ -2941,8 +2953,6 @@ function resolveUpgradeAllSteps(
   if (steps.length || operation === "upgrade_all") return steps;
   return resolveRuntimeSteps({ systemId, operation: "upgrade_all", pkgManager, pkgManagerConfig });
 }
-
-type UpgradeAllOperation = "upgrade_all" | "full_upgrade_all";
 
 /**
  * A full upgrade skips packages on hold, but naming one makes APT refuse the whole
@@ -3344,7 +3354,29 @@ export interface AutoremoveSupport {
   skippedManagers: string[];
 }
 
+const autoremoveSupportErrors = new Map<number, string>();
+
+/**
+ * What autoremove covers on a system, or nothing when its scripts cannot be resolved, so
+ * that one broken script does not fail a page that lists every system.
+ */
 export function getAutoremoveSupport(systemId: number): AutoremoveSupport {
+  try {
+    const support = resolveAutoremoveSupport(systemId);
+    autoremoveSupportErrors.delete(systemId);
+    return support;
+  } catch (error) {
+    const message = String(error);
+    // The dashboard asks again every few seconds, so each error is logged only once.
+    if (autoremoveSupportErrors.get(systemId) !== message) {
+      autoremoveSupportErrors.set(systemId, message);
+      logger.error("Autoremove scripts could not be resolved", { systemId, error: message });
+    }
+    return { supportedManagers: [], skippedManagers: [] };
+  }
+}
+
+function resolveAutoremoveSupport(systemId: number): AutoremoveSupport {
   const system = systemService.getSystem(systemId);
   if (!system) return { supportedManagers: [], skippedManagers: [] };
   const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
@@ -3377,7 +3409,7 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
       if (!system) return { success: false, output: "System not found" };
 
       const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
-      const { supportedManagers } = getAutoremoveSupport(systemId);
+      const { supportedManagers } = resolveAutoremoveSupport(systemId);
       if (!supportedManagers.length) {
         return { success: false, output: "Autoremove is not supported for this system" };
       }
@@ -3855,8 +3887,117 @@ function normalizeProxmoxBackupGuardMessage(output: string): string {
   return "Reboot blocked: could not verify Proxmox backup activity.";
 }
 
-export async function rebootSystem(systemId: number): Promise<RebootResult> {
+const REBOOT_TARGET_CHANGED_MESSAGE =
+  "Not rebooted: the connection settings of the system or its jump host changed while the reboot was waiting";
+
+class RebootTargetChangedError extends Error {}
+
+type SSHClient = import("ssh2").Client;
+
+/** What differs after a reboot. A part that the system hides is null. */
+export interface BootMarker {
+  bootId: string | null;
+  initStart: string | null;
+}
+
+export const UNKNOWN_BOOT_MARKER: BootMarker = { bootId: null, initStart: null };
+
+/**
+ * Prints the parts of a `BootMarker` in one line, with `?` for a hidden one. Containers such as
+ * LXC show the boot ID of their host, which a restart of the container keeps, but their init
+ * process starts again. FreeBSD does not tell when init started, but each boot gets a new ID,
+ * so the constant `-` stands in for it.
+ */
+const BOOT_MARKER_COMMAND = [
+  "boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)",
+  "init=$(sed 's/.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f20)",
+  `[ -n "$boot" ] || { boot=$(sysctl -b kern.boot_id 2>/dev/null | od -An -tx1 | tr -d '[:space:]'); [ -z "$boot" ] || init=-; }`,
+  `echo "ludash-boot \${boot:-?} \${init:-?}"`,
+].join("; ");
+
+/**
+ * Null when the probe did not finish. A system that shuts down can cut it off at any point, and
+ * a channel that closes without an exit code counts as success, so the whole line must be there.
+ */
+async function readBootMarker(conn: SSHClient, signal?: AbortSignal | null): Promise<BootMarker | null> {
+  const { stdout, exitCode } = await getSSHManager().runCommand(conn, BOOT_MARKER_COMMAND, 10, undefined, undefined, signal);
+  const match = exitCode === 0 ? /^ludash-boot (\S+) (\S+)\r?\n/m.exec(stdout) : null;
+  if (!match) return null;
+  const [bootId, initStart] = match.slice(1).map((part) => part === "?" ? null : part);
+  return { bootId, initStart };
+}
+
+/** Only parts known from both before and after tell anything. */
+function hasRestarted(before: BootMarker, after: BootMarker): boolean {
+  return (["bootId", "initStart"] as const).some((part) =>
+    before[part] !== null && after[part] !== null && before[part] !== after[part]);
+}
+
+/**
+ * Waits until a system that got a reboot command is back, and returns whether it is. It can
+ * still answer while it shuts down, so its boot marker from before the reboot must have changed.
+ * When the host hides a part of the marker, it also counts as back once it answers again after
+ * it was seen offline.
+ */
+export async function waitForReboot(
+  systemId: number,
+  { route, bootMarker, intervalMs, timeoutMs }: { route: string; bootMarker: BootMarker; intervalMs: number; timeoutMs: number },
+): Promise<boolean> {
+  const sshManager = getSSHManager();
+  const deadline = Date.now() + timeoutMs;
+  const isMarkerComplete = bootMarker.bootId !== null && bootMarker.initStart !== null;
+  let wasOffline = false;
+  while (Date.now() < deadline) {
+    await waitForRetry(intervalMs, null);
+    const system = systemService.getSystem(systemId);
+    const isRouteUnchanged = () => {
+      const current = systemService.getSystem(systemId);
+      return !!current && systemService.connectionRouteKey(current) === route;
+    };
+    // Another machine that answers would not tell that this one is back.
+    if (!system || !isRouteUnchanged()) return false;
+    let conn: SSHClient | undefined;
+    try {
+      conn = await sshManager.connect(system as Record<string, unknown>, {
+        systemId,
+        beforeConnect: () => {
+          if (!isRouteUnchanged()) throw new RebootTargetChangedError(REBOOT_TARGET_CHANGED_MESSAGE);
+        },
+      });
+      const marker = await readBootMarker(conn);
+      // An unfinished probe is no answer: the connection may have ended with the shutdown.
+      if (marker && (hasRestarted(bootMarker, marker) || (!isMarkerComplete && wasOffline))) return true;
+    } catch (error) {
+      if (error instanceof RebootTargetChangedError) return false;
+      wasOffline = true;
+    } finally {
+      if (conn) sshManager.disconnect(conn);
+    }
+  }
+  return false;
+}
+
+interface ReservedReboot {
+  /** The `connectionRouteKey` from when the system was reserved. */
+  reservedRoute: string;
+  /** Receives what `waitForReboot` compares, read right before the reboot. */
+  onBootMarker: (marker: BootMarker) => void;
+}
+
+/**
+ * Reboots a system, unless a bulk reboot reserved it. Only that one passes options. A reboot
+ * is refused once the route differs from the one it was requested for, so it never reaches a
+ * machine nobody chose.
+ */
+export async function rebootSystem(systemId: number, options?: ReservedReboot): Promise<RebootResult> {
+  const isReservedByOther = () => !options && getReservation(systemId) !== null;
+  const busy: RebootResult = { success: false, message: SYSTEM_BUSY_MESSAGE, busy: true };
+  if (isReservedByOther()) return busy;
+  const requested = systemService.getSystem(systemId);
+  const requestedRoute = options?.reservedRoute ?? (requested && systemService.connectionRouteKey(requested));
   return withLock(systemId, async () => {
+    // It may have been reserved while this waited for another operation.
+    if (isReservedByOther()) return busy;
     if (systemService.isSystemReadOnly(systemId)) {
       return { success: false, message: systemService.READ_ONLY_SYSTEM_MESSAGE };
     }
@@ -3867,6 +4008,13 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
     try {
       const system = systemService.getSystem(systemId);
       if (!system) return { success: false, message: "System not found" };
+      // Both the record that is connected with and the current one, which can differ by then.
+      const assertRouteUnchanged = () => {
+        const current = systemService.getSystem(systemId);
+        if (!current || [system, current].some((entry) => systemService.connectionRouteKey(entry) !== requestedRoute)) {
+          throw new RebootTargetChangedError(REBOOT_TARGET_CHANGED_MESSAGE);
+        }
+      };
 
       const sshManager = getSSHManager();
       const signal = getCancellationSignal(systemId);
@@ -3891,6 +4039,7 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
         publishSshConnectionStep((msg) => outputStream.publish(systemId, msg), historyStartedAt);
         conn = await sshManager.connect(system as Record<string, unknown>, {
           systemId,
+          beforeConnect: assertRouteUnchanged,
         });
         connectionStep = createActivityStep({
           label: SSH_CONNECT_STEP_LABEL,
@@ -3902,6 +4051,7 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
           startedAt: historyStartedAt,
           completedAt: getCurrentTimestamp(),
         });
+        if (options) options.onBootMarker(await readBootMarker(conn, signal) ?? UNKNOWN_BOOT_MARKER);
         throwIfActiveOperationCancelled(systemId);
 
         for (const step of steps) {
@@ -3934,7 +4084,7 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
             });
             outputStream.publish(systemId, { type: "warning", message });
             outputStream.publish(systemId, { type: "done", success: false, completedAt: getCurrentTimestamp() });
-            return { success: false, message };
+            return { success: false, message, cancelled: true };
           }
 
           if (result.exitCode !== 0) {
@@ -4036,14 +4186,14 @@ export async function rebootSystem(systemId: number): Promise<RebootResult> {
           });
           outputStream.publish(systemId, { type: "warning", message: e.message });
           outputStream.publish(systemId, { type: "done", success: false, completedAt: getCurrentTimestamp() });
-          return { success: false, message: e.message };
+          return { success: false, message: e.message, cancelled: true };
         }
         const errMsg = e instanceof Error ? e.message : String(e);
         const stepCompletedAt = getCurrentTimestamp();
         if (!conn) {
           const message = isSSHAuthenticationError(e)
             ? "SSH authentication failed. No reboot command was sent. Check the assigned credential and run Test Connection in Edit System."
-            : `Reboot failed: ${errMsg}`;
+            : e instanceof RebootTargetChangedError ? errMsg : `Reboot failed: ${errMsg}`;
           connectionStep = createActivityStep({
             label: SSH_CONNECT_STEP_LABEL,
             pkgManager: "system",
@@ -4461,9 +4611,12 @@ async function runServiceRestarts(
   }
 }
 
+export async function checkSystems(systemIds: number[]): Promise<void> {
+  await Promise.allSettled(systemIds.map((id) => checkUpdates(id)));
+}
+
 export async function checkAllSystems(): Promise<void> {
-  const allSystems = systemService.listSystems();
-  await Promise.allSettled(allSystems.map((s) => checkUpdates(s.id)));
+  await checkSystems(systemService.listSystems().map((system) => system.id));
 }
 
 export function getHistory(systemId: number, limit = 50) {

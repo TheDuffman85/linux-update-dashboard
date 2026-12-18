@@ -12,7 +12,7 @@ export function useMenuButton() {
   const listRef = useRef<HTMLDivElement>(null);
 
   const menuItems = () =>
-    Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []);
 
   const closeAndFocusTrigger = () => {
     setOpen(false);

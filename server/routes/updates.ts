@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import * as updateService from "../services/update-service";
 import * as hiddenUpdateService from "../services/hidden-update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
+import * as bulkMaintenanceService from "../services/bulk-maintenance-service";
 import * as scriptService from "../services/script-service";
 import * as systemService from "../services/system-service";
 import { maskSystemsValue } from "../services/output-masking";
@@ -112,6 +113,34 @@ updates.post("/systems/:id/package-issues/:issueId/solve", async (c) => {
   return c.json({ status: "started", jobId });
 });
 
+/** The distinct IDs of existing systems in a request, or null when the list is not valid. */
+function parseSystemIds(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  if (!value.every((id): id is number => Number.isSafeInteger(id) && id > 0)) return null;
+  const ids = Array.from(new Set(value));
+  return ids.every((id) => systemService.getSystem(id)) ? ids : null;
+}
+
+const INVALID_SYSTEM_IDS = "systemIds must be a non-empty array of existing system IDs";
+
+/** The systems of a bulk maintenance request, with the machines they were when they were selected. */
+async function parseBulkMaintenanceRequest(c: Context): Promise<
+  { systemIds: number[]; connectionKeys?: bulkMaintenanceService.ConnectionKeys } | { error: string }
+> {
+  const body = asObject(await c.req.json().catch(() => null));
+  const systemIds = parseSystemIds(body?.systemIds);
+  if (!systemIds) return { error: INVALID_SYSTEM_IDS };
+  if (body?.connectionKeys === undefined) return { systemIds };
+  const keys = asObject(body.connectionKeys);
+  const connectionKeys = new Map<number, string>();
+  for (const id of systemIds) {
+    const key = keys?.[id];
+    if (typeof key !== "string") return { error: "connectionKeys must hold the connectionKey of every system in systemIds" };
+    connectionKeys.set(id, key);
+  }
+  return { systemIds, connectionKeys };
+}
+
 // Check all systems
 updates.post("/systems/check-all", async (c) => {
   // Run in background
@@ -138,6 +167,9 @@ updates.post("/systems/upgrade-all", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
   if (!body || !Array.isArray(body.items)) {
     return c.json({ error: "items must be an array" }, 400);
+  }
+  if (body.fullUpgrade !== undefined && typeof body.fullUpgrade !== "boolean") {
+    return c.json({ error: "fullUpgrade must be a boolean" }, 400);
   }
   const items = body.items.map((entry) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
@@ -168,12 +200,34 @@ updates.post("/systems/upgrade-all", async (c) => {
       systemId: number;
       defaultUpgradeModeOverride?: "standard" | "aggressive";
       excludedPackages?: updateService.ExcludedPackage[];
-    }>);
+    }>, { operation: body.fullUpgrade ? "full_upgrade_all" : "upgrade_all" });
     return c.json({ status: "queued", batchId });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to start Upgrade All batch";
     return c.json({ error: message }, message.includes("queued or running") ? 409 : 400);
   }
+});
+
+// Remove unused packages on several systems (async)
+updates.post("/systems/autoremove-all", async (c) => {
+  const request = await parseBulkMaintenanceRequest(c);
+  if ("error" in request) return c.json(request, 400);
+  const { systemIds, connectionKeys } = request;
+  const jobId = startJob(systemIds, async () => ({
+    results: await bulkMaintenanceService.autoremoveSystems(systemIds, { connectionKeys }),
+  }));
+  return c.json({ status: "started", jobId });
+});
+
+// Reboot several systems (async)
+updates.post("/systems/reboot-all", async (c) => {
+  const request = await parseBulkMaintenanceRequest(c);
+  if ("error" in request) return c.json(request, 400);
+  const { systemIds, connectionKeys } = request;
+  const jobId = startJob(systemIds, async () => ({
+    results: await bulkMaintenanceService.rebootSystems(systemIds, { connectionKeys }),
+  }));
+  return c.json({ status: "started", jobId });
 });
 
 // Upgrade all packages on a system (async)
@@ -403,11 +457,30 @@ updates.post("/systems/:id/upgrade-packages", async (c) => {
   return c.json({ status: "started", jobId });
 });
 
-// Refresh all cache. The known updates stay until each check replaces them: clearing
-// them here would show every system as up to date while it is being checked.
+/**
+ * The systems a refresh is limited to, or "all" for a request without a body or with `{}`.
+ * Null for any other body, so a broken request for one system never checks all of them.
+ */
+function parseRefreshScope(text: string): number[] | "all" | null {
+  if (!text.trim()) return "all";
+  let body: Record<string, unknown> | null;
+  try {
+    body = asObject(JSON.parse(text));
+  } catch {
+    return null;
+  }
+  if (!body) return null;
+  return Object.keys(body).length === 0 ? "all" : parseSystemIds(body.systemIds);
+}
+
+// Refresh all cache, or with `systemIds` only those systems. The known updates stay until
+// each check replaces them: clearing them here would show every system as up to date while
+// it is being checked.
 updates.post("/cache/refresh", async (c) => {
-  updateService.checkAllSystems().catch((error) => {
-    logger.error("Cache refresh check-all failed", { error: String(error) });
+  const scope = parseRefreshScope(await c.req.text());
+  if (!scope) return c.json({ error: INVALID_SYSTEM_IDS }, 400);
+  (scope === "all" ? updateService.checkAllSystems() : updateService.checkSystems(scope)).catch((error) => {
+    logger.error("Cache refresh failed", { error: String(error) });
   });
   return c.json({ status: "refreshing" });
 });

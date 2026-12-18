@@ -822,7 +822,7 @@ describe("restartServices", () => {
     expect(hasCustomRestartScript(systemId)).toBe(false);
   });
 
-  test("discards scans and needrestart behind a jump host that now points elsewhere", () => {
+  test("discards scans, needrestart and reboot status behind a jump host that now points elsewhere", () => {
     const credentialId = createCredential({
       name: "Root", kind: "usernamePassword", payload: { username: "root", password: "secret" },
     });
@@ -840,6 +840,10 @@ describe("restartServices", () => {
         mergeNeedrestartScan(scan(["nginx.service"]), nrScan("ok", ["kometa-webui.service"])),
       ),
       serviceRestartCount: 2,
+      needsReboot: 1,
+      rebootDismissedBootId: "boot-a",
+      rebootDismissedUptimeSeconds: 3600,
+      rebootDismissedAt: "2026-04-14 12:00:00",
     }).returning({ id: systems.id }).get().id;
     const jump = insert("jump", null);
     const target = insert("target", jump);
@@ -850,6 +854,7 @@ describe("restartServices", () => {
     // Renaming the jump host leaves every target where it was.
     systemService.updateSystem(jump, { name: "jump renamed", hostname: "jump.local", port: 22, credentialId });
     expect([jump, target, behindTarget].map(needrestart)).toEqual([1, 1, 1]);
+    expect([jump, target, behindTarget].map((id) => systemService.getSystem(id)?.needsReboot)).toEqual([1, 1, 1]);
 
     systemService.updateSystem(jump, { name: "jump", hostname: "new-jump.local", port: 22, credentialId });
 
@@ -858,7 +863,45 @@ describe("restartServices", () => {
     for (const id of [target, behindTarget]) {
       expect(systemService.getSystem(id)).toMatchObject({ serviceRestartInfo: null, serviceRestartCount: 0 });
     }
-    expect(systemService.getSystem(unrelated)?.serviceRestartCount).toBe(2);
+    expect(systemService.getSystem(unrelated)).toMatchObject({ serviceRestartCount: 2, needsReboot: 1 });
+    // Nor may the new machines be offered for a reboot, or a dismissal hide that they need one.
+    for (const id of [jump, target, behindTarget]) {
+      expect(systemService.getSystem(id)).toMatchObject({
+        needsReboot: 0, rebootDismissedBootId: null, rebootDismissedUptimeSeconds: null, rebootDismissedAt: null,
+      });
+    }
+  });
+
+  test.each([
+    ["the system", (target: number) => target],
+    ["its jump host", (_target: number, jump: number) => jump],
+  ])("sees that a new machine needs a reboot on its first check after %s changed", async (_label, getChangedId) => {
+    const credentialId = createCredential({
+      name: "Root", kind: "usernamePassword", payload: { username: "root", password: "secret" },
+    });
+    const insert = (name: string, proxyJumpSystemId: number | null) => getDb().insert(systems).values({
+      name, hostname: `${name}.local`, port: 22, authType: "password", username: "root", credentialId, proxyJumpSystemId,
+      bootId: "boot-old", uptime: "up 30 days", uptimeSeconds: 30 * 86400, lastSeenAt: "2026-01-01 00:00:00",
+    }).returning({ id: systems.id }).get().id;
+    const jump = insert("jump", null);
+    const target = insert("target", jump);
+    const changedId = getChangedId(target, jump);
+    systemService.updateSystem(changedId, {
+      name: "changed", hostname: "replacement.local", port: 22, credentialId,
+      proxyJumpSystemId: changedId === target ? jump : null,
+    });
+    const cleared = { bootId: null, uptime: null, uptimeSeconds: null, lastSeenAt: null };
+    expect(systemService.getSystem(target)).toMatchObject(cleared);
+
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    (sshManager as any).runCommand = async () => ({
+      stdout: `${OS_SECTION}\n===UPTIME_SECONDS===\n600\n===BOOT_ID===\nboot-new\n===REBOOT_FILE===\nPRESENT\n`,
+      stderr: "", exitCode: 0,
+    });
+    for (let check = 0; check < 2; check += 1) {
+      await systemService.updateSystemInfo(target, sshManager, {} as never);
+      expect(systemService.getSystem(target)).toMatchObject({ bootId: "boot-new", needsReboot: 1 });
+    }
   });
 
   test("drops a refresh that ran through a jump host that moved meanwhile", async () => {
@@ -897,6 +940,7 @@ describe("restartServices", () => {
       username: "root",
       proxyJumpSystemId: jump,
       serviceRestartNeedrestart: 1,
+      needsReboot: 1,
     }).returning({ id: systems.id }).get().id;
 
     systemService.persistTrustedHostKey(jump, {
@@ -908,7 +952,7 @@ describe("restartServices", () => {
       rawKey: "AAAA",
     });
 
-    expect(systemService.getSystem(target)?.serviceRestartNeedrestart).toBe(0);
+    expect(systemService.getSystem(target)).toMatchObject({ serviceRestartNeedrestart: 0, needsReboot: 0 });
   });
 
   test("ignores a scan from a host the system no longer points at", async () => {

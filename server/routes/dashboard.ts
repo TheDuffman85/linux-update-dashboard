@@ -166,7 +166,10 @@ dashboard.get("/systems", (c) => {
     // The same status, jump host and issue count as GET /api/systems, for the cards and the search.
     hostKeyStatus: deriveDisplayedHostKeyStatus(s as Record<string, unknown>, lastChecks.get(s.id) ?? null),
     proxyJumpChain: systemService.getProxyJumpChain({ proxyJumpSystemId: s.proxyJumpSystemId }),
+    connectionKey: systemService.getConnectionKey(s),
     packageIssueCount: issueCounts.get(s.id) ?? 0,
+    // Tells the dashboard which systems its Autoremove action can offer.
+    autoremoveSupport: updateService.getAutoremoveSupport(s.id),
     customLinks: customLinks.get(s.id) ?? [],
     lastCheck: lastChecks.get(s.id) ?? null,
     cacheAge: cacheService.getCacheAge(s.id),

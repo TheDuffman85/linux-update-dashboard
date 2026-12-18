@@ -1008,6 +1008,8 @@ export function initDatabase(
   addColumnIfMissing("upgrade_batch_items", "all_systems", "INTEGER NOT NULL DEFAULT 0");
   // Single updates can be left out of a system's upgrade in a batch.
   addColumnIfMissing("upgrade_batch_items", "excluded_packages", "TEXT");
+  // A batch can run a full upgrade instead of the normal one.
+  addColumnIfMissing("upgrade_batches", "operation", "TEXT NOT NULL DEFAULT 'upgrade_all'");
   // Groups can be marked with a color on the dashboard.
   addColumnIfMissing("dashboard_groups", "color", "TEXT");
 
@@ -2235,8 +2237,8 @@ export function syncSystemCredentialUsernames(
   `);
   if (!changed.length) return;
 
-  // As with editing a system directly, scans and needrestart consent belong
-  // to the old SSH target. A jump login can also change the hosts behind it.
+  // As with editing a system directly, scans, needrestart consent, the need for a
+  // reboot and the last boot belong to the old SSH target. A jump login can also change the hosts behind it.
   db.run(sql`
     WITH RECURSIVE affected(id) AS (
       SELECT value FROM json_each(${JSON.stringify(changed.map(({ id }) => id))})
@@ -2248,6 +2250,14 @@ export function syncSystemCredentialUsernames(
       service_restart_count = 0,
       service_restart_warning_dismissed = NULL,
       service_restart_needrestart = 0,
+      needs_reboot = 0,
+      boot_id = NULL,
+      uptime = NULL,
+      uptime_seconds = NULL,
+      last_seen_at = NULL,
+      reboot_dismissed_boot_id = NULL,
+      reboot_dismissed_uptime_seconds = NULL,
+      reboot_dismissed_at = NULL,
       pkg_managers_detection_stale = 1,
       pkg_managers_detection_version = lower(hex(randomblob(16)))
     WHERE id IN (SELECT id FROM affected)

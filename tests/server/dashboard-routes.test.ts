@@ -9,6 +9,8 @@ import { dashboardGroups, hiddenUpdates, packageManagerIssues, settings, systems
 import dashboardRoutes from "../../server/routes/dashboard";
 import { listSystems, listVisibleSystems } from "../../server/services/system-service";
 import { initEncryptor } from "../../server/security";
+import { createCustomPackageManager, createScript, updateCustomPackageManager } from "../../server/services/script-service";
+import { logger } from "../../server/logger";
 import { eq } from "drizzle-orm";
 
 vi.mock("../../server/generated/distro-lifecycle-data.json", async () => ({
@@ -77,6 +79,44 @@ describe("dashboard routes", () => {
       startedAt: "2026-01-01 10:00:00.000",
       completedAt: "2026-01-01 10:20:00.000",
     });
+  });
+
+  test("still lists every system when one has an autoremove script that cannot be resolved", async () => {
+    createCustomPackageManager({
+      name: "release-tool", label: "release-tool", configEntries: [{ key: "channel", defaultValue: "stable" }],
+    });
+    createScript({
+      name: "Own autoremove", type: "package_manager", operation: "autoremove", pkgManager: "release-tool",
+      steps: [{ label: "Run", command: "release-tool prune {{config.channel}}" }], isDefault: true,
+    });
+    getDb().insert(systems).values(["release-tool", "apt"].map((pkgManager) => ({
+      name: pkgManager, hostname: pkgManager, username: "root", pkgManager, detectedPkgManagers: JSON.stringify([pkgManager]),
+    }))).run();
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+    const support = async () => {
+      const res = await app.request("/api/dashboard/systems");
+      expect(res.status).toBe(200);
+      const { systems: listed } = await res.json() as { systems: Array<{ name: string; autoremoveSupport: unknown }> };
+      return Object.fromEntries(listed.map((system) => [system.name, system.autoremoveSupport]));
+    };
+    const apt = { supportedManagers: ["apt"], skippedManagers: [] };
+    expect(await support()).toEqual({ "release-tool": { supportedManagers: ["release-tool"], skippedManagers: [] }, apt });
+
+    updateCustomPackageManager("release-tool", {
+      label: "release-tool",
+      configEntries: [{ key: "channel", defaultValue: "", secret: true, envVar: "RELEASE_TOOL_CHANNEL" }],
+    });
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      for (let request = 0; request < 2; request += 1) {
+        expect(await support()).toEqual({ "release-tool": { supportedManagers: [], skippedManagers: [] }, apt });
+      }
+      expect(error).toHaveBeenCalledOnce();
+      expect(error.mock.calls[0][1]).toMatchObject({ error: expect.stringContaining("secret entry") });
+    } finally {
+      error.mockRestore();
+    }
   });
 
   test("hides hidden systems from dashboard stats and systems list", async () => {

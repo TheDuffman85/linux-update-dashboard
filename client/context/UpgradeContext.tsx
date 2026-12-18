@@ -7,14 +7,13 @@ import {
 } from "react";
 import {
   useUpgradeAll,
-  useFullUpgradeAll,
   useUpgradePackage,
   useUpgradePackages,
   type DefaultUpgradeModeOverride,
 } from "../lib/updates";
 
 interface UpgradeEntry {
-  type: "all" | "full_all" | "package";
+  type: "all" | "package";
   packageName?: string;
   packageNames?: string[];
   addedAt: number;
@@ -36,7 +35,6 @@ interface UpgradeContextType {
     optionsOrCallbacks?: UpgradeAllOptions | UpgradeCallbacks,
     callbacks?: UpgradeCallbacks
   ) => Promise<void>;
-  fullUpgradeAll: (systemId: number, callbacks?: UpgradeCallbacks) => void;
   upgradePackage: (
     systemId: number,
     packageName: string,
@@ -60,7 +58,6 @@ export function UpgradeProvider({ children }: { children: ReactNode }) {
   >(new Map());
 
   const upgradeAllMutation = useUpgradeAll();
-  const fullUpgradeAllMutation = useFullUpgradeAll();
   const upgradePackageMutation = useUpgradePackage();
   const upgradePackagesMutation = useUpgradePackages();
 
@@ -109,23 +106,6 @@ export function UpgradeProvider({ children }: { children: ReactNode }) {
       }
     },
     [upgradeAllMutation, addUpgrading, removeUpgrading]
-  );
-
-  const fullUpgradeAll = useCallback(
-    (systemId: number, callbacks?: UpgradeCallbacks) => {
-      addUpgrading(systemId, { type: "full_all", addedAt: Date.now() });
-      fullUpgradeAllMutation.mutate(systemId, {
-        onSuccess: (data) => {
-          removeUpgrading(systemId);
-          callbacks?.onSuccess?.(data);
-        },
-        onError: (err) => {
-          removeUpgrading(systemId);
-          callbacks?.onError?.(err);
-        },
-      });
-    },
-    [fullUpgradeAllMutation, addUpgrading, removeUpgrading]
   );
 
   const upgradePackage = useCallback(
@@ -189,7 +169,6 @@ export function UpgradeProvider({ children }: { children: ReactNode }) {
       value={{
         upgradingSystems,
         upgradeAll,
-        fullUpgradeAll,
         upgradePackage,
         upgradePackages,
         isUpgrading,

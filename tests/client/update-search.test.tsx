@@ -1,9 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  addPackageChoices,
+  applyPackageChoices,
   AvailableUpdatesSection,
   filterAvailableUpdates,
   getPackageSelectionState,
+  getPreselectedPackageNames,
+  isSamePackageSelection,
   normalizeSelectedPackageNames,
   toggleMatchingPackageNames,
 } from "../../client/pages/SystemDetail";
@@ -107,6 +111,43 @@ describe("available update search", () => {
     );
     expect(html).not.toContain("Running");
     expect(html.match(/>ghcr\.io\/acme\/web:latest</g)).toHaveLength(1);
+  });
+});
+
+describe("preselected updates", () => {
+  const curl = { packageName: "curl", pkgManager: "apt", isKeptBack: 0 };
+  const kernel = { packageName: "linux", pkgManager: "apt", isKeptBack: 1 };
+  const held = { packageName: "firefox", pkgManager: "snap", isKeptBack: 1 };
+
+  test("cover what a normal upgrade installs", () => {
+    expect(getPreselectedPackageNames([curl, kernel, held], false)).toEqual(["curl"]);
+    expect(getPreselectedPackageNames([curl, kernel, held], true)).toEqual(["curl", "linux"]);
+  });
+
+  test("keep the user's choices while new updates are preselected", () => {
+    const bash = { packageName: "bash", pkgManager: "apt", isKeptBack: 0 };
+    const select = (updates: typeof curl[], choices: Parameters<typeof applyPackageChoices>[2]) =>
+      applyPackageChoices(getPreselectedPackageNames(updates, false), updates, choices);
+
+    const choices = addPackageChoices(new Map(), ["curl"], ["linux"]);
+    expect(select([curl, kernel], new Map())).toEqual(["curl"]);
+    expect(select([curl, kernel], choices)).toEqual(["linux"]);
+    expect(select([curl, kernel, bash], choices)).toEqual(["linux", "bash"]);
+  });
+
+  test.each([true, false])("stay as they are when full upgrade is set to %s", (fullUpgrade) => {
+    const updates = [curl, kernel, held];
+    const selected = getPreselectedPackageNames(updates, !fullUpgrade);
+    const preselected = getPreselectedPackageNames(updates, fullUpgrade);
+    const choices = addPackageChoices(new Map(), preselected, selected);
+    expect(applyPackageChoices(preselected, updates, choices)).toEqual(selected);
+    expect(isSamePackageSelection(selected, preselected)).toBe(false);
+  });
+
+  test("tell a changed selection from the preselected one", () => {
+    expect(isSamePackageSelection(["curl", "bash"], ["bash", "curl"])).toBe(true);
+    expect(isSamePackageSelection(["curl"], ["bash", "curl"])).toBe(false);
+    expect(isSamePackageSelection(["curl", "linux"], ["bash", "curl"])).toBe(false);
   });
 });
 

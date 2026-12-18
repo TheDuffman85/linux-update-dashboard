@@ -5,6 +5,7 @@ import { useI18n } from "../../lib/i18n";
 import { useSystem, type CachedUpdate, type System } from "../../lib/systems";
 import type { ExcludedPackage } from "../../lib/updates";
 import { Badge } from "../Badge";
+import { FullUpgradeToggle } from "../FullUpgradeToggle";
 
 /** What the next run upgrades on a system: nothing, or everything but the excluded updates. */
 export interface UpgradeSelection {
@@ -237,20 +238,13 @@ export function UpgradeSystemRow({
             <span className="min-w-0 truncate">{system.name}</span>
           </button>
           {canOverrideMode && (
-            <button
-              type="button"
-              onClick={onToggleFullUpgrade}
-              disabled={fullUpgradeSaving}
-              aria-pressed={fullUpgradeEnabled}
-              className={`relative z-10 shrink-0 rounded-md border px-2.5 py-1 text-xs whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                fullUpgradeEnabled
-                  ? "border-blue-600 bg-blue-600 text-white"
-                  : "border-border bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-              }`}
+            <FullUpgradeToggle
+              label={t("pages.dashboard.fullUpgrade")}
               title={t("pages.dashboard.toggleAndSaveFullUpgradeForThisSystem")}
-            >
-              {t("pages.dashboard.fullUpgrade")}
-            </button>
+              state={fullUpgradeEnabled}
+              disabled={fullUpgradeSaving}
+              onToggle={onToggleFullUpgrade}
+            />
           )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:justify-start">

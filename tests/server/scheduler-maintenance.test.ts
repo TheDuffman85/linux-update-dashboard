@@ -4,11 +4,13 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { schedules, systems } from "../../server/db/schema";
+import { dashboardGroups, schedules, systems, updateCache } from "../../server/db/schema";
 import * as notificationService from "../../server/services/notification-service";
 import * as scheduleService from "../../server/services/schedule-service";
+import { reserveSystem } from "../../server/services/active-operation-store";
 import { schedulerTesting } from "../../server/services/scheduler";
 import * as updateService from "../../server/services/update-service";
+import * as upgradeBatchService from "../../server/services/upgrade-batch-service";
 
 describe("maintenance schedules", () => {
   let tempDir: string;
@@ -16,6 +18,7 @@ describe("maintenance schedules", () => {
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), "ludash-maintenance-schedule-test-"));
     initDatabase(join(tempDir, "dashboard.db"));
+    vi.spyOn(updateService, "waitForReboot").mockResolvedValue(true);
   });
 
   afterEach(() => {
@@ -74,12 +77,280 @@ describe("maintenance schedules", () => {
     await schedulerTesting.runRebootSchedule(schedule);
 
     expect(rebootSystem).toHaveBeenCalledTimes(2);
-    expect(rebootSystem).toHaveBeenNthCalledWith(1, systemId);
-    expect(rebootSystem).toHaveBeenNthCalledWith(2, systemId);
+    expect(rebootSystem).toHaveBeenNthCalledWith(1, systemId, expect.anything());
+    expect(rebootSystem).toHaveBeenNthCalledWith(2, systemId, expect.anything());
     const row = getDb().select().from(schedules).where(eq(schedules.id, id)).get();
     expect(row?.enabled).toBe(1);
     expect(row?.lastRunStatus).toBe("success");
     expect(row?.lastRunMessage).toBe("Sent reboot to 1 system");
+  });
+
+  test("does not start a reboot schedule again before its last run has finished", async () => {
+    const [alphaId, bravoId] = insertSystems();
+    getDb().update(systems).set({ updatePriority: 2 }).where(eq(systems.id, bravoId)).run();
+    const reboots: number[] = [];
+    let bravoIsBack!: () => void;
+    vi.spyOn(updateService, "rebootSystem").mockImplementation(async (systemId) => {
+      reboots.push(systemId);
+      return { success: true, message: "Reboot command sent" };
+    });
+    vi.spyOn(updateService, "waitForReboot").mockImplementation((systemId) =>
+      systemId === bravoId ? new Promise((resolve) => { bravoIsBack = () => resolve(true); }) : Promise.resolve(true));
+    const schedule = scheduleService.getSchedule(scheduleService.createSchedule({
+      name: "Frequent reboot", type: "reboot", systemIds: [alphaId, bravoId], config: { cron: "*/5 * * * *" },
+    }))!;
+
+    const firstRun = schedulerTesting.runRebootSchedule(schedule);
+    await vi.waitFor(() => expect(reboots).toEqual([alphaId, bravoId]));
+    await schedulerTesting.runRebootSchedule(schedule);
+    expect(reboots).toEqual([alphaId, bravoId]);
+    const getStatus = () => getDb().select().from(schedules).where(eq(schedules.id, schedule.id)).get()?.lastRunStatus;
+    // Only the run in progress reports a result.
+    expect(getStatus()).toBeNull();
+
+    bravoIsBack();
+    await firstRun;
+    expect(getStatus()).toBe("success");
+    const nextRun = schedulerTesting.runRebootSchedule(schedule);
+    await vi.waitFor(() => expect(reboots).toEqual([alphaId, bravoId, alphaId, bravoId]));
+    bravoIsBack();
+    await nextRun;
+  });
+
+  test("reboots by priority and waits for the systems before", async () => {
+    const [alphaId, bravoId] = insertSystems();
+    getDb().update(systems).set({ updatePriority: 2 }).where(eq(systems.id, alphaId)).run();
+    const events: string[] = [];
+    vi.spyOn(updateService, "rebootSystem").mockImplementation(async (systemId) => {
+      events.push(`reboot ${systemId}`);
+      return { success: true, message: "Reboot command sent" };
+    });
+    const waitForReboot = vi.spyOn(updateService, "waitForReboot").mockImplementation(async (systemId) => {
+      events.push(`back ${systemId}`);
+      return true;
+    });
+    const id = scheduleService.createSchedule({
+      name: "Ordered reboot",
+      type: "reboot",
+      systemIds: [alphaId, bravoId],
+      config: { cron: "0 3 * * 0" },
+    });
+    const run = async () => {
+      await schedulerTesting.runRebootSchedule(scheduleService.getSchedule(id)!);
+      const row = getDb().select().from(schedules).where(eq(schedules.id, id)).get();
+      return [row?.lastRunStatus, row?.lastRunMessage];
+    };
+
+    expect(await run()).toEqual(["success", "Sent reboot to 2 systems"]);
+    expect(events).toEqual([`reboot ${bravoId}`, `back ${bravoId}`, `reboot ${alphaId}`, `back ${alphaId}`]);
+
+    waitForReboot.mockResolvedValue(false);
+    expect(await run()).toEqual(["warning", "Sent reboot to 1 system, 1 not back online, 1 cancelled"]);
+  });
+
+  describe("while an upgrade batch is running", () => {
+    let alphaId: number;
+    let bravoId: number;
+    let events: string[];
+    let finishUpgrade: () => void;
+
+    beforeEach(() => {
+      [alphaId, bravoId] = insertSystems();
+      events = [];
+      const upgraded = new Promise<void>((resolve) => { finishUpgrade = resolve; });
+      vi.spyOn(updateService, "applyUpgradeAll").mockImplementation(async (systemId) => {
+        await upgraded;
+        events.push(`upgraded ${systemId}`);
+        return { success: true, output: "" };
+      });
+      vi.spyOn(updateService, "rebootSystem").mockImplementation(async (systemId) => {
+        events.push(`reboot ${systemId}`);
+        return { success: true, message: "Reboot command sent" };
+      });
+    });
+
+    const addGroup = (name: string) =>
+      getDb().insert(dashboardGroups).values({ name }).returning({ id: dashboardGroups.id }).get().id;
+    const setSystem = (id: number, values: Partial<typeof systems.$inferInsert>) =>
+      getDb().update(systems).set(values).where(eq(systems.id, id)).run();
+    const startUpgrade = (systemId: number, scheduled = false) => {
+      getDb().insert(updateCache).values({ systemId, pkgManager: "apt", packageName: "curl", newVersion: "2" }).run();
+      upgradeBatchService.createUpgradeBatch([{ systemId }], { scheduled });
+    };
+    const createRebootSchedule = (systemId: number, onlyIfRequired = false) => scheduleService.createSchedule({
+      name: "Reboot", type: "reboot", systemIds: [systemId], config: { cron: "0 3 * * 0", onlyIfRequired },
+    });
+    const run = (id: number) => schedulerTesting.runRebootSchedule(scheduleService.getSchedule(id)!);
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+    test.each([
+      ["in the same group", () => { const dashboardGroupId = addGroup("web"); setSystem(alphaId, { dashboardGroupId }); setSystem(bravoId, { dashboardGroupId }); }],
+      ["in Ungrouped", () => {}],
+      ["that is reached through the system", () => setSystem(alphaId, { dashboardGroupId: addGroup("web"), proxyJumpSystemId: bravoId })],
+    ])("waits for an upgrade %s", async (_label, arrange) => {
+      arrange();
+      startUpgrade(alphaId);
+      const done = run(createRebootSchedule(bravoId));
+      await settle();
+      expect(events).toEqual([]);
+      finishUpgrade();
+      await done;
+      expect(events).toEqual([`upgraded ${alphaId}`, `reboot ${bravoId}`]);
+    });
+
+    test("does not wait for an upgrade of another group", async () => {
+      setSystem(alphaId, { dashboardGroupId: addGroup("web") });
+      startUpgrade(alphaId);
+      await run(createRebootSchedule(bravoId));
+      expect(events).toEqual([`reboot ${bravoId}`]);
+      finishUpgrade();
+      await vi.waitFor(() => expect(events).toHaveLength(2));
+    });
+
+    test("checks whether a reboot is required only after the upgrade", async () => {
+      vi.spyOn(notificationService, "processScheduledResults").mockResolvedValue(undefined);
+      vi.spyOn(notificationService, "processAppUpdateNotifications").mockResolvedValue(undefined);
+      vi.spyOn(updateService, "checkUpdates").mockImplementation(async (systemId) => {
+        setSystem(systemId, { needsReboot: events.includes(`upgraded ${systemId}`) ? 1 : 0 });
+        return [];
+      });
+      startUpgrade(alphaId);
+      const done = run(createRebootSchedule(alphaId, true));
+      await settle();
+      finishUpgrade();
+      await done;
+      expect(events).toEqual([`upgraded ${alphaId}`, `reboot ${alphaId}`]);
+    });
+
+    test("waits for one that starts between two priorities", async () => {
+      setSystem(bravoId, { updatePriority: 2 });
+      vi.spyOn(updateService, "waitForReboot").mockImplementation(async (systemId) => {
+        if (systemId === alphaId) startUpgrade(bravoId, true);
+        return true;
+      });
+      const id = scheduleService.createSchedule({
+        name: "Reboot", type: "reboot", systemIds: [alphaId, bravoId], config: { cron: "0 3 * * 0" },
+      });
+      const done = run(id);
+      await settle();
+      expect(events).toEqual([`reboot ${alphaId}`]);
+      finishUpgrade();
+      await done;
+      expect(events).toEqual([`reboot ${alphaId}`, `upgraded ${bravoId}`, `reboot ${bravoId}`]);
+    });
+
+    test("does not reboot when the schedule is turned off meanwhile", async () => {
+      startUpgrade(alphaId);
+      const id = createRebootSchedule(bravoId);
+      const done = run(id);
+      await settle();
+      getDb().update(schedules).set({ enabled: 0 }).where(eq(schedules.id, id)).run();
+      finishUpgrade();
+      await done;
+      expect(events).toEqual([`upgraded ${alphaId}`]);
+      expect(getDb().select().from(schedules).where(eq(schedules.id, id)).get()?.lastRunStatus).toBe("warning");
+    });
+  });
+
+  describe("update schedules while systems reboot", () => {
+    const reserve = (systemId: number) =>
+      reserveSystem(systemId, { type: "reboot", startedAt: "2026-01-01 00:00:00", phase: "reconnecting" });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+    let alphaId: number;
+    let bravoId: number;
+    let events: string[];
+
+    beforeEach(() => {
+      [alphaId, bravoId] = insertSystems();
+      events = [];
+      getDb().insert(updateCache).values({ systemId: alphaId, pkgManager: "apt", packageName: "curl", newVersion: "2" }).run();
+      vi.spyOn(notificationService, "processScheduledResults").mockResolvedValue(undefined);
+      vi.spyOn(notificationService, "processAppUpdateNotifications").mockResolvedValue(undefined);
+      vi.spyOn(updateService, "checkUpdates").mockImplementation(async () => {
+        events.push("check");
+        return [];
+      });
+      vi.spyOn(updateService, "applyUpgradeAll").mockImplementation(async () => {
+        events.push("upgrade");
+        return { success: true, output: "" };
+      });
+    });
+
+    const createUpdateSchedule = () => scheduleService.createSchedule({
+      name: "Update", type: "update", systemIds: [alphaId], config: { cron: "0 3 * * 0" },
+    });
+    const run = (id: number) => schedulerTesting.runUpdateSchedule(scheduleService.getSchedule(id)!);
+    const setSystem = (id: number, values: Partial<typeof systems.$inferInsert>) =>
+      getDb().update(systems).set(values).where(eq(systems.id, id)).run();
+    const addGroup = (values: Partial<typeof dashboardGroups.$inferInsert> = {}) =>
+      getDb().insert(dashboardGroups).values({ name: "web", ...values }).returning({ id: dashboardGroups.id }).get().id;
+
+    test.each([
+      ["itself", () => alphaId, () => {}],
+      ["in its group", () => bravoId, () => {}],
+      ["that is its jump host", () => bravoId, () => setSystem(alphaId, { dashboardGroupId: addGroup(), proxyJumpSystemId: bravoId })],
+      ["that runs a script of its group", () => bravoId, () => setSystem(alphaId, {
+        dashboardGroupId: addGroup({ postUpgradeScriptId: "custom:1", postUpgradeSystemId: bravoId }),
+      })],
+    ])("wait until the system %s is back, before they refresh", async (_label, getRebootId, arrange) => {
+      arrange();
+      const release = reserve(getRebootId());
+      const done = run(createUpdateSchedule());
+      await settle();
+      expect(events).toEqual([]);
+      release();
+      await vi.waitFor(() => expect(events[0]).toBe("check"));
+      await done;
+    });
+
+    test("do not wait for a reboot in another group", async () => {
+      setSystem(bravoId, { dashboardGroupId: addGroup() });
+      const release = reserve(bravoId);
+      await run(createUpdateSchedule());
+      expect(events).toEqual(["check", "upgrade"]);
+      release();
+    });
+
+    test("wait for a reboot that starts during the refresh", async () => {
+      let release!: () => void;
+      vi.spyOn(updateService, "checkUpdates").mockImplementation(async () => {
+        events.push("check");
+        release = reserve(bravoId);
+        return [];
+      });
+      const done = run(createUpdateSchedule());
+      await settle();
+      expect(events).toEqual(["check"]);
+      release();
+      await done;
+      expect(events).toEqual(["check", "upgrade"]);
+    });
+
+    test("do not upgrade when the schedule is turned off meanwhile", async () => {
+      const release = reserve(bravoId);
+      const id = createUpdateSchedule();
+      const done = run(id);
+      getDb().update(schedules).set({ enabled: 0 }).where(eq(schedules.id, id)).run();
+      release();
+      await done;
+      expect(events).toEqual([]);
+    });
+
+    test("and reboot schedules that meet do not wait for each other forever", async () => {
+      setSystem(bravoId, { updatePriority: 2 });
+      vi.spyOn(updateService, "rebootSystem").mockImplementation(async (systemId) => {
+        events.push(`reboot ${systemId}`);
+        return { success: true, message: "Reboot command sent" };
+      });
+      const rebootId = scheduleService.createSchedule({
+        name: "Reboot", type: "reboot", systemIds: [alphaId, bravoId], config: { cron: "0 3 * * 0" },
+      });
+      const updateId = createUpdateSchedule();
+      await Promise.all([run(updateId), schedulerTesting.runRebootSchedule(scheduleService.getSchedule(rebootId)!)]);
+      expect(events).toHaveLength(4);
+      // The upgrade does not run between the two reboots.
+      expect(events.indexOf(`reboot ${bravoId}`)).toBe(events.indexOf(`reboot ${alphaId}`) + 1);
+    });
   });
 
   test("reboots only systems that still need a reboot after a fresh check", async () => {
@@ -118,7 +389,7 @@ describe("maintenance schedules", () => {
 
     expect(checkUpdates).toHaveBeenCalledTimes(3);
     expect(rebootSystem).toHaveBeenCalledTimes(1);
-    expect(rebootSystem).toHaveBeenCalledWith(alphaId);
+    expect(rebootSystem).toHaveBeenCalledWith(alphaId, expect.anything());
     const row = getDb().select().from(schedules).where(eq(schedules.id, id)).get();
     expect(row?.lastRunStatus).toBe("warning");
     expect(row?.lastRunMessage).toBe("Checked 2 systems, sent reboot to 1, skipped 1, 1 failed");

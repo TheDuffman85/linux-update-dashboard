@@ -428,6 +428,8 @@ export class SSHConnectionManager {
     const clients: Client[] = [];
 
     try {
+      // No await between these two, so what was validated is what gets connected.
+      context.beforeConnect?.();
       const chain = this.resolveChain(system, context);
       let forwardClient: Client | null = null;
 

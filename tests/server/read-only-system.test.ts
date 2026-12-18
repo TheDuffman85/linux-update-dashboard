@@ -259,6 +259,7 @@ describe("read-only systems", () => {
       const rebootSystem = vi
         .spyOn(updateService, "rebootSystem")
         .mockResolvedValue({ success: true, message: "sent" });
+      vi.spyOn(updateService, "waitForReboot").mockResolvedValue(true);
 
       const autoremoveId = scheduleService.createSchedule({
         name: "Cleanup",

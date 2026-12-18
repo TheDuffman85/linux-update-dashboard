@@ -1480,7 +1480,7 @@ systems.post("/:id/reboot", async (c) => {
     return c.json({ error: result.message, success: false, message: result.message, blocked: true }, 409);
   }
   if (!result.success) {
-    return c.json({ ...result, error: result.message }, 500);
+    return c.json({ ...result, error: result.message }, result.busy ? 409 : 500);
   }
   return c.json(result);
 });

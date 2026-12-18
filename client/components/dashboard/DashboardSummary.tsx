@@ -6,10 +6,11 @@ import {
 } from "../../lib/dashboard-search";
 import { useI18n } from "../../lib/i18n";
 import { InstalledPackagesIcon } from "../SystemSectionIcons";
+import { UPGRADE_ICON_PATH } from "../UpgradeMenuButton";
 
 const filters = [
   { key: "upToDate", label: "upToDate2", filter: "uptodate", icon: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM8 12l3 3 5-6", color: "text-green-600 dark:text-green-400" },
-  { key: "needsUpdates", label: "needUpdates", filter: "updates", icon: "M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" },
+  { key: "needsUpdates", label: "needUpdates", filter: "updates", icon: UPGRADE_ICON_PATH },
   { key: "needsReboot", label: "needsReboot", filter: "reboot", icon: "M12 2v10M6 5a9 9 0 1 0 12 0", optional: true },
   { key: "servicesNeedRestart", label: "needServiceRestart", filter: "restart", icon: "M3 11a9 9 0 1 1 2 7M3 4v7h7", optional: true },
   { key: "lifecycleWarnings", label: "osWarnings", filter: "os-warning", icon: "M12 8v4m0 3h.01M3 18l8-14q1-2 2 0l8 14q1 2-1 2H4q-2 0-1-2Z", optional: true },
