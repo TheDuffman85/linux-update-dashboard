@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import type { ReactNode } from "react";
@@ -9,6 +9,8 @@ const {
   mockUseDashboardLinkLookup,
   mockUseRefreshCache,
   mockUseUpgradeAllBatch,
+  mockUseAutoremoveAll,
+  mockUseRebootAll,
   mockUseTrackedUpgradeBatch,
   mockUseDashboardGroups,
   mockUseCreateDashboardGroup,
@@ -29,6 +31,8 @@ const {
   mockUseDashboardLinkLookup: vi.fn(),
   mockUseRefreshCache: vi.fn(),
   mockUseUpgradeAllBatch: vi.fn(),
+  mockUseAutoremoveAll: vi.fn(),
+  mockUseRebootAll: vi.fn(),
   mockUseTrackedUpgradeBatch: vi.fn(),
   mockUseDashboardGroups: vi.fn(),
   mockUseCreateDashboardGroup: vi.fn(),
@@ -54,6 +58,8 @@ vi.mock("../../client/lib/dashboard", () => ({
 vi.mock("../../client/lib/updates", () => ({
   useRefreshCache: mockUseRefreshCache,
   useUpgradeAllBatch: mockUseUpgradeAllBatch,
+  useAutoremoveAll: mockUseAutoremoveAll,
+  useRebootAll: mockUseRebootAll,
   useTrackedUpgradeBatch: mockUseTrackedUpgradeBatch,
 }));
 
@@ -120,14 +126,14 @@ import Dashboard, {
   compareUpgradeModalGroups,
   compareUpgradeModalSystems,
   getDashboardUpgradeToast,
-  getGroupSelectionState,
+  getUpgradeControls,
   isPreselectedForUpgradeAll,
   isSystemInUpgradeScope,
   isUpgradeAllSubmitDisabled,
   isUpgradePresetSelected,
   selectDashboardSystems,
-  UpgradeModalGroupHeading,
 } from "../../client/pages/Dashboard";
+import { getGroupSelectionState, SystemGroupHeading } from "../../client/components/dashboard/SystemGroupHeading";
 import {
   compareSystemsByName,
   DashboardSystemGroups,
@@ -194,6 +200,8 @@ describe("Dashboard", () => {
       dataUpdatedAt: Date.now(),
     });
     mockUseRefreshCache.mockReturnValue({ mutate: vi.fn(), isPending: false });
+    mockUseAutoremoveAll.mockReturnValue({ mutateAsync: vi.fn(), isPending: false, variables: undefined });
+    mockUseRebootAll.mockReturnValue({ mutateAsync: vi.fn(), isPending: false, variables: undefined });
     mockUseTrackedUpgradeBatch.mockReturnValue({ batchId: null, progress: {}, dismiss: vi.fn() });
     mockUseUpgradeAllBatch.mockReturnValue({
       mutate: vi.fn(),
@@ -261,17 +269,6 @@ describe("Dashboard", () => {
     });
   });
 
-  test("does not show the total update count on the Upgrade All dashboard button", () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-
-    expect(html).toContain("Upgrade All");
-    expect(html).not.toContain("Upgrade All (7)");
-  });
-
   test("hides upgrade, refresh, and edit controls for read-only users", () => {
     mockUseAuth.mockReturnValue({ isReadOnly: true });
 
@@ -282,8 +279,8 @@ describe("Dashboard", () => {
     );
 
     expect(html).toContain("Alpha");
-    expect(html).not.toContain("Upgrade All");
-    expect(html).not.toContain("Refresh All");
+    expect(html).not.toContain('title="Upgrade"');
+    expect(html).not.toContain('title="Refresh All"');
     expect(html).not.toContain("Edit mode");
   });
 
@@ -383,7 +380,7 @@ describe("Dashboard", () => {
       </MemoryRouter>,
     );
 
-    expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade All"))).toBe(
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, 'title="Upgrade"'))).toBe(
       true,
     );
   });
@@ -954,6 +951,25 @@ describe("Dashboard", () => {
     expect(eol).not.toContain("bg-green-100");
   });
 
+  test.each([
+    [undefined, "Rebooting..."],
+    ["queued", "Reboot queued"],
+  ])("labels a rebooting system instead of calling it up to date (phase %s)", (phase, label) => {
+    mockUseDashboardSystems.mockReturnValue({
+      data: [{
+        id: 1, name: "Alpha", hostname: "alpha.local", port: 22, isReachable: 1, updateCount: 0, securityCount: 0,
+        keptBackCount: 0, lastCheck: null, excludeFromUpgradeAll: 0, dashboardGroupId: null, dashboardOrder: 1,
+        pkgManager: "apt", detectedPkgManagers: ["apt"],
+        activeOperation: { type: "reboot", startedAt: "2026-05-18 10:00:00", phase },
+      }],
+      dataUpdatedAt: Date.now(),
+    });
+    const html = renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    const status = html.slice(html.indexOf('class="system-status')).split("</a>")[0];
+    expect(status).toContain(label);
+    expect(status).not.toContain("Up to date");
+  });
+
   test("keeps the Upgrade All launcher available when the only updated system is busy", () => {
     mockUseDashboardSystems.mockReturnValue({
       data: [
@@ -994,8 +1010,8 @@ describe("Dashboard", () => {
       </MemoryRouter>,
     );
 
-    expect(hasDisabledAttribute(getOpeningButtonTag(html, "Refresh All"))).toBe(true);
-    expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade All"))).toBe(
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, 'title="Refresh All"'))).toBe(true);
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, 'title="Upgrade"'))).toBe(
       false,
     );
   });
@@ -1050,7 +1066,7 @@ describe("Dashboard", () => {
       </MemoryRouter>,
     );
 
-    expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade All"))).toBe(
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, 'title="Upgrade"'))).toBe(
       false,
     );
   });
@@ -1068,7 +1084,7 @@ describe("Dashboard", () => {
     expect(
       hasDisabledAttribute(getOpeningButtonTag(html, "Refreshing...")),
     ).toBe(true);
-    expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade All"))).toBe(
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, 'title="Upgrade"'))).toBe(
       false,
     );
     expect(html).not.toContain("Upgrading...");
@@ -1118,7 +1134,7 @@ describe("Dashboard", () => {
     expect(
       hasDisabledAttribute(getOpeningButtonTag(html, "Refreshing...")),
     ).toBe(true);
-    expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade All"))).toBe(
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, 'title="Upgrade"'))).toBe(
       false,
     );
     expect(html).not.toContain("Upgrading...");
@@ -1171,19 +1187,17 @@ describe("Dashboard", () => {
 
   test("renders a select-all checkbox in the Upgrade All modal heading", () => {
     const partial = renderToStaticMarkup(
-      <UpgradeModalGroupHeading
+      <SystemGroupHeading
         name="Production"
         systemCount={2}
-        updatePriority={1}
         selectionState="some"
         onToggleSelection={vi.fn()}
       />,
     );
     const all = renderToStaticMarkup(
-      <UpgradeModalGroupHeading
+      <SystemGroupHeading
         name="Production"
         systemCount={2}
-        updatePriority={1}
         selectionState="all"
         onToggleSelection={vi.fn()}
       />,
@@ -1197,10 +1211,10 @@ describe("Dashboard", () => {
 
   test("shows the group upgrade priority in the Upgrade All modal heading", () => {
     const html = renderToStaticMarkup(
-      <UpgradeModalGroupHeading
+      <SystemGroupHeading
         name="Production"
         systemCount={3}
-        updatePriority={4}
+        priority={{ value: 4, help: "Lower numbers first" }}
       />,
     );
 
@@ -1209,7 +1223,7 @@ describe("Dashboard", () => {
     expect(html).toContain('class="ml-auto mr-3"');
     expect(html).toContain("bg-slate-100");
     expect(html).toContain(
-      'title="Lower numbers upgrade first. Groups with the same priority upgrade in parallel."',
+      'title="Lower numbers first"',
     );
   });
 
@@ -1684,9 +1698,8 @@ describe("Dashboard", () => {
     );
     expect(editHtml).toContain('data-dashboard-system-upgrade-priority="true"');
     expect(editHtml).toContain('data-dashboard-system-upgrade-all-preselection="true"');
-    expect(editHtml).toContain('aria-label="Preselect Alpha for Upgrade All"');
-    expect(editHtml).toContain("Upgrade All");
-    expect(editHtml).toContain("When off, this system starts unchecked but remains available for manual selection.");
+    expect(editHtml).toContain('aria-label="Preselect Alpha"');
+    expect(editHtml).toContain("When off, this system starts unchecked in the Upgrade, Autoremove, and Reboot dialogs.");
     expect(editHtml).toContain('aria-label="Upgrade priority for Alpha"');
     expect(editHtml).toContain(
       'aria-label="Decrease upgrade priority for Alpha"',
@@ -1754,67 +1767,128 @@ describe("Dashboard", () => {
       />,
     );
 
-    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="Preselect Manual only for Upgrade All"/);
+    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="Preselect Manual only"/);
   });
 
-  test("shows group Upgrade only when enabled and for groups with idle systems that have updates", () => {
-    const renderGroups = (
-      onUpgradeGroup?: (groupId: number | null, name: string) => void,
-      editMode = false,
-    ) =>
-      renderToStaticMarkup(
-        <DashboardSystemGroups
-          systems={[
-            { id: 1, name: "web-1", dashboardGroupId: 1, dashboardOrder: 1, updatePriority: 1, sortOrder: 1, updateCount: 3, activeOperation: null },
-            { id: 2, name: "db-1", dashboardGroupId: 2, dashboardOrder: 1, updatePriority: 1, sortOrder: 2, updateCount: 0, activeOperation: null },
-            { id: 3, name: "db-2", dashboardGroupId: 2, dashboardOrder: 2, updatePriority: 1, sortOrder: 3, updateCount: 2, activeOperation: { type: "upgrade_all", startedAt: "2026-01-01 00:00:00" } },
-          ] as System[]}
-          groups={[
-            { id: 1, name: "Web", sortOrder: 0, updatePriority: 1 },
-            { id: 2, name: "Databases", sortOrder: 1, updatePriority: 1 },
-          ] as never}
-          ungroupedSortOrder={2}
-          ungroupedUpdatePriority={1}
-          editMode={editMode}
-          onToggleEditMode={vi.fn()}
-          onCreateGroup={vi.fn()}
-          onRenameGroup={vi.fn()}
-          onDeleteGroup={vi.fn()}
-          onUpgradeGroup={onUpgradeGroup}
-          saveGroupOrder={vi.fn().mockResolvedValue(undefined)}
-          saveGroupUpdatePriority={vi.fn().mockResolvedValue(undefined)}
-          saveSystemUpdatePriority={vi.fn().mockResolvedValue(undefined)}
-          saveSystemUpgradeAllExclusion={vi.fn().mockResolvedValue(undefined)}
-          saveSystemPlacements={vi.fn().mockResolvedValue(undefined)}
-          onError={vi.fn()}
-          renderSystem={(system) => <span>{system.name}</span>}
-        />,
-      );
-
-    // Disabled by default: no button, and the edit-mode switch is off.
-    expect(renderGroups(vi.fn())).not.toContain("data-dashboard-group-upgrade");
-    expect(renderGroups(vi.fn(), true)).toMatch(
-      /role="switch" aria-checked="false" title="Show an Upgrade button on each group"/,
-    );
-
-    vi.stubGlobal("window", {
+  describe("group controls", () => {
+    const system = (id: number, name: string, dashboardGroupId: number | null, overrides = {}) => ({
+      id,
+      name,
+      hostname: `${name}.local`,
+      port: 22,
+      isReachable: 1,
+      dashboardGroupId,
+      dashboardOrder: id,
+      updatePriority: 1,
+      updateCount: 0,
+      securityCount: 0,
+      keptBackCount: 0,
+      needsReboot: 0,
+      readOnly: 0,
+      hidden: 0,
+      activeOperation: null,
+      detectedPkgManagers: ["apt"],
+      autoremoveSupport: { supportedManagers: ["apt"], skippedManagers: [] },
+      ...overrides,
+    });
+    const renderDashboard = () => renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    const enableGroupControls = () => vi.stubGlobal("window", {
       localStorage: {
-        getItem: vi.fn((key: string) =>
-          key === "ludash.dashboard.group-upgrade" ? "true" : null,
-        ),
+        // The key of the former "Group upgrade" switch, so its setting carries over.
+        getItem: vi.fn((key: string) => key === "ludash.dashboard.group-upgrade" ? "true" : null),
         setItem: vi.fn(),
       },
+      sessionStorage: { getItem: vi.fn(() => null), setItem: vi.fn(), removeItem: vi.fn() },
     });
-    try {
-      const html = renderGroups(vi.fn());
-      expect(html).toContain('aria-label="Upgrade systems in Web"');
-      expect(html).not.toContain('aria-label="Upgrade systems in Databases"');
-      expect(html).not.toContain('aria-label="Upgrade systems in Ungrouped"');
-      expect(renderGroups(undefined)).not.toContain("data-dashboard-group-upgrade");
-      expect(renderGroups(vi.fn(), true)).not.toContain("data-dashboard-group-upgrade");
-    } finally {
+
+    beforeEach(() => {
+      mockUseDashboardSystems.mockReturnValue({
+        data: [
+          system(1, "web-1", 1, { updateCount: 3 }),
+          system(2, "web-2", 1, { updateCount: 2 }),
+          system(3, "db-1", 2, { updateCount: 4, activeOperation: { type: "check", startedAt: "2026-01-01 00:00:00" } }),
+          system(4, "viewer", 3, { updateCount: 1, readOnly: 1 }),
+        ],
+        dataUpdatedAt: Date.now(),
+      });
+      mockUseDashboardGroups.mockReturnValue({
+        data: {
+          groups: [
+            { id: 1, name: "Web", sortOrder: 0, updatePriority: 1 },
+            { id: 2, name: "Databases", sortOrder: 1, updatePriority: 1 },
+            { id: 3, name: "Observed", sortOrder: 2, updatePriority: 1 },
+          ],
+          ungroupedSortOrder: 3,
+          ungroupedUpdatePriority: 1,
+        },
+      });
+    });
+    afterEach(() => {
       vi.unstubAllGlobals();
-    }
+    });
+
+    test("are hidden until they are turned on", () => {
+      expect(renderDashboard()).not.toContain("data-dashboard-group-controls");
+    });
+
+    test("show refresh and upgrade with its menu on each group", () => {
+      enableGroupControls();
+      const html = renderDashboard();
+
+      expect(html.match(/data-dashboard-group-controls/g)).toHaveLength(3);
+      expect(hasDisabledAttribute(getOpeningButtonTag(html, "Refresh systems in Web"))).toBe(false);
+      const webUpgrade = html.slice(html.indexOf('aria-label="Upgrade systems in Web"'));
+      expect(webUpgrade).toContain(">Upgrade</span>");
+      expect(html).toContain('aria-label="Web: Show maintenance actions"');
+    });
+
+    test("disable what a busy group cannot run and offer no upgrade on read-only systems", () => {
+      enableGroupControls();
+      const html = renderDashboard();
+
+      expect(html).not.toContain('aria-label="Refresh systems in Databases"');
+      expect(hasDisabledAttribute(getOpeningButtonTag(html, "Upgrade systems in Databases"))).toBe(true);
+      expect(hasDisabledAttribute(getOpeningButtonTag(html, "Databases: Show maintenance actions"))).toBe(true);
+      expect(html).toContain('aria-label="Refresh systems in Observed"');
+      expect(html).not.toContain("Upgrade systems in Observed");
+    });
+
+    test("are not offered to read-only users", () => {
+      enableGroupControls();
+      mockUseAuth.mockReturnValue({ isReadOnly: true });
+      const html = renderDashboard();
+      expect(html).not.toContain("data-dashboard-group-controls");
+      expect(html).not.toContain("Show maintenance actions");
+    });
+  });
+
+  test("offers the same upgrade button and maintenance menu for the whole dashboard", () => {
+    const html = renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    expect(html).toContain(">Upgrade</span>");
+    expect(hasDisabledAttribute(getOpeningButtonTag(html, 'aria-label="Show maintenance actions"'))).toBe(false);
+  });
+
+  test("offers only what the changeable and available systems support", () => {
+    const systems = [
+      { id: 1, updateCount: 2, readOnly: 0, detectedPkgManagers: ["pacman"] },
+      { id: 2, updateCount: 3, readOnly: 0, detectedPkgManagers: ["apt"], autoremoveSupport: { supportedManagers: ["apt"], skippedManagers: [] } },
+      { id: 3, updateCount: 9, readOnly: 1, detectedPkgManagers: ["apt"] },
+    ] as unknown as System[];
+
+    expect(getUpgradeControls(systems, () => true)).toEqual({
+      hasChangeableSystems: true,
+      canUpgrade: true,
+      offersAutoremove: true,
+      canAutoremove: true,
+      canReboot: true,
+    });
+    expect(getUpgradeControls(systems, (system) => system.id === 1)).toMatchObject({
+      canUpgrade: true,
+      offersAutoremove: true,
+      canAutoremove: false,
+      canReboot: true,
+    });
+    expect(getUpgradeControls([systems[2]], () => true)).toMatchObject({ hasChangeableSystems: false, canReboot: false });
   });
 
   test("sorts system names case-insensitively and with natural number ordering", () => {

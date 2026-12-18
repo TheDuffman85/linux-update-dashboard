@@ -26,7 +26,8 @@ import {
 const GRID_VIEW_STORAGE_KEY = "ludash.dashboard.grid-view";
 const COLLAPSED_GROUPS_STORAGE_KEY = "ludash.dashboard.collapsed-groups";
 const GROUP_BADGES_STORAGE_KEY = "ludash.dashboard.group-badges";
-const GROUP_UPGRADE_STORAGE_KEY = "ludash.dashboard.group-upgrade";
+// Named after the Upgrade button, which was the only control at first.
+const GROUP_CONTROLS_STORAGE_KEY = "ludash.dashboard.group-upgrade";
 const UNGROUPED_KEY = "ungrouped";
 
 type DragItem = { kind: "system"; id: number } | { kind: "group"; id: string };
@@ -202,7 +203,7 @@ export function DashboardSystemGroups({
   loadingSystemId = null,
   onRenameGroup,
   onDeleteGroup,
-  onUpgradeGroup,
+  renderGroupControls,
   onEditGroupScripts,
   onRunGroupPostUpgradeScript,
   onDismissGroupPostUpgradePending,
@@ -237,7 +238,8 @@ export function DashboardSystemGroups({
   loadingSystemId?: number | null;
   onRenameGroup: (group: DashboardGroup) => void;
   onDeleteGroup: (group: DashboardGroup) => void;
-  onUpgradeGroup?: (groupId: number | null, name: string) => void;
+  /** The refresh and upgrade buttons of a group, or of Ungrouped. Absent for read-only users. */
+  renderGroupControls?: (groupId: number | null, name: string) => ReactNode;
   /** Opens the group's pre- and post-upgrade scripts. Absent for read-only users. */
   onEditGroupScripts?: (group: DashboardGroup) => void;
   onRunGroupPostUpgradeScript?: (group: DashboardGroup) => void;
@@ -276,7 +278,7 @@ export function DashboardSystemGroups({
   const [collapsedGroups, setCollapsedGroups] =
     useState<Set<string>>(readCollapsedGroups);
   const [groupBadgesEnabled, setGroupBadgesEnabled] = useStoredFlag(GROUP_BADGES_STORAGE_KEY);
-  const [groupUpgradeEnabled, setGroupUpgradeEnabled] = useStoredFlag(GROUP_UPGRADE_STORAGE_KEY);
+  const [groupControlsEnabled, setGroupControlsEnabled] = useStoredFlag(GROUP_CONTROLS_STORAGE_KEY);
   const [
     savingUpgradeAllPreselectionSystemIds,
     setSavingUpgradeAllPreselectionSystemIds,
@@ -630,7 +632,7 @@ export function DashboardSystemGroups({
       onError(
         error instanceof Error
           ? error.message
-          : t("pages.dashboard.failedToSaveUpgradeAllPreselection"),
+          : t("pages.dashboard.failedToSavePreselection"),
       );
     } finally {
       setSavingUpgradeAllPreselectionSystemIds((current) => {
@@ -648,10 +650,10 @@ export function DashboardSystemGroups({
         type="button"
         role="switch"
         aria-checked={preselected}
-        aria-label={t("pages.dashboard.preselectNameForUpgradeAll", {
+        aria-label={t("pages.dashboard.preselectName", {
           name: system.name,
         })}
-        title={t("pages.dashboard.preselectForUpgradeAllHelp")}
+        title={t("pages.dashboard.preselectHelp")}
         onClick={() => void persistSystemUpgradeAllPreselection(system)}
         disabled={busy || savingUpgradeAllPreselectionSystemIds.has(system.id)}
         data-dashboard-system-upgrade-all-preselection
@@ -666,7 +668,7 @@ export function DashboardSystemGroups({
             className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${preselected ? "translate-x-3" : ""}`}
           />
         </span>
-        <span className="truncate">{t("pages.dashboard.upgradeAll")}</span>
+        <span className="truncate">{t("pages.dashboard.preselect")}</span>
       </button>
     );
   };
@@ -1539,27 +1541,11 @@ export function DashboardSystemGroups({
               {renderUpdatePriorityControl(section)}
             </div>
           )}
-          {!editMode &&
-            groupUpgradeEnabled &&
-            onUpgradeGroup &&
-            section.systems.some(
-              (system) => system.updateCount > 0 && system.readOnly !== 1 && !system.activeOperation,
-            ) && (
-              <button
-                type="button"
-                data-dashboard-group-upgrade
-                onClick={() => onUpgradeGroup(section.groupId, section.name)}
-                className="shrink-0 px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
-                title={t("pages.dashboard.upgradeSystemsInName", {
-                  name: section.name,
-                })}
-                aria-label={t("pages.dashboard.upgradeSystemsInName", {
-                  name: section.name,
-                })}
-              >
-                {t("pages.dashboard.upgrade")}
-              </button>
-            )}
+          {!editMode && groupControlsEnabled && renderGroupControls && (
+            <div data-dashboard-group-controls className="flex shrink-0 items-center gap-2">
+              {renderGroupControls(section.groupId, section.name)}
+            </div>
+          )}
         </div>
         {renderGroupPostUpgradePending(section)}
         {!isCollapsed && (
@@ -1640,20 +1626,20 @@ export function DashboardSystemGroups({
             <button
               type="button"
               role="switch"
-              aria-checked={groupUpgradeEnabled}
-              onClick={() => setGroupUpgradeEnabled(!groupUpgradeEnabled)}
-              title={t("pages.dashboard.groupUpgradeHelp")}
+              aria-checked={groupControlsEnabled}
+              onClick={() => setGroupControlsEnabled(!groupControlsEnabled)}
+              title={t("pages.dashboard.groupControlsHelp")}
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-blue-200 bg-white/80 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-white dark:border-blue-800 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-900"
             >
               <span
-                className={`relative h-4 w-7 rounded-full transition-colors ${groupUpgradeEnabled ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`}
+                className={`relative h-4 w-7 rounded-full transition-colors ${groupControlsEnabled ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-600"}`}
                 aria-hidden="true"
               >
                 <span
-                  className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${groupUpgradeEnabled ? "translate-x-3" : ""}`}
+                  className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${groupControlsEnabled ? "translate-x-3" : ""}`}
                 />
               </span>
-              {t("pages.dashboard.groupUpgrade")}
+              {t("pages.dashboard.groupControls")}
             </button>
           )}
           {editMode && (

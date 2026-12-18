@@ -9,7 +9,7 @@ import { eq, sql } from "drizzle-orm";
 import type { WSContext } from "hono/ws";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { users } from "../../server/db/schema";
-import { initSession } from "../../server/auth/session";
+import { initSession, verifySessionToken } from "../../server/auth/session";
 import { hashPassword } from "../../server/auth/password";
 import { initEncryptor } from "../../server/security";
 import { authMiddleware } from "../../server/middleware/auth";
@@ -253,13 +253,14 @@ describe("live output streams end with their session", () => {
     expect(stream.close).toHaveBeenCalledWith(SESSION_ENDED_CLOSE_CODE, "Session ended");
   });
 
-  test("a new SSO sign-in closes streams of the identity's earlier sessions", async () => {
-    const earlier = openSocket(await sessionToken(ssoId, "oidc"));
+  test("a new SSO sign-in keeps the sessions and streams of other devices, with the new role", async () => {
+    const otherToken = await sessionToken(ssoId, "oidc");
+    const otherDevice = openSocket(otherToken);
     const token = await sessionToken(ssoId, "oidc");
     const thisBrowser = openSocket(token);
     handleCallback.mockResolvedValue({
       username: "sso",
-      role: "admin",
+      role: "read-only",
       issuer: ISSUER,
       subject: "sso-sub",
     });
@@ -271,7 +272,30 @@ describe("live output streams end with their session", () => {
     );
     expect(res.status).toBe(302);
 
-    expect(earlier.close).toHaveBeenCalledWith(SESSION_ENDED_CLOSE_CODE, "Session ended");
+    expect(otherDevice.close).not.toHaveBeenCalled();
     expect(thisBrowser.close).not.toHaveBeenCalled();
+    expect(await verifySessionToken(otherToken)).toMatchObject({ userId: ssoId, role: "read-only" });
+  });
+
+  test("claiming an account without an identity ends its earlier sessions", async () => {
+    getDb().update(users).set({ oidcIssuer: null, oidcSubject: null }).where(eq(users.id, ssoId)).run();
+    const earlierToken = await sessionToken(ssoId, "oidc");
+    const earlier = openSocket(earlierToken);
+    handleCallback.mockResolvedValue({
+      username: "sso",
+      role: "admin",
+      issuer: ISSUER,
+      subject: "sso-sub",
+    });
+
+    const res = await app.request(
+      "/api/auth/oidc/callback?code=x&state=y",
+      { headers: { cookie: LOGIN_TRANSACTION } },
+      { incoming },
+    );
+    expect(res.status).toBe(302);
+
+    expect(earlier.close).toHaveBeenCalledWith(SESSION_ENDED_CLOSE_CODE, "Session ended");
+    expect(await verifySessionToken(earlierToken)).toBeNull();
   });
 });

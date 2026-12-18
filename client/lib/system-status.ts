@@ -6,6 +6,8 @@ type OsLifecycleStatus = "supported" | "support_ending" | "support_ended" | "app
 export type SystemUpdateState =
   | "upgrading"
   | "maintaining"
+  | "rebooting"
+  | "reboot_queued"
   | "checking"
   | "unreachable"
   | "check_failed"
@@ -112,6 +114,8 @@ export function deriveSystemUpdateState(
   if (activeType === "group_pre_upgrade" || activeType === "group_post_upgrade") return "maintaining";
   if (options?.upgrading || activeType?.includes("upgrade")) return "upgrading";
   if (activeType === "autoremove" || activeType === "custom_action") return "maintaining";
+  // A bulk reboot goes by priority, so a system can wait for its turn.
+  if (activeType === "reboot") return system.activeOperation?.phase === "queued" ? "reboot_queued" : "rebooting";
   if (system.isReachable === -1) return "unreachable";
   if (system.lastCheck?.status === "failed") return "check_failed";
   if (system.lastCheck?.status === "warning") return "check_warning";
@@ -125,7 +129,7 @@ export function getSystemStatusDotClass(state: SystemUpdateState): string {
   if (state === "check_failed" || state === "unreachable" || state === "eol") return "bg-red-500";
   if (state === "check_warning" || state === "updates_available") return "bg-amber-500";
   if (state === "up_to_date") return "bg-green-500";
-  if (state === "upgrading" || state === "maintaining" || state === "checking") return "bg-blue-500";
+  if (["upgrading", "maintaining", "rebooting", "reboot_queued", "checking"].includes(state)) return "bg-blue-500";
   return "bg-slate-400";
 }
 

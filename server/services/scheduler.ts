@@ -3,6 +3,7 @@ import { getConfiguredTimeZone } from "../time-zone";
 import { eq } from "drizzle-orm";
 import { getDb } from "../db";
 import { systems } from "../db/schema";
+import * as bulkMaintenanceService from "./bulk-maintenance-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import * as notificationService from "./notification-service";
 import * as scheduleService from "./schedule-service";
@@ -195,6 +196,13 @@ function formatReadOnlySkipped(count: number): string {
   return count ? `, skipped ${count} read-only` : "";
 }
 
+/** True when a schedule was turned off, deleted, or given other work since its run started. */
+function isScheduleOutdated(schedule: SerializedSchedule): boolean {
+  const current = scheduleService.getSchedule(schedule.id);
+  const work = ({ type, systemIds, config }: SerializedSchedule) => JSON.stringify([type, systemIds, config]);
+  return !current?.enabled || work(current) !== work(schedule);
+}
+
 async function runUpdateSchedule(
   schedule: SerializedSchedule,
   generation: number,
@@ -203,6 +211,18 @@ async function runUpdateSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
+    // Before the refresh, which fails on a system that is restarting.
+    let waited = await upgradeBatchService.waitForRebootsBeforeUpgrade(getScheduleSystemIds(schedule));
+    const isOutdated = () => {
+      if (!waited || !isScheduleOutdated(schedule)) return false;
+      scheduleService.markScheduleFinished(
+        schedule.id,
+        "warning",
+        "No system upgraded: the schedule was changed while it waited for reboots to finish",
+      );
+      return true;
+    };
+    if (isOutdated()) return;
     const scopedIds = getScheduleSystemIds(schedule);
     logger.info("Update schedule running", {
       scheduleId: schedule.id,
@@ -211,6 +231,10 @@ async function runUpdateSchedule(
     });
 
     const { checkedIds, failedIds } = await checkSystemsAndNotify(scopedIds);
+    // A reboot can have started during the refresh. Nothing may be awaited from here until the
+    // batch is created, as later reboots only wait for batches that exist.
+    waited = await upgradeBatchService.waitForRebootsBeforeUpgrade(checkedIds) || waited;
+    if (isOutdated()) return;
     // Read-only systems are checked like the others but never upgraded.
     const upgradeIds = checkedIds.filter((id) => {
       if (systemService.isSystemReadOnly(id)) return false;
@@ -225,7 +249,7 @@ async function runUpdateSchedule(
     let groupScriptWarnings = 0;
     // Runs as a batch, so group and system priorities and group scripts apply
     // as they do for Upgrade All. A system that a batch already upgrades is skipped.
-    const batchIds = upgradeIds.filter((id) => !upgradeBatchService.getQueuedOrRunningOperation(id));
+    const batchIds = upgradeIds.filter((id) => !upgradeBatchService.getQueuedUpgrade(id));
     if (batchIds.length > 0) {
       const { batchId } = upgradeBatchService.createUpgradeBatch(
         batchIds.map((systemId) => ({ systemId })),
@@ -347,15 +371,38 @@ async function runAutoremoveSchedule(
   }
 }
 
+/** The reboot schedules whose last run has not finished, also across a restart of the runtime. */
+const runningRebootSchedules = new Set<number>();
+
 async function runRebootSchedule(
   schedule: SerializedSchedule,
   generation: number,
 ): Promise<void> {
   if (generation !== schedulerGeneration || !isRebootConfig(schedule.config)) return;
-  scheduleService.markScheduleStarted(schedule.id);
+  // A second run would reboot the systems that are back again, while later ones still restart.
+  // The status stays with the run in progress, which reports its own result.
+  if (runningRebootSchedules.has(schedule.id)) {
+    logger.warn("Reboot schedule skipped, as its last run has not finished", {
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+    });
+    return;
+  }
+  runningRebootSchedules.add(schedule.id);
 
   try {
+    scheduleService.markScheduleStarted(schedule.id);
     const { onlyIfRequired } = schedule.config;
+    // Before the check below, as an upgrade can be what makes a reboot necessary.
+    const waited = await upgradeBatchService.waitForBatchesBeforeReboot(getScheduleSystemIds(schedule));
+    if (waited && isScheduleOutdated(schedule)) {
+      scheduleService.markScheduleFinished(
+        schedule.id,
+        "warning",
+        "No system rebooted: the schedule was changed while it waited for upgrades to finish",
+      );
+      return;
+    }
     const scheduledIds = getScheduleSystemIds(schedule);
     const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
     const readOnlySkipped = scheduledIds.length - scopedIds.length;
@@ -382,43 +429,38 @@ async function runRebootSchedule(
       });
     }
 
-    let rebooted = 0;
-    let failed = failedIds.length;
-    for (const id of rebootIds) {
-      try {
-        const result = await updateService.rebootSystem(id);
-        if (result.success) rebooted += 1;
-        else failed += 1;
-      } catch (error) {
-        failed += 1;
-        logger.error("Scheduled reboot failed", {
-          scheduleId: schedule.id,
-          systemId: id,
-          error: String(error),
-        });
-      }
-    }
+    // Group and system priorities apply, as they do for a bulk reboot from the dashboard.
+    const results = await bulkMaintenanceService.rebootSystems(rebootIds, { scheduled: true });
+    const count = (status: bulkMaintenanceService.BulkMaintenanceStatus) =>
+      results.filter((result) => result.status === status).length;
+    // A warning means that the system got the command but did not come back in time.
+    const notBack = count("warning");
+    const cancelled = count("cancelled");
+    const rebooted = count("success") + notBack;
+    const failed = failedIds.length + count("failed");
+    const hasProblems = failed + cancelled + notBack > 0;
+    const problems = [
+      failed ? `, ${failed} failed` : "",
+      notBack ? `, ${notBack} not back online` : "",
+      cancelled ? `, ${cancelled} cancelled` : "",
+    ].join("");
 
     if (onlyIfRequired) {
-      const status = failed === 0 ? "success" : checkedIds.length > 0 ? "warning" : "failed";
+      const status = hasProblems ? (checkedIds.length > 0 ? "warning" : "failed") : "success";
       const skipped = checkedIds.length - rebootIds.length;
       scheduleService.markScheduleFinished(
         schedule.id,
         status,
-        `Checked ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}, sent reboot to ${rebooted}, skipped ${skipped}${
-          failed ? `, ${failed} failed` : ""
-        }${formatReadOnlySkipped(readOnlySkipped)}`,
+        `Checked ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}, sent reboot to ${rebooted}, skipped ${skipped}${problems}${formatReadOnlySkipped(readOnlySkipped)}`,
       );
       return;
     }
 
-    const status = failed === 0 ? "success" : rebooted > 0 ? "warning" : "failed";
+    const status = hasProblems ? (rebooted > 0 ? "warning" : "failed") : "success";
     scheduleService.markScheduleFinished(
       schedule.id,
       status,
-      `Sent reboot to ${rebooted} system${rebooted === 1 ? "" : "s"}${
-        failed ? `, ${failed} failed` : ""
-      }${formatReadOnlySkipped(readOnlySkipped)}`,
+      `Sent reboot to ${rebooted} system${rebooted === 1 ? "" : "s"}${problems}${formatReadOnlySkipped(readOnlySkipped)}`,
     );
   } catch (error) {
     logger.error("Reboot schedule error", {
@@ -426,6 +468,8 @@ async function runRebootSchedule(
       error: String(error),
     });
     scheduleService.markScheduleFinished(schedule.id, "failed", String(error));
+  } finally {
+    runningRebootSchedules.delete(schedule.id);
   }
 }
 

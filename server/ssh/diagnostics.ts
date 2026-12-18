@@ -5,6 +5,11 @@ import type { ApprovedHostKeyInput } from "../services/system-connection-validat
 export interface SSHConnectContext {
   systemId?: number;
   approvedHostKeys?: ApprovedHostKeyInput[];
+  /**
+   * Runs once the connection has its slot, right before the jump hosts are looked up,
+   * as the settings may have changed while it waited. Throwing cancels the connection.
+   */
+  beforeConnect?: () => void;
 }
 
 export interface SSHAttemptLogMeta {

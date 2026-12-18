@@ -449,6 +449,8 @@ export const updateHistory = sqliteTable("update_history", {
 
 export const upgradeBatches = sqliteTable("upgrade_batches", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  /** "upgrade_all" or "full_upgrade_all": which scripts the batch runs and what it reports to hooks. */
+  operation: text("operation").notNull().default("upgrade_all"),
   status: text("status").notNull().default("queued"),
   createdAt: text("created_at")
     .notNull()

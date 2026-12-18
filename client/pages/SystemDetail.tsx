@@ -8,6 +8,9 @@ import { BannerContent, BannerStack, type StackedBanner } from "../components/Ba
 import { CopyableCodeBlock } from "../components/CopyableCodeBlock";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TerminalText } from "../components/TerminalText";
+import { FullUpgradeToggle } from "../components/FullUpgradeToggle";
+import { RefreshButton } from "../components/RefreshButton";
+import { UpgradeLabel, UpgradeMenuButton } from "../components/UpgradeMenuButton";
 import { SystemActionModals, SystemActionsMenu, type SystemAction } from "../components/systems/SystemActions";
 import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import {
@@ -39,6 +42,7 @@ import {
   buildPackageSummaryMap,
   packageSummaryKey,
   useInstalledPackages,
+  useUpdateSystemUpgradeMode,
   type CustomActionSummary,
 } from "../lib/systems";
 import { getCheckResultToast, useAutoremove, useCancelOperation, useCheckUpdates, useHideUpdate, useUnhideUpdate } from "../lib/updates";
@@ -72,6 +76,7 @@ import {
   shouldClearLocalUpgrade,
   type UpdatesPanelState,
 } from "../lib/system-status";
+import { isDefaultFullUpgradeEnabled, supportsDefaultUpgradeModeOverride } from "../lib/upgrade-mode";
 import { getUpgradeBehaviorNotes } from "../lib/package-manager-configs";
 import { getHostKeyStatusText } from "../lib/host-key-status";
 import { formatDurationBetween } from "../lib/time";
@@ -80,7 +85,7 @@ import { formatScriptCommand } from "../lib/scripts";
 import { useSettings } from "../lib/settings";
 import { useI18n, type TranslationValues } from "../lib/i18n";
 import { useUndoableDismissals } from "../lib/undoable-dismissals";
-import { isPinnedUpdate } from "../../shared/pinned-updates";
+import { isPinnedUpdate, isSkippedByUpgradeAll } from "../../shared/pinned-updates";
 
 const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 type Translate = (key: string, values?: TranslationValues) => string;
@@ -513,7 +518,7 @@ export function AvailableUpdatesSection({
             onChange={onManagerChange}
           />
         </div>
-        {selectedCount > 0 && (
+        {selectedCount > 0 && !tableProps.readOnly && !tableProps.selectionHidden && (
           <div
             className="text-sm text-slate-500 dark:text-slate-400"
             role="status"
@@ -1568,6 +1573,42 @@ export function getSelectablePackageNames(updates: SelectableUpdate[]): string[]
     .filter((packageName) => !pinnedNames.has(packageName));
 }
 
+/** The packages checked at first: those a normal upgrade installs, which skips what APT keeps back. */
+export function getPreselectedPackageNames(updates: SelectableUpdate[], fullUpgrade: boolean): string[] {
+  const installed = new Set(
+    updates.filter((update) => !isSkippedByUpgradeAll(update, fullUpgrade)).map((update) => update.packageName),
+  );
+  return getSelectablePackageNames(updates).filter((name) => installed.has(name));
+}
+
+/** The packages the user checked (true) or unchecked (false), by name. */
+type PackageChoices = ReadonlyMap<string, boolean>;
+
+export function applyPackageChoices(
+  preselectedPackageNames: string[],
+  updates: SelectableUpdate[],
+  choices: PackageChoices,
+): string[] {
+  const preselected = new Set(preselectedPackageNames);
+  return getSelectablePackageNames(updates).filter((name) => choices.get(name) ?? preselected.has(name));
+}
+
+/** Adds what differs between two selections to the user's choices. */
+export function addPackageChoices(choices: PackageChoices, before: string[], after: string[]): PackageChoices {
+  const wasSelected = new Set(before);
+  const isSelected = new Set(after);
+  return new Map([
+    ...choices,
+    ...before.filter((name) => !isSelected.has(name)).map((name) => [name, false] as const),
+    ...after.filter((name) => !wasSelected.has(name)).map((name) => [name, true] as const),
+  ]);
+}
+
+export function isSamePackageSelection(a: string[], b: string[]): boolean {
+  const names = new Set(b);
+  return a.length === names.size && a.every((name) => names.has(name));
+}
+
 export function shouldShowAutoremoveAction(support: {
   supportedManagers: string[];
 }): boolean {
@@ -2615,19 +2656,6 @@ export default function SystemDetail() {
   return <SystemDetailPage key={id} />;
 }
 
-/** An upgrade button's arrow and label; phones show the number of packages instead of the label. */
-function UpgradeLabel({ label, count }: { label: string; count: number }) {
-  return (
-    <span className="flex items-center justify-center gap-1.5">
-      <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
-        <path d="M12 20V4m-7 7 7-7 7 7" />
-      </svg>
-      <span className="sm:hidden" aria-hidden="true">{count}</span>
-      <span className="max-sm:sr-only">{label}</span>
-    </span>
-  );
-}
-
 function SystemDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -2638,9 +2666,10 @@ function SystemDetailPage() {
   const { isReadOnly } = useAuth();
   const checkUpdates = useCheckUpdates();
   const autoremove = useAutoremove();
+  const updateUpgradeMode = useUpdateSystemUpgradeMode();
   const hideUpdate = useHideUpdate();
   const unhideUpdate = useUnhideUpdate();
-  const { upgradeAll, fullUpgradeAll, upgradePackages, isUpgrading, removeUpgrading, upgradingSystems } = useUpgrade();
+  const { upgradeAll, upgradePackages, isUpgrading, removeUpgrading, upgradingSystems } = useUpgrade();
   const { addToast } = useToast();
   const { t } = useI18n();
   const cancelOperation = useCancelOperation();
@@ -2664,8 +2693,6 @@ function SystemDetailPage() {
   const { hiddenKeys: dismissedBannerKeys, dismiss: dismissUndoably, flush: saveLastDismissal } = useUndoableDismissals();
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [showAutoremoveConfirm, setShowAutoremoveConfirm] = useState(false);
-  const [showUpgradeSelectedConfirm, setShowUpgradeSelectedConfirm] = useState(false);
-  const [showFullUpgradeConfirm, setShowFullUpgradeConfirm] = useState(false);
   const [showRebootConfirm, setShowRebootConfirm] = useState(false);
   const [pendingCustomAction, setPendingCustomAction] = useState<CustomActionSummary | null>(null);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
@@ -2683,12 +2710,11 @@ function SystemDetailPage() {
     () => buildPackageSummaryMap(installedPackages),
     [installedPackages],
   );
-  const [selectedPackageNames, setSelectedPackageNames] = useState<string[]>([]);
+  // Only what the user changed, so updates found meanwhile are preselected and packages
+  // the user left out stay out.
+  const [packageChoices, setPackageChoices] = useState<PackageChoices>(new Map());
   const [updateSearch, setUpdateSearch] = useState("");
   const [selectedUpdateManager, setSelectedUpdateManager] = useState<string | null>(null);
-  const [showUpgradeDropdown, setShowUpgradeDropdown] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const updatesSignatureRef = useRef<string | null>(null);
   const commandOutput = useCommandOutput(systemId);
   const qc = useQueryClient();
   const wasCommandActiveRef = useRef(false);
@@ -2735,18 +2761,6 @@ function SystemDetailPage() {
     }
   }, [data, dataUpdatedAt, removeUpgrading, systemId, upgradingSystems]);
 
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setShowUpgradeDropdown(false);
-      }
-    }
-    if (showUpgradeDropdown) {
-      document.addEventListener("mousedown", handleClickOutside);
-      return () => document.removeEventListener("mousedown", handleClickOutside);
-    }
-  }, [showUpgradeDropdown]);
-
   // Combine client-side mutation state with server-side active operation
   const activeOp = data?.system?.activeOperation;
   const postOperationRechecking = isPostUpgradeRecheck(activeOp) || isPostAutoremoveRecheck(activeOp) || commandOutput.phase === "rechecking";
@@ -2766,24 +2780,6 @@ function SystemDetailPage() {
   // A group script blocks the same actions a custom action does.
   const runningCustomAction = runCustomAction.isPending || activeOp?.type === "custom_action" || runningGroupScript;
   const operationCancellable = !!activeOp && !activeOp.cancelRequested && !cancelOperation.isPending;
-  const updatesSignature = data?.updates
-    .map((update) => `${update.pkgManager}:${update.packageName}:${update.newVersion || ""}`)
-    .join("|") ?? "";
-
-  useEffect(() => {
-    if (!data) return;
-
-    if (updatesSignatureRef.current === null) {
-      updatesSignatureRef.current = updatesSignature;
-      return;
-    }
-
-    if (updatesSignatureRef.current !== updatesSignature) {
-      setSelectedPackageNames([]);
-      updatesSignatureRef.current = updatesSignature;
-    }
-  }, [data, updatesSignature]);
-
   // A deleted system may still be cached, say when Back returns to its page: never
   // offer actions on it once the server says it is gone.
   if (isNotFoundError(error)) {
@@ -2818,7 +2814,12 @@ function SystemDetailPage() {
   const { system, updates, hiddenUpdates, packageIssues, history } = data;
   const visiblePackageIssues = getVisiblePackageIssuesForCurrentCheck(packageIssues, system.lastCheck);
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
-  const packageSelectionState = getPackageSelectionState(selectedPackageNames, updates, selectionBusy);
+  const preselectedPackageNames = getPreselectedPackageNames(updates, system.pkgManagerConfigs?.apt?.defaultUpgradeMode === "full-upgrade");
+  const packageSelectionState = getPackageSelectionState(
+    applyPackageChoices(preselectedPackageNames, updates, packageChoices),
+    updates,
+    selectionBusy,
+  );
   const selectedAvailablePackageNames = packageSelectionState.selectedPackageNames;
   const detectedManagers = system.detectedPkgManagers ?? (system.pkgManager ? [system.pkgManager] : []);
   const activeManagers = Array.from(new Set(detectedManagers))
@@ -2850,10 +2851,17 @@ function SystemDetailPage() {
   const updateState = deriveSystemUpdateState(system, { upgrading, checking: checking || repairingPackageIssue });
   const dotColor = getSystemStatusDotClass(updateState);
   const hasSelectedPackages = packageSelectionState.selectedCount > 0;
+  const canSetUpgradeMode = supportsDefaultUpgradeModeOverride(system);
+  const fullUpgradeEnabled = updateUpgradeMode.isPending
+    ? updateUpgradeMode.variables.fullUpgrade
+    : isDefaultFullUpgradeEnabled(system);
   const upgradeBehaviorNotes = getUpgradeBehaviorNotes(activeManagers, system.pkgManagerConfigs, t);
+  // Any other selection is upgraded by name, which some managers handle differently.
+  const isDefaultSelection = isSamePackageSelection(selectedAvailablePackageNames, preselectedPackageNames);
   const upgradeConfirmMessage = [
-    t("pages.systemDetail.upgradeAllMessage", { count: system.updateCount, systemName: system.name }),
-    ...upgradeBehaviorNotes,
+    t("pages.systemDetail.upgradeSelectedMessage", { count: packageSelectionState.selectedCount, systemName: system.name }),
+    ...(selectedOutsideSearch > 0 ? [t("pages.systemDetail.selectedOutsideSearch", { count: selectedOutsideSearch })] : []),
+    ...(isDefaultSelection ? upgradeBehaviorNotes : []),
     ...(system.upgradeScripts?.pre ? [t("pages.systemDetail.upgradeHookNote.pre")] : []),
     ...(system.upgradeScripts?.post ? [t("pages.systemDetail.upgradeHookNote.post")] : []),
   ].join(" ");
@@ -2867,7 +2875,7 @@ function SystemDetailPage() {
     ? upgrading || autoremoving || runningCustomAction
     : showUpgradeAllButton || hasAutoremoveAction || hasRebootAction || autoremoving;
   const showUpgradeDropdownActions =
-    !systemReadOnly && (system.supportsFullUpgrade || hasAutoremoveAction || hasRebootAction);
+    !systemReadOnly && (hasAutoremoveAction || hasRebootAction);
   const upgradeActionsBusy = upgrading || autoremoving || checking || rebooting || restartingServices || repairingPackageIssue || runningPostUpgradeScript || runningCustomAction;
   const customActions = system.customActions ?? [];
   const showPostUpgradePendingBanner = !!system.postUpgradePendingAt && !activeOp;
@@ -2918,6 +2926,15 @@ function SystemDetailPage() {
     });
   };
 
+  const handleToggleFullUpgrade = async () => {
+    const fullUpgrade = !fullUpgradeEnabled;
+    // The new mode preselects other packages, so what is checked now is kept as the user's choice.
+    setPackageChoices((current) =>
+      addPackageChoices(current, getPreselectedPackageNames(updates, fullUpgrade), selectedAvailablePackageNames));
+    const failures = await updateUpgradeMode.mutateAsync({ systemIds: [systemId], fullUpgrade });
+    for (const { message } of failures) addToast(message, "danger");
+  };
+
   const handleAutoremove = () => {
     setShowAutoremoveConfirm(false);
     autoremove.mutate(systemId, {
@@ -2933,27 +2950,11 @@ function SystemDetailPage() {
     });
   };
 
-  const handleFullUpgradeAll = () => {
-    setShowFullUpgradeConfirm(false);
-    fullUpgradeAll(systemId, {
-      onSuccess: (d: any) =>
-        addToast(
-          d.status === "success" ? t("pages.systemDetail.toast.fullUpgradeComplete")
-            : d.status === "warning" ? t("pages.systemDetail.toast.fullUpgradeWarning")
-              : d.status === "cancelled" ? t("pages.systemDetail.toast.fullUpgradeCancelled")
-                : t("pages.systemDetail.toast.fullUpgradeFailed"),
-          d.status === "failed" ? "danger" : d.status === "warning" || d.status === "cancelled" ? "info" : "success"
-        ),
-      onError: (err: Error) => addToast(err.message, "danger"),
-    });
-  };
-
   const handleUpgradeSelected = () => {
     if (selectedAvailablePackageNames.length === 0) return;
 
     const selectedNames = selectedAvailablePackageNames;
-    setShowUpgradeSelectedConfirm(false);
-    setSelectedPackageNames([]);
+    setShowUpgradeConfirm(false);
     upgradePackages(systemId, selectedNames, {
       onSuccess: (d: any) =>
         addToast(
@@ -2966,10 +2967,7 @@ function SystemDetailPage() {
                 : t("pages.systemDetail.toast.selectedUpdatesFailed", { count: selectedNames.length }),
           d.status === "failed" ? "danger" : d.status === "warning" || d.status === "cancelled" ? "info" : "success"
         ),
-      onError: (err: Error) => {
-        setSelectedPackageNames(selectedNames);
-        addToast(err.message, "danger");
-      },
+      onError: (err: Error) => addToast(err.message, "danger"),
     });
   };
 
@@ -3122,21 +3120,16 @@ function SystemDetailPage() {
     );
   };
 
-  const handleTogglePackageSelection = (packageName: string) => {
-    setSelectedPackageNames((current) => toggleSelectedPackageName(current, packageName));
-  };
+  const changePackageSelection = (names: string[]) =>
+    setPackageChoices((current) => addPackageChoices(current, selectedAvailablePackageNames, names));
 
-  const handleToggleAllPackageSelection = () => {
-    setSelectedPackageNames((current) => {
-      return toggleMatchingPackageNames(normalizeSelectedPackageNames(current, updates), matchingUpdates);
-    });
-  };
+  const handleTogglePackageSelection = (packageName: string) =>
+    changePackageSelection(toggleSelectedPackageName(selectedAvailablePackageNames, packageName));
 
-  const upgradeCount = hasSelectedPackages ? packageSelectionState.selectedCount : system.updateCount;
-  const upgradeLabel = t(
-    hasSelectedPackages ? "pages.systemDetail.upgradeSelectedCount" : "pages.systemDetail.upgradeAllCount",
-    { count: upgradeCount },
-  );
+  const handleToggleAllPackageSelection = () =>
+    changePackageSelection(toggleMatchingPackageNames(selectedAvailablePackageNames, matchingUpdates));
+
+  const upgradeLabel = t("pages.systemDetail.upgrade");
   const renderRunningCancelAction = (label: string, className: string) => {
     const cancelLabel = t("pages.systemDetail.cancelAction", { action: label.replace("...", "") });
     return (
@@ -3160,9 +3153,9 @@ function SystemDetailPage() {
     );
   };
   const checkingCancelClass =
-    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-border hover:border-red-600 hover:bg-red-600 hover:text-white transition-colors disabled:opacity-50 sm:min-w-32";
+    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-border hover:border-red-600 hover:bg-red-600 hover:text-white transition-colors disabled:opacity-50";
   const upgradeCancelClass =
-    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-40";
+    "h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-red-600 text-white transition-colors disabled:opacity-50 whitespace-nowrap";
 
   // Only one banner is visible at a time. The stack shows the most severe first;
   // within the same severity they keep the order in which they are added here.
@@ -3427,21 +3420,13 @@ function SystemDetailPage() {
               checkingCancelClass,
             )
           ) : (
-            <button
-              onClick={handleCheck}
+            <RefreshButton
+              label={t("pages.systemDetail.refresh")}
+              refreshing={checking}
+              refreshingLabel={t("common.checking")}
               disabled={checking || upgrading || autoremoving || rebooting || restartingServices || repairingPackageIssue || runningCustomAction}
-              title={t(checking ? "common.checking" : "pages.systemDetail.refresh")}
-              className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 sm:min-w-24"
-            >
-              {checking ? (
-                <span className="spinner spinner-sm" />
-              ) : (
-                <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
-                  <path d="M3 11a9 9 0 0 1 16-5l2 3M21 3v6h-6M21 13a9 9 0 0 1-16 5l-2-3M3 21v-6h6" />
-                </svg>
-              )}
-              <span className="max-sm:sr-only">{t(checking ? "common.checking" : "pages.systemDetail.refresh")}</span>
-            </button>
+              onClick={handleCheck}
+            />
           )}
           {showUpgradeActions && (
             activeOp?.type === "autoremove" && autoremoving ? (
@@ -3461,113 +3446,43 @@ function SystemDetailPage() {
             ) : activeOp && upgrading ? (
               renderRunningCancelAction(t("components.layout.upgrading"), upgradeCancelClass)
             ) : showUpgradeDropdownActions ? (
-              <div className="relative" ref={dropdownRef}>
-                <div className="flex">
-                  <button
-                    onClick={() => hasSelectedPackages
-                      ? setShowUpgradeSelectedConfirm(true)
-                      : setShowUpgradeConfirm(true)}
-                    disabled={upgradeActionsBusy || (!hasSelectedPackages && system.updateCount === 0)}
-                    title={upgradeLabel}
-                    className="px-2 sm:px-3 py-1.5 text-sm rounded-l-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-32"
-                  >
-                    <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
-                  </button>
-                  <button
-                    onClick={() => setShowUpgradeDropdown((v) => !v)}
-                    disabled={upgradeActionsBusy}
-                    title={t("pages.systemDetail.showMaintenanceActions")}
-                    aria-label={t("pages.systemDetail.showMaintenanceActions")}
-                    className="px-1.5 py-1.5 text-sm rounded-r-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 border-l border-blue-500"
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </button>
-                </div>
-                {showUpgradeDropdown && (
-                  <div className="absolute right-0 mt-1 w-56 max-h-[70vh] overflow-y-auto bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10">
-                    {system.supportsFullUpgrade && (
-                      <button
-                        onClick={() => {
-                          setShowUpgradeDropdown(false);
-                          setShowFullUpgradeConfirm(true);
-                        }}
-                        disabled={system.updateCount === 0}
-                        className="w-full px-3 py-2 text-sm text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
-                      >
-                        {t("pages.systemDetail.fullUpgrade")}
-                      </button>
-                    )}
-                    {hasAutoremoveAction && (
-                      <button
-                        onClick={() => {
-                          setShowUpgradeDropdown(false);
-                          setShowAutoremoveConfirm(true);
-                        }}
-                        className={`w-full px-3 py-2 text-sm text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors ${
-                          system.supportsFullUpgrade ? "border-t border-border" : ""
-                        }`}
-                      >
-                        {t("pages.systemDetail.autoremove")}
-                      </button>
-                    )}
-                    {hasRebootAction && (
-                      <button
-                        onClick={() => {
-                          setShowUpgradeDropdown(false);
-                          setShowRebootConfirm(true);
-                        }}
-                        className={`w-full px-3 py-2 text-sm text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors ${
-                          system.supportsFullUpgrade || hasAutoremoveAction
-                            ? "border-t border-border"
-                            : ""
-                        }`}
-                      >
-                        {t("pages.systemDetail.reboot")}
-                      </button>
-                    )}
-                    {customActions.length > 0 && (
-                      <div className="border-t border-border" role="group" aria-label={t("pages.systemDetail.customActions")}>
-                        <div className="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
-                          {t("pages.systemDetail.customActions")}
-                        </div>
-                        {customActions.map((action) => (
-                          <button
-                            key={action.id}
-                            onClick={() => {
-                              setShowUpgradeDropdown(false);
-                              setPendingCustomAction(action);
-                            }}
-                            title={action.description || action.name}
-                            className="w-full px-3 py-2 text-sm text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors truncate"
-                          >
-                            {action.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : hasSelectedPackages ? (
-              <button
-                onClick={() => setShowUpgradeSelectedConfirm(true)}
-                disabled={upgradeActionsBusy}
-                title={upgradeLabel}
-                className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-36"
-              >
-                <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
-              </button>
+              <UpgradeMenuButton
+                label={upgradeLabel}
+                onUpgrade={() => setShowUpgradeConfirm(true)}
+                upgradeDisabled={upgradeActionsBusy || !hasSelectedPackages}
+                menuLabel={t("pages.systemDetail.showMaintenanceActions")}
+                menuDisabled={upgradeActionsBusy}
+                items={[
+                  ...(hasAutoremoveAction ? [{
+                    key: "autoremove",
+                    label: t("pages.systemDetail.autoremove"),
+                    onSelect: () => setShowAutoremoveConfirm(true),
+                    danger: true,
+                  }] : []),
+                  ...(hasRebootAction ? [{
+                    key: "reboot",
+                    label: t("pages.systemDetail.reboot"),
+                    onSelect: () => setShowRebootConfirm(true),
+                    danger: true,
+                  }] : []),
+                ]}
+                extraItems={customActions.map((action) => ({
+                  key: action.id,
+                  label: action.name,
+                  title: action.description || action.name,
+                  onSelect: () => setPendingCustomAction(action),
+                }))}
+                extraItemsLabel={t("pages.systemDetail.customActions")}
+              />
             ) : (
               showUpgradeAllButton && (
                 <button
                   onClick={() => setShowUpgradeConfirm(true)}
-                  disabled={upgradeActionsBusy}
+                  disabled={upgradeActionsBusy || !hasSelectedPackages}
                   title={upgradeLabel}
-                  className="px-3 py-1.5 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap sm:min-w-36"
+                  className="h-[34px] px-2 sm:px-3 text-sm rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
-                  <UpgradeLabel label={upgradeLabel} count={upgradeCount} />
+                  <UpgradeLabel label={upgradeLabel} />
                 </button>
               )
             )
@@ -3713,41 +3628,38 @@ function SystemDetailPage() {
       <ConfirmDialog
         open={showUpgradeConfirm}
         onClose={() => setShowUpgradeConfirm(false)}
-        onConfirm={handleUpgradeAll}
-        title={t("pages.systemDetail.upgradeAllPackages")}
+        onConfirm={isDefaultSelection ? handleUpgradeAll : handleUpgradeSelected}
+        title={t("pages.systemDetail.upgradePackages")}
         message={upgradeConfirmMessage}
-        confirmLabel={t("pages.systemDetail.upgradeAll")}
+        confirmLabel={t("pages.systemDetail.upgrade")}
+        confirmDisabled={!hasSelectedPackages || updateUpgradeMode.isPending}
         loading={upgrading}
-      />
-      <ConfirmDialog
-        open={showUpgradeSelectedConfirm}
-        onClose={() => setShowUpgradeSelectedConfirm(false)}
-        onConfirm={handleUpgradeSelected}
-        title={t("pages.systemDetail.upgradeSelectedPackages")}
-        message={
-          [
-            t("pages.systemDetail.upgradeSelectedMessage", {
-              count: packageSelectionState.selectedCount,
-              systemName: system.name,
-            }),
-            ...(selectedOutsideSearch > 0 ? [t("pages.systemDetail.selectedOutsideSearch", { count: selectedOutsideSearch })] : []),
-          ].join(" ")
-        }
-        confirmLabel={t("pages.systemDetail.upgradeSelectedCount", { count: packageSelectionState.selectedCount })}
-        loading={upgrading}
-      />
-      <ConfirmDialog
-        open={showFullUpgradeConfirm}
-        onClose={() => setShowFullUpgradeConfirm(false)}
-        onConfirm={handleFullUpgradeAll}
-        title={t("pages.systemDetail.fullUpgradeAllPackages")}
-        message={
-          t("pages.systemDetail.fullUpgradeAllMessage", { systemName: system.name, count: system.updateCount })
-        }
-        confirmLabel={t("pages.systemDetail.fullUpgrade")}
-        danger
-        loading={upgrading}
-      />
+      >
+        {canSetUpgradeMode ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <FullUpgradeToggle
+                label={t("pages.dashboard.fullUpgrade")}
+                title={t("pages.dashboard.toggleAndSaveFullUpgradeForThisSystem")}
+                state={fullUpgradeEnabled}
+                disabled={updateUpgradeMode.isPending}
+                onToggle={() => void handleToggleFullUpgrade()}
+              />
+              {system.keptBackCount > 0 && (
+                <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
+              )}
+            </div>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              {t("pages.systemDetail.fullUpgradeNotice")}
+            </p>
+            {fullUpgradeEnabled && hasSelectedPackages && !isDefaultSelection && !updateUpgradeMode.isPending && (
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                {t("pages.systemDetail.fullUpgradeSelectionNotice")}
+              </p>
+            )}
+          </>
+        ) : null}
+      </ConfirmDialog>
       <ConfirmDialog
         open={showRebootConfirm}
         onClose={() => setShowRebootConfirm(false)}

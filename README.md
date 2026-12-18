@@ -21,9 +21,9 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 ## Features
 
 - Check for updates across APT, DNF, YUM, Pacman, APK, pkg, Flatpak, Snap, deb-get, Docker, Podman, and [custom package managers](#supported-package-managers). See security updates, installed packages, reboot requirements, and [distribution support](#distribution-lifecycle-warnings).
-- Group systems, filter by status, and [roll out upgrades in priority order](#dashboard-groups-and-upgrade-all-priorities). Choose individual packages or monitor [read-only systems](#read-only-systems).
+- Group systems, filter by status, and [roll out upgrades in priority order](#dashboard-groups-and-upgrade-priorities). Choose individual packages or monitor [read-only systems](#read-only-systems).
 - Review [repository changes](#repository-sources), [restart affected services](#service-restarts), and follow live command output and activity history.
-- [Schedule maintenance](#scheduling-and-upgrade-all-priorities), run [custom scripts](#script-customization-and-sudoers), and send [notifications](#notifications) via email, Gotify, MQTT, ntfy, Telegram, or webhooks.
+- [Schedule maintenance](#scheduling-and-upgrade-priorities), run [custom scripts](#script-customization-and-sudoers), and send [notifications](#notifications) via email, Gotify, MQTT, ntfy, Telegram, or webhooks.
 - Reuse encrypted SSH credentials, verify host keys, and connect through ProxyJump. Manage [access](#authentication-and-api) with local accounts, TOTP, passkeys, OpenID Connect, and API tokens.
 - Choose from ten languages, customize branding and colors, and add [links to your other tools](#custom-links).
 
@@ -36,7 +36,7 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 
 <p>
   <a href="screenshots/3.png"><img src="screenshots/3.png" alt="Dashboard Edit mode with system actions, priorities, and a hidden system" width="48%"></a>
-  <a href="screenshots/12.png"><img src="screenshots/12.png" alt="Upgrade All Systems" width="48%"></a>
+  <a href="screenshots/12.png"><img src="screenshots/12.png" alt="Upgrade Systems" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/2.png"><img src="screenshots/2.png" alt="System Detail" width="48%"></a>
@@ -495,7 +495,7 @@ The dashboard tracks directly installed deb-get apps separately from APT. **Upgr
 
 **Treat sudo access to deb-get as root access.** Even `deb-get show` requires root, and deb-get executes app definitions as shell code. Review the [generated sudoers rules](SCRIPTS.md#sudoers-setup).
 
-## Dashboard groups and Upgrade All priorities
+## Dashboard groups and upgrade priorities
 
 The dashboard opens in **List view** so you can compare systems by column. Use the view switch beside the search field to choose **Grid view** for individual cards. **Edit mode** keeps the selected view. On desktop, click the arrow beside the app name to collapse the sidebar to icons. Your browser remembers both the view and the sidebar layout.
 
@@ -507,13 +507,24 @@ Set **Upgrade priority** from `0` to `99` (default `1`) for each group, includin
 
 A failed [pre- or post-upgrade script](#pre--and-post-upgrade-scripts) cancels later system priorities in that group.
 
-**Upgrade All** lists idle systems with pending updates, excluding hidden and read-only systems. **Dashboard search filters do not limit the selection.** Systems that are refreshing, queued, upgrading, rebooting, repairing package-manager issues, or running another maintenance operation are left out until that operation finishes.
+**Upgrade** on the dashboard lists idle systems with pending updates, excluding hidden and read-only systems. **Dashboard search filters do not limit the selection.** Systems that are refreshing, queued, upgrading, rebooting, repairing package-manager issues, or running another maintenance operation are left out until that operation finishes.
 
-Use the **Upgrade All** switch in dashboard **Edit mode** to choose whether a system is checked by default. In the **Upgrade All Systems** dialog, the system, group, and update checkboxes apply only to that run. Click a system to show its available updates, and uncheck the ones to leave out. For systems with APT or DNF enabled, the **Full upgrade** button saves the system's default upgrade mode immediately, even if you later cancel the dialog.
+The arrow beside **Upgrade** opens the same maintenance actions as on the system page, for several systems at once. Each opens a dialog to choose the systems:
+
+- **Autoremove** removes unused packages from the selected systems at the same time.
+- **Reboot** restarts the selected systems in the order of their group and system priorities, like **Upgrade**. Systems that need a reboot are marked.
+
+During a bulk reboot, the next priority starts once the systems before it are back online. If one is not back after 10 minutes, later system priorities in its group are not rebooted, while other groups continue. This also holds between several bulk and scheduled reboots that run at once: a system waits while one with a different priority in its group restarts. Among systems with the same priority, jump hosts wait until the reboot command was sent to the systems behind them. If the dashboard runs on one of the systems, give that system the last priority: restarting the dashboard ends the run, and the remaining systems are not rebooted.
+
+Autoremove ignores priorities. Neither Autoremove nor Reboot runs group scripts.
+
+Use the **Preselect** switch in dashboard **Edit mode** to choose whether a system is checked by default in these dialogs. In the **Upgrade Systems** dialog, the system, group, and update checkboxes apply only to that run. Click a system to show its available updates, and uncheck the ones to leave out. For systems with APT or DNF enabled, the **Full upgrade** button saves the system's default upgrade mode immediately, even if you later cancel the dialog. **Full upgrade all** turns it on for every such system in the dialog, or off if it is already on for all of them. The **Upgrade** dialog on a system page has the same **Full upgrade** button, which does not change the selected packages. These upgrades run the system's **Upgrade all** script in the chosen mode; a separate **Full upgrade** script only runs through the API and Telegram.
 
 When you leave out an update, its package manager upgrades the remaining packages by name, using the same command as upgrading selected packages on the system page. The host's sudoers rules must allow that command. A package you left out can still be upgraded if one of the others depends on the new version.
 
-In **Edit mode**, turn on **Group badges** to see counts for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. Turn on **Group upgrade** and click **Done** to show an **Upgrade** button for each group with eligible systems. Both preferences are stored in the browser and are disabled by default. With the search field empty and Edit mode off, you can collapse groups individually or all at once without changing their order or upgrade priority.
+The updates on a system page are preselected the same way. Packages that APT keeps back start unchecked unless the system's default is a full upgrade; check one to install it by name. Any selection other than the preselected one is upgraded by name, so **Full upgrade** only applies to that run once the packages kept back are checked as well.
+
+In **Edit mode**, turn on **Group badges** to see counts for up-to-date systems, available updates, reboot requirements, service restarts, lifecycle warnings, check issues, and unreachable systems. Turn on **Group controls** and click **Done** to show a **Refresh** button and an **Upgrade** button with its menu on each group. Both preferences are stored in the browser and are disabled by default. With the search field empty and Edit mode off, you can collapse groups individually or all at once without changing their order or upgrade priority.
 
 The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, `is:unreachable`, `is:hidden`, `is:hostkey` (a host key that needs approval or has verification turned off), and `is:pkg-issue` (a package manager issue). Prefix a filter with `-` to exclude those systems. `host:<hostname>` shows the systems whose hostname or `hostname:port` matches exactly, ignoring case.
 
@@ -521,7 +532,7 @@ Hidden systems are left out of the dashboard and its counts, but a text or `host
 
 Click a status count to apply its filter or click it again to remove it. Choosing a different count replaces the current status filters. **Total Systems** clears all status filters while keeping text and `host:` terms. Hover over a count for a description. **Needs Reboot**, **Need Service Restart**, and **OS Warnings** appear when at least one system matches or the filter is active.
 
-A banner above the systems shows how many systems in your most recent Upgrade All run have finished and how many failed.
+A banner above the systems shows how many systems in your most recent bulk upgrade have finished and how many failed.
 
 ## Read-only systems
 
@@ -529,14 +540,14 @@ Enable **Read-only system** to keep checks, inventory, repository views, and his
 
 API tokens can enable this mode but cannot disable it. Blocked operations return HTTP `409` with `readOnly: true`.
 
-## Scheduling and Upgrade All priorities
+## Scheduling and upgrade priorities
 
 Create a five-field cron schedule under **Schedules**. Times use the process timezone (`TZ` in Docker). The minimum interval defaults to five minutes, configurable with `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES`.
 
 - **Refresh** checks systems with stale results. Set cache duration to `0` to always refresh.
-- **Update** refreshes first, then upgrades systems with pending updates using [dashboard priorities](#dashboard-groups-and-upgrade-all-priorities) and [group scripts](#group-scripts). Systems already queued are skipped. Hidden and excluded systems require explicit inclusion.
+- **Update** refreshes first, then upgrades systems with pending updates using [dashboard priorities](#dashboard-groups-and-upgrade-priorities) and [group scripts](#group-scripts). Systems already queued are skipped. If a bulk or scheduled reboot is restarting a system in one of their groups, the upgrades wait until it is back online. Hidden and excluded systems require explicit inclusion.
 - **Autoremove** removes unused packages on selected systems.
-- **Reboot** restarts all selected systems unless **Only reboot if required** is enabled. That option refreshes first and skips dismissed warnings.
+- **Reboot** restarts all selected systems unless **Only reboot if required** is enabled. That option refreshes first and skips dismissed warnings. Systems restart by [dashboard priorities](#dashboard-groups-and-upgrade-priorities), and each priority waits until the systems before it are back online, as for a bulk reboot from the dashboard. If a bulk upgrade or an Update schedule is still working on one of their groups, the reboots wait until it has finished with that group. A Reboot schedule that is due again before its last run has finished is skipped. An Update schedule that is still refreshing does not count yet: start the Reboot schedule a few minutes after it, or the reboots may come first.
 - **Custom action** runs an [assigned action](#custom-actions) one system at a time.
 - **Notification** sends pending digests for assigned channels.
 
@@ -614,7 +625,7 @@ Assign a **Secret** credential per system and reference the configured environme
 
 Enable **Detect services that need a restart** in a system's settings to find services still using replaced binaries or libraries. Detection is off by default. Each refresh checks memory mappings and associates processes with systemd, OpenRC, or OpenWrt (procd) services. Containers, user sessions, and changes to interpreted scripts are outside this scan.
 
-Filter the dashboard with `is:restart`, open a system, and review the affected services and files. **Restart selected** restarts up to 50 services that are still running. If the follow-up scan fails, refresh before retrying. Changing the host, user, port, ProxyJump, or trusted host key invalidates the list, including for systems using a changed jump host.
+Filter the dashboard with `is:restart`, open a system, and review the affected services and files. **Restart** restarts up to 50 services that are still running. If the follow-up scan fails, refresh before retrying. Changing the host, user, port, ProxyJump, or trusted host key invalidates the list, including for systems using a changed jump host.
 
 The **Skip list** excludes potentially disruptive services such as networking, login sessions, container runtimes, and cluster managers from counts and preselection. Patterns accept `*` and `?` with an optional `.service` suffix. The system page also flags PID 1 and processes outside services. These do not count, except on hosts with another init system: processes cannot be matched to services there, so each affected program counts as one unless its name is on the skip list. Restart those on the host. OpenWrt reports its services only to `root`, so other logins there are treated the same way.
 

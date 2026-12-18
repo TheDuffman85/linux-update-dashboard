@@ -4,6 +4,7 @@ import { getSession, refreshSessionIfNeeded, type SessionData } from "../auth/se
 import { validateToken } from "../auth/api-token";
 import { getTokenCredentialReadDenial, getTokenWriteDenial, isCredentialRead } from "../auth/api-token-access";
 import type { ApiTokenPermission } from "../../shared/api-token-permissions";
+import { SESSION_ROLE_HEADER } from "../../shared/session-role";
 import { refreshSessionSockets } from "../services/session-sockets";
 import { getDb } from "../db";
 import { users } from "../db/schema";
@@ -152,6 +153,9 @@ export const authMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
     if (!session) {
       return c.json({ error: "Unauthorized" }, 401);
     }
+
+    // Set before any denial below, so a demoted client learns its role from the 403 too.
+    if (!isWebSocketUpgrade) c.header(SESSION_ROLE_HEADER, session.role);
 
     // Until the user replaces a password an administrator chose, only the settings
     // the UI needs for its language and time format stay readable.

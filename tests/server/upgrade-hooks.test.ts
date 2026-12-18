@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { credentials, dashboardGroups, systems, updateCache, updateHistory, upgradeBatchItems, upgradeBatches } from "../../server/db/schema";
+import { credentials, customScripts, dashboardGroups, systems, updateCache, updateHistory, upgradeBatchItems, upgradeBatches } from "../../server/db/schema";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import { EXIT_CANCELLED, EXIT_FILES_GONE, EXIT_MONITORING_LOST, initSSHManager } from "../../server/ssh/connection";
 import { createSystem, getSystem } from "../../server/services/system-service";
@@ -18,7 +18,7 @@ import {
   cancelActiveOperation,
   runPendingPostUpgradeScript,
 } from "../../server/services/update-service";
-import { createUpgradeBatch, runUpgradeBatches } from "../../server/services/upgrade-batch-service";
+import { createUpgradeBatch, getQueuedOrRunningOperation, runUpgradeBatches } from "../../server/services/upgrade-batch-service";
 
 const PRE_MARK = "echo run-pre-script";
 const POST_MARK = "echo run-post-script";
@@ -749,6 +749,61 @@ describe("pre- and post-upgrade scripts", () => {
     const result = await applyUpgradeAll(systemId);
 
     expect(result).toMatchObject({ success: false, cancelled: true, hookFailed: true });
+  });
+
+  test("a full-upgrade batch runs the full-upgrade script and tells the hooks", async () => {
+    const harness = installSsh();
+    const systemId = seedSystem();
+    const script = (operation: "upgrade_all" | "full_upgrade_all") => createScript({
+      name: `Own ${operation}`,
+      type: "package_manager",
+      operation,
+      pkgManager: "apt",
+      steps: [{ label: "Run", command: `apt-get own-${operation}` }],
+    }).id;
+    setSystemOverrides(systemId, {
+      "system/pre_upgrade": hookScript("pre_upgrade", PRE_MARK),
+      "apt/upgrade_all": script("upgrade_all"),
+      "apt/full_upgrade_all": script("full_upgrade_all"),
+    });
+
+    createUpgradeBatch([{ systemId }], { autoRun: false, operation: "full_upgrade_all" });
+    expect(getQueuedOrRunningOperation(systemId)?.type).toBe("full_upgrade_all");
+    await runUpgradeBatches();
+
+    expect(harness.commands.upgrade).toHaveLength(1);
+    expect(harness.commands.upgrade[0]).toContain("own-full_upgrade_all");
+    expect(harness.commands.pre[0]).toContain("full_upgrade_all");
+    expect(historyStatus(systemId, "full_upgrade_all")).toEqual(["success"]);
+    expect(historyStatus(systemId, "upgrade_all")).toEqual([]);
+  });
+
+  test("a batch that is refused leaves nothing queued", async () => {
+    const harness = installSsh();
+    const valid = seedSystem();
+    const broken = seedSystem();
+    const fullUpgrade = createScript({
+      name: "Own full upgrade",
+      type: "package_manager",
+      operation: "full_upgrade_all",
+      pkgManager: "apt",
+      steps: [{ label: "Run", command: "apt-get full-upgrade" }],
+    });
+    setSystemOverrides(broken, { "apt/full_upgrade_all": fullUpgrade.id });
+    // As when a config entry that the script uses is made a secret later on.
+    getDb().update(customScripts)
+      .set({ steps: JSON.stringify([{ label: "Run", command: "apt-get {{unknownPlaceholder}}" }]) })
+      .run();
+
+    expect(() => createUpgradeBatch(
+      [{ systemId: valid }, { systemId: broken }],
+      { autoRun: false, operation: "full_upgrade_all" },
+    )).toThrow("Unknown script placeholder");
+
+    expect(getQueuedOrRunningOperation(valid)).toBeNull();
+    expect(historyStatus(valid, "full_upgrade_all")).toEqual([]);
+    await runUpgradeBatches();
+    expect(harness.commands.upgrade).toEqual([]);
   });
 
   test("a cancelled pre-upgrade script stops the next node of a batch from starting", async () => {

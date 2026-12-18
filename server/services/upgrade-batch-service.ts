@@ -5,11 +5,13 @@ import { sanitizeCommand } from "../utils/sanitize";
 import { clipOutput } from "../utils/clip-output";
 import * as systemService from "./system-service";
 import * as updateService from "./update-service";
+import { getReservation, getReservedSystemIds, waitForReservationEnd, type ActiveOperation } from "./active-operation-store";
 import type {
   DefaultUpgradeModeOverride,
   ExcludedPackage,
   GroupUpgradeScriptProgress,
   GroupUpgradeScriptPhase,
+  UpgradeAllOperation,
   UpgradeHookProgress,
 } from "./update-service";
 import { getScriptById } from "./script-service";
@@ -36,6 +38,8 @@ interface CreateUpgradeBatchOptions {
    * upgrades wait for any other operation on a system instead of being refused.
    */
   scheduled?: boolean;
+  /** What to run on every system of the batch. Defaults to a normal upgrade. */
+  operation?: UpgradeAllOperation;
 }
 
 // System priorities run from 0 to 99, so these sort before and after all of them.
@@ -86,7 +90,11 @@ function getSystemUpdateCounts(systemIds: number[], scheduled: boolean): Map<num
   );
 }
 
-function validateBatchItems(items: BatchItemInput[], scheduled = false): BatchItemInput[] {
+function validateBatchItems(
+  items: BatchItemInput[],
+  scheduled: boolean,
+  operation: UpgradeAllOperation,
+): BatchItemInput[] {
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error("At least one system is required");
   }
@@ -113,8 +121,9 @@ function validateBatchItems(items: BatchItemInput[], scheduled = false): BatchIt
       throw new Error(`System ${item.systemId} is read-only and cannot be upgraded`);
     }
     if (
-      (!scheduled && updateService.getActiveOperation(item.systemId)) ||
-      getQueuedOrRunningOperation(item.systemId)
+      scheduled
+        ? getQueuedUpgrade(item.systemId)
+        : updateService.getActiveOperation(item.systemId) ?? getQueuedOrRunningOperation(item.systemId)
     ) {
       throw new Error(
         `System ${item.systemId} already has an operation queued or running`,
@@ -127,7 +136,7 @@ function validateBatchItems(items: BatchItemInput[], scheduled = false): BatchIt
     ) {
       throw new Error("defaultUpgradeModeOverride must be 'standard' or 'aggressive'");
     }
-    updateService.validateExcludedPackages(item.systemId, item);
+    updateService.validateExcludedPackages(item.systemId, { ...item, operation });
     seen.add(item.systemId);
     normalized.push({
       systemId: item.systemId,
@@ -140,6 +149,7 @@ function validateBatchItems(items: BatchItemInput[], scheduled = false): BatchIt
 
 function insertQueuedHistory(input: {
   systemId: number;
+  operation: UpgradeAllOperation;
   pkgManager: string;
   command: string | null;
   packageCount: number;
@@ -148,7 +158,7 @@ function insertQueuedHistory(input: {
     .insert(updateHistory)
     .values({
       systemId: input.systemId,
-      action: "upgrade_all",
+      action: input.operation,
       pkgManager: input.pkgManager,
       packageCount: input.packageCount,
       command: input.command ? sanitizeCommand(input.command) : null,
@@ -201,7 +211,8 @@ function planGroupScripts(group: DashboardGroupRow): GroupScriptPlan[] {
 }
 
 export function createUpgradeBatch(items: BatchItemInput[], options?: CreateUpgradeBatchOptions): { batchId: number } {
-  const normalized = validateBatchItems(items, options?.scheduled === true);
+  const operation = options?.operation ?? "upgrade_all";
+  const normalized = validateBatchItems(items, options?.scheduled === true, operation);
   const db = getDb();
   const groupRows = db.select().from(dashboardGroups).all();
   const groupsById = new Map(groupRows.map((group) => [group.id, group]));
@@ -223,79 +234,87 @@ export function createUpgradeBatch(items: BatchItemInput[], options?: CreateUpgr
     if (group && !groupScriptPlans.has(group.id)) groupScriptPlans.set(group.id, planGroupScripts(group));
   }
 
-  const batch = db
-    .insert(upgradeBatches)
-    .values({ status: "queued" })
-    .returning({ id: upgradeBatches.id })
-    .get();
+  // All or nothing: a system whose scripts cannot be resolved refuses the batch, and must
+  // not leave the systems before it queued.
+  const batchId = db.transaction(() => {
+    const batch = db
+      .insert(upgradeBatches)
+      .values({ status: "queued", operation })
+      .returning({ id: upgradeBatches.id })
+      .get();
 
-  for (const item of normalized) {
-    const system = systemsById.get(item.systemId);
-    if (!system) continue;
-    const group = system.dashboardGroupId ? groupsById.get(system.dashboardGroupId) : undefined;
-    const groupId = group?.id ?? null;
-    const snapshot = updateService.getUpgradeAllCommandSnapshot(item.systemId, {
-      defaultUpgradeModeOverride: item.defaultUpgradeModeOverride,
-      excludedPackages: item.excludedPackages,
-    });
-    const historyId = insertQueuedHistory({
-      systemId: item.systemId,
-      pkgManager: snapshot.pkgManager,
-      command: snapshot.command,
-      packageCount: updateCounts.get(item.systemId) ?? 0,
-    });
-    db.insert(upgradeBatchItems)
-      .values({
-        batchId: batch.id,
+    for (const item of normalized) {
+      const system = systemsById.get(item.systemId);
+      if (!system) continue;
+      const group = system.dashboardGroupId ? groupsById.get(system.dashboardGroupId) : undefined;
+      const groupId = group?.id ?? null;
+      const snapshot = updateService.getUpgradeAllCommandSnapshot(item.systemId, {
+        operation,
+        defaultUpgradeModeOverride: item.defaultUpgradeModeOverride,
+        excludedPackages: item.excludedPackages,
+      });
+      const historyId = insertQueuedHistory({
         systemId: item.systemId,
-        systemName: system.name,
-        groupId,
-        // This legacy-named snapshot column now stores the explicit update
-        // priority so equal-priority groups execute in parallel.
-        groupSortOrder: group?.updatePriority ?? ungroupedUpdatePriority,
-        // This legacy-named snapshot column stores the system's explicit
-        // priority within its group. Equal priorities execute in parallel.
-        systemSortOrder: system.updatePriority ?? 1,
-        defaultUpgradeModeOverride: item.defaultUpgradeModeOverride ?? null,
-        excludedPackages: item.excludedPackages ? JSON.stringify(item.excludedPackages) : null,
-        status: "queued",
-        command: snapshot.command,
+        operation,
         pkgManager: snapshot.pkgManager,
-        historyId,
-      })
-      .run();
-  }
+        command: snapshot.command,
+        packageCount: updateCounts.get(item.systemId) ?? 0,
+      });
+      db.insert(upgradeBatchItems)
+        .values({
+          batchId: batch.id,
+          systemId: item.systemId,
+          systemName: system.name,
+          groupId,
+          // This legacy-named snapshot column now stores the explicit update
+          // priority so equal-priority groups execute in parallel.
+          groupSortOrder: group?.updatePriority ?? ungroupedUpdatePriority,
+          // This legacy-named snapshot column stores the system's explicit
+          // priority within its group. Equal priorities execute in parallel.
+          systemSortOrder: system.updatePriority ?? 1,
+          defaultUpgradeModeOverride: item.defaultUpgradeModeOverride ?? null,
+          excludedPackages: item.excludedPackages ? JSON.stringify(item.excludedPackages) : null,
+          status: "queued",
+          command: snapshot.command,
+          pkgManager: snapshot.pkgManager,
+          historyId,
+        })
+        .run();
+    }
 
-  for (const [groupId, plans] of groupScriptPlans) {
-    const group = groupsById.get(groupId)!;
-    const memberIds = normalized
-      .map((item) => item.systemId)
-      .filter((systemId) => systemsById.get(systemId)?.dashboardGroupId === groupId);
-    for (const plan of plans) {
-      // A script for all systems runs once on each of the group's systems in the batch.
-      for (const systemId of plan.systemId === null ? memberIds : [plan.systemId]) {
-        db.insert(upgradeBatchItems)
-          .values({
-            batchId: batch.id,
-            systemId,
-            kind: plan.kind,
-            scriptId: plan.scriptId,
-            allSystems: plan.systemId === null ? 1 : 0,
-            groupId,
-            groupSortOrder: group.updatePriority,
-            systemSortOrder: plan.kind === "group_pre" ? GROUP_PRE_PRIORITY : GROUP_POST_PRIORITY,
-            status: "queued",
-            pkgManager: "system",
-          })
-          .run();
+    for (const [groupId, plans] of groupScriptPlans) {
+      const group = groupsById.get(groupId)!;
+      const memberIds = normalized
+        .map((item) => item.systemId)
+        .filter((systemId) => systemsById.get(systemId)?.dashboardGroupId === groupId);
+      for (const plan of plans) {
+        // A script for all systems runs once on each of the group's systems in the batch.
+        for (const systemId of plan.systemId === null ? memberIds : [plan.systemId]) {
+          db.insert(upgradeBatchItems)
+            .values({
+              batchId: batch.id,
+              systemId,
+              kind: plan.kind,
+              scriptId: plan.scriptId,
+              allSystems: plan.systemId === null ? 1 : 0,
+              groupId,
+              groupSortOrder: group.updatePriority,
+              systemSortOrder: plan.kind === "group_pre" ? GROUP_PRE_PRIORITY : GROUP_POST_PRIORITY,
+              status: "queued",
+              pkgManager: "system",
+            })
+            .run();
+        }
       }
     }
-  }
+
+    return batch.id;
+  });
 
   if (options?.autoRun !== false) {
     void runUpgradeBatches();
   }
-  return { batchId: batch.id };
+  return { batchId };
 }
 
 function getNextGroupItems(batchId: number) {
@@ -361,6 +380,97 @@ function findEarlierGroupBatch(batchId: number, groupId: number): number | null 
   return earlier.find((row) => ownScripts || batchUsesGroupScripts(row.batchId, groupId))?.batchId ?? null;
 }
 
+/** Resolves once the batch has finished, or after a while to check whether the wait is over. */
+async function waitForBatchToAdvance(batchId: number): Promise<void> {
+  // It may finish the work someone waits for long before the rest of its work.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    ensureUpgradeBatchRunner(batchId),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, GROUP_BATCH_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
+/**
+ * Tells whether a reboot of the systems could disturb an upgrade or a group script: on one of
+ * them, in their groups, Ungrouped included, or on a system that is reached through one of them.
+ */
+function createRebootConflictCheck(rebootIds: number[]) {
+  const rebooted = new Set(rebootIds);
+  const groupIds = new Set(
+    rebootIds.map((id) => systemService.getSystem(id)).filter((system) => !!system).map((system) => system.dashboardGroupId),
+  );
+  return ({ groupId, systemId }: { groupId: number | null; systemId: number }): boolean =>
+    rebooted.has(systemId) ||
+    groupIds.has(groupId) ||
+    systemService.getProxyJumpChain(systemService.getSystem(systemId) ?? null).some((hop) => rebooted.has(hop.id));
+}
+
+/** A batch that still has work a reboot of the systems could disturb. */
+function findBatchDisturbedByReboot(systemIds: number[]): number | null {
+  const active = getDb()
+    .select({ batchId: upgradeBatchItems.batchId, groupId: upgradeBatchItems.groupId, systemId: upgradeBatchItems.systemId })
+    .from(upgradeBatchItems)
+    .innerJoin(upgradeBatches, eq(upgradeBatchItems.batchId, upgradeBatches.id))
+    .where(
+      and(
+        sql`${upgradeBatches.status} IN ('queued', 'running')`,
+        sql`${upgradeBatchItems.status} IN ('queued', 'running')`,
+      ),
+    )
+    .orderBy(asc(upgradeBatchItems.batchId))
+    .all();
+  if (active.length === 0) return null;
+  return active.find(createRebootConflictCheck(systemIds))?.batchId ?? null;
+}
+
+/** True while a bulk reboot holds a system whose restart could disturb upgrades of the systems. */
+function isUpgradeDisturbedByReboot(systemIds: number[]): boolean {
+  const rebootIds = getReservedSystemIds();
+  if (rebootIds.length === 0) return false;
+  const work = systemIds.flatMap((systemId) => {
+    const groupId = systemService.getSystem(systemId)?.dashboardGroupId ?? null;
+    const group = groupId === null ? null : systemService.getDashboardGroup(groupId);
+    // The group's scripts can run on a system of another group.
+    const scriptHosts = group
+      ? (["pre", "post"] as const).flatMap((phase) => systemService.getDashboardGroupScript(group, phase)?.systemId ?? [])
+      : [];
+    return [systemId, ...scriptHosts].map((id) => ({ groupId, systemId: id }));
+  });
+  return work.some(createRebootConflictCheck(rebootIds));
+}
+
+/**
+ * Waits until no bulk reboot holds a system whose restart could disturb upgrades of the systems.
+ * Call it before the batch is created, never from within one: reboots wait for batches, so the
+ * two would wait for each other. Returns whether it had to wait.
+ */
+export async function waitForRebootsBeforeUpgrade(systemIds: number[]): Promise<boolean> {
+  let waited = false;
+  while (isUpgradeDisturbedByReboot(systemIds)) {
+    if (!waited) logger.info("Scheduled upgrade waits for a bulk reboot", { systemIds });
+    waited = true;
+    await waitForReservationEnd();
+  }
+  return waited;
+}
+
+/**
+ * Waits until no batch has work left that a reboot of the systems could disturb. A batch never
+ * waits for reboots once it is created, so the two cannot wait for each other. Returns whether it had to wait.
+ */
+export async function waitForBatchesBeforeReboot(systemIds: number[]): Promise<boolean> {
+  let waited = false;
+  for (let batchId = findBatchDisturbedByReboot(systemIds); batchId !== null; batchId = findBatchDisturbedByReboot(systemIds)) {
+    if (!waited) logger.info("Scheduled reboot waits for an upgrade batch", { batchId, systemIds });
+    waited = true;
+    await waitForBatchToAdvance(batchId);
+  }
+  return waited;
+}
+
 /**
  * Waits until no earlier batch works on the group, so the group is never upgraded
  * and brought back into service at the same time. A post-upgrade script run from
@@ -374,15 +484,7 @@ async function waitForEarlierGroupWork(batchId: number, groupId: number | null):
       logger.info("Upgrade batch waits for an earlier batch of the same group", { batchId, groupId, earlierBatchId: earlier });
       logged = true;
     }
-    // The earlier batch may finish the group long before the rest of its work.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      ensureUpgradeBatchRunner(earlier),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, GROUP_BATCH_WAIT_MS);
-      }),
-    ]);
-    clearTimeout(timer);
+    await waitForBatchToAdvance(earlier);
   }
 }
 
@@ -584,6 +686,15 @@ async function runGroupPriorityWave(
   );
 }
 
+function getBatchOperation(batchId: number): UpgradeAllOperation {
+  const batch = getDb()
+    .select({ operation: upgradeBatches.operation })
+    .from(upgradeBatches)
+    .where(eq(upgradeBatches.id, batchId))
+    .get();
+  return batch?.operation === "full_upgrade_all" ? "full_upgrade_all" : "upgrade_all";
+}
+
 async function runBatchItem(itemId: number): Promise<void> {
   const db = getDb();
   const item = db.select().from(upgradeBatchItems).where(eq(upgradeBatchItems.id, itemId)).get();
@@ -631,7 +742,10 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
       : undefined;
 
   try {
-    const result = await updateService.applyUpgradeAll(item.systemId, {
+    const applyUpgrade = getBatchOperation(item.batchId) === "full_upgrade_all"
+      ? updateService.applyFullUpgradeAll
+      : updateService.applyUpgradeAll;
+    const result = await applyUpgrade(item.systemId, {
       defaultUpgradeModeOverride:
         item.defaultUpgradeModeOverride === "standard" || item.defaultUpgradeModeOverride === "aggressive"
           ? item.defaultUpgradeModeOverride
@@ -845,7 +959,7 @@ async function runGroupScriptItem(item: BatchItemRow): Promise<void> {
       scriptId: item.scriptId ?? "",
       groupName,
       systemNames: memberNames,
-      operation: scope?.operation ?? "upgrade_all",
+      operation: scope?.operation ?? getBatchOperation(item.batchId),
       upgradeResult: phase !== "group_post_upgrade"
         ? undefined
         : scope
@@ -1260,12 +1374,19 @@ export function resumeUpgradeBatches(): void {
   void runUpgradeBatches();
 }
 
-export function getQueuedOrRunningOperation(systemId: number): { type: "upgrade_all"; startedAt: string; phase: "queued" } | null {
+/** Work accepted for the system: its upgrade in a batch, or a reboot that waits for its turn. */
+export function getQueuedOrRunningOperation(systemId: number): ActiveOperation | null {
+  return getQueuedUpgrade(systemId) ?? getReservation(systemId);
+}
+
+/** The system's upgrade in a batch that has not finished yet. */
+export function getQueuedUpgrade(systemId: number): ActiveOperation | null {
   const item = getDb()
     .select({
       status: upgradeBatchItems.status,
       createdAt: upgradeBatchItems.createdAt,
       startedAt: upgradeBatchItems.startedAt,
+      operation: upgradeBatches.operation,
     })
     .from(upgradeBatchItems)
     .innerJoin(upgradeBatches, eq(upgradeBatchItems.batchId, upgradeBatches.id))
@@ -1283,7 +1404,7 @@ export function getQueuedOrRunningOperation(systemId: number): { type: "upgrade_
     .get();
   if (!item) return null;
   return {
-    type: "upgrade_all",
+    type: item.operation === "full_upgrade_all" ? "full_upgrade_all" : "upgrade_all",
     startedAt: item.startedAt ?? item.createdAt,
     phase: "queued",
   };

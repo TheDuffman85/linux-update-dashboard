@@ -11,6 +11,7 @@ export function ConfirmDialog({
   children,
   confirmLabel = "Confirm",
   cancelLabel,
+  confirmDisabled = false,
   danger = false,
   loading = false,
 }: {
@@ -22,6 +23,7 @@ export function ConfirmDialog({
   children?: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
+  confirmDisabled?: boolean;
   danger?: boolean;
   loading?: boolean;
 }) {
@@ -42,7 +44,7 @@ export function ConfirmDialog({
         </button>
         <button
           onClick={onConfirm}
-          disabled={loading}
+          disabled={loading || confirmDisabled}
           className={`px-4 py-2 text-sm rounded-lg text-white transition-colors disabled:opacity-50 ${
             danger
               ? "bg-red-600 hover:bg-red-700"

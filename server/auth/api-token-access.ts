@@ -31,6 +31,8 @@ export const TOKEN_WRITE_RULES: readonly TokenWriteRule[] = [
   allow("POST", "/api/systems/:id/cancel", "updates:check"),
 
   allow("POST", "/api/systems/upgrade-all", "updates:apply"),
+  allow("POST", "/api/systems/autoremove-all", "updates:apply"),
+  allow("POST", "/api/systems/reboot-all", "updates:apply"),
   allow("POST", "/api/systems/:id/upgrade", "updates:apply"),
   allow("POST", "/api/systems/:id/full-upgrade", "updates:apply"),
   allow("POST", "/api/systems/:id/autoremove", "updates:apply"),

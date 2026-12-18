@@ -62,7 +62,7 @@ export function UpgradeBatchBanner({
         <div className="min-w-0 space-y-1">
           <span role="status" className="flex flex-wrap items-center gap-x-1.5 gap-y-1 tabular-nums">
             {running && <span className="spinner spinner-sm mr-1" aria-hidden="true" />}
-            <span className="font-medium text-slate-800 dark:text-slate-100">{t("pages.dashboard.upgradeAll")}</span>
+            <span className="font-medium text-slate-800 dark:text-slate-100">{t("pages.systemDetail.upgrade")}</span>
             {progress && <span>· {t("pages.dashboard.batchFinished", { finished: progress.finished, total: progress.total })}</span>}
             {!!progress?.failed && (
               <span className="text-red-700 dark:text-red-400">· {t("pages.dashboard.batchFailed", { failed: progress.failed })}</span>

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, pollJob } from "./client";
 import type { ToastType } from "../context/ToastContext";
+import type { System } from "./systems";
 
 export type DefaultUpgradeModeOverride = "standard" | "aggressive";
 /** An available update that an Upgrade All run leaves out. */
@@ -141,6 +142,54 @@ export function useAutoremove() {
   });
 }
 
+export interface BulkMaintenanceResult {
+  systemId: number;
+  status: "success" | "warning" | "failed" | "cancelled";
+  output: string;
+}
+
+/** A system chosen for maintenance, with the machine it was at that time. */
+export type MaintenanceTarget = Pick<System, "id" | "connectionKey">;
+
+/**
+ * Runs a maintenance action on several systems and resolves with the result of each, or
+ * with null when the backend restarted before the results could be read.
+ */
+function useBulkMaintenance(path: string, maxAttempts = 1200) {
+  const qc = useQueryClient();
+  const refreshSystems = () => Promise.all(
+    ["system", "systems", "dashboard"].map((key) => qc.invalidateQueries({ queryKey: [key] })),
+  );
+  return useMutation({
+    mutationFn: async (targets: MaintenanceTarget[]): Promise<BulkMaintenanceResult[] | null> => {
+      const { jobId } = await apiFetch<{ status: string; jobId: string }>(path, {
+        method: "POST",
+        // The server leaves a system out when it is another machine by now.
+        body: JSON.stringify({
+          systemIds: targets.map(({ id }) => id),
+          connectionKeys: Object.fromEntries(targets.map(({ id, connectionKey }) => [id, connectionKey])),
+        }),
+      });
+      // The operations have started by now, so the cards can show them.
+      void refreshSystems();
+      const { results } = await pollJob<{ results: BulkMaintenanceResult[] | null }>(jobId, 3000, maxAttempts, {
+        recoverMissingJob: () => ({ results: null }),
+      });
+      return results;
+    },
+    onSettled: refreshSystems,
+  });
+}
+
+export function useAutoremoveAll() {
+  return useBulkMaintenance("/systems/autoremove-all");
+}
+
+export function useRebootAll() {
+  // Each priority waits until the systems before it are back, so allow 12 hours.
+  return useBulkMaintenance("/systems/reboot-all", 14_400);
+}
+
 const TRACKED_BATCH_KEY = ["trackedUpgradeBatchId"] as const;
 const TRACKED_BATCH_STORAGE = "ludash.dashboard.tracked-upgrade-batch";
 
@@ -198,39 +247,21 @@ export function useTrackedUpgradeBatch() {
 export function useUpgradeAllBatch() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (items: Array<{
-      systemId: number;
-      defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
-      excludedPackages?: ExcludedPackage[];
-    }>) =>
+    mutationFn: (batch: {
+      items: Array<{
+        systemId: number;
+        defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
+        excludedPackages?: ExcludedPackage[];
+      }>;
+    }) =>
       apiFetch<{ status: string; batchId: number }>("/systems/upgrade-all", {
         method: "POST",
-        body: JSON.stringify({ items }),
+        body: JSON.stringify(batch),
       }),
     onSuccess: async ({ batchId }) => {
       trackUpgradeBatch(qc, batchId);
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
-    },
-  });
-}
-
-export function useFullUpgradeAll() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (systemId: number) => {
-      const { jobId } = await apiFetch<{ status: string; jobId: string }>(
-        `/systems/${systemId}/full-upgrade`,
-        { method: "POST" }
-      );
-      return pollJob<{ status: string; output: string }>(jobId, 3000, 300, {
-        recoverMissingJob: () => recoverLostUpgradeJob(qc, systemId),
-      });
-    },
-    onSettled: async (_data, _error, systemId) => {
-      if (systemId !== undefined) {
-        await invalidateSystemOperationQueries(qc, systemId);
-      }
     },
   });
 }
@@ -351,8 +382,12 @@ export function useUnhideUpdate() {
 export function useRefreshCache() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () =>
-      apiFetch<{ status: string }>("/cache/refresh", { method: "POST" }),
+    // Without systems, all of them are refreshed.
+    mutationFn: (systemIds?: number[]) =>
+      apiFetch<{ status: string }>("/cache/refresh", {
+        method: "POST",
+        body: systemIds ? JSON.stringify({ systemIds }) : undefined,
+      }),
     onSuccess: async () => {
       // Invalidate immediately — the server has already set activeOperation
       // on each system, so the refetch will show "Checking..." state on cards.

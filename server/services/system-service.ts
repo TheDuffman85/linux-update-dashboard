@@ -1,4 +1,5 @@
 import { containerConfig } from "../../shared/containers";
+import { createHash } from "crypto";
 import { and, asc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb, isSystemConnectionUniqueConstraintError } from "../db";
 import { dashboardGroups, settings, systems, updateCache, upgradeBatchItems, upgradeBatches } from "../db/schema";
@@ -1121,17 +1122,34 @@ const SERVICE_RESTART_CLEARED = {
 } as const;
 
 /**
- * Columns that discard the service-restart scan when a write changes the SSH
- * target. needrestart is turned off too: it runs as root, and someone has to
- * confirm that the new host's package is patched before it runs there.
+ * What is known about the old machine once a system points at another one: its
+ * service-restart scan, and whether it needs a reboot, which would otherwise offer
+ * to reboot the new machine. Only the next successful check finds that out again. It
+ * compares with the boot and uptime from the check before, which must not be those of
+ * the old machine: the new one would seem to have restarted and need no reboot.
+ * needrestart is turned off too: it runs as root, and someone has to confirm that
+ * the new host's package is patched before it runs there.
+ * `syncSystemCredentialUsernames` clears the same columns.
  */
-function serviceRestartResetFor(
+const MACHINE_STATE_CLEARED = {
+  ...SERVICE_RESTART_CLEARED,
+  serviceRestartNeedrestart: 0,
+  needsReboot: 0,
+  bootId: null,
+  uptime: null,
+  uptimeSeconds: null,
+  lastSeenAt: null,
+  rebootDismissedBootId: null,
+  rebootDismissedUptimeSeconds: null,
+  rebootDismissedAt: null,
+} as const;
+
+/** Columns that discard the old machine's state when a write changes the SSH target. */
+function machineStateResetFor(
   existing: ConnectionTargetFields,
   next: ConnectionTargetFields,
-): Partial<typeof SERVICE_RESTART_CLEARED & { serviceRestartNeedrestart: 0 }> {
-  return connectionTargetKey(existing) === connectionTargetKey(next)
-    ? {}
-    : { ...SERVICE_RESTART_CLEARED, serviceRestartNeedrestart: 0 };
+): Partial<typeof MACHINE_STATE_CLEARED> {
+  return connectionTargetKey(existing) === connectionTargetKey(next) ? {} : MACHINE_STATE_CLEARED;
 }
 
 export function updateSystem(
@@ -1259,8 +1277,8 @@ export function updateSystem(
     values.trustedHostKeyFingerprintSha256 = data.trustedHostKeyData.fingerprintSha256;
     values.hostKeyTrustedAt = new Date().toISOString().replace("T", " ").slice(0, 19);
   }
-  // A scan describes the old machine, so restarting from it would hit the wrong services.
-  Object.assign(values, serviceRestartResetFor(existing, { ...existing, ...values } as ConnectionTargetFields));
+  // This describes the old machine, so acting on it would restart the wrong services or host.
+  Object.assign(values, machineStateResetFor(existing, { ...existing, ...values } as ConnectionTargetFields));
   // What needrestart reported must not stay restartable once it is turned off.
   if (data.serviceRestartNeedrestart === false && !("serviceRestartInfo" in values)) {
     Object.assign(values, needrestartOffValues(existing));
@@ -1278,7 +1296,7 @@ export function updateSystem(
       .set(values as Partial<typeof systems.$inferInsert>)
       .where(eq(systems.id, systemId))
       .run();
-    if (targetChanged) resetServiceRestartBehindJumpHost(systemId);
+    if (targetChanged) resetMachineStateBehindJumpHost(systemId);
     if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
       cacheService.invalidateCache(systemId);
     } else if (data.pkgManagerConfigs !== undefined) {
@@ -1578,13 +1596,12 @@ function needrestartOffValues(
 }
 
 /**
- * Discards the service-restart scan and turns needrestart off on every system
- * that connects through `systemId`, directly or further down the chain. Their
- * own target fields name the jump host only by ID, so a new address for it can
- * lead them to another machine: the scan may describe the old one, and
- * needrestart needs a fresh opt-in before it runs as root on the new one.
+ * Discards the machine state of every system that connects through `systemId`,
+ * directly or further down the chain. Their own target fields name the jump host
+ * only by ID, so a new address for it can lead them to another machine, which the
+ * state does not describe.
  */
-function resetServiceRestartBehindJumpHost(systemId: number): void {
+function resetMachineStateBehindJumpHost(systemId: number): void {
   const seen = new Set<number>([systemId]);
   const queue = [systemId];
   while (queue.length > 0) {
@@ -1594,7 +1611,7 @@ function resetServiceRestartBehindJumpHost(systemId: number): void {
       seen.add(dependent.id);
       queue.push(dependent.id);
       getDb().update(systems)
-        .set({ ...SERVICE_RESTART_CLEARED, serviceRestartNeedrestart: 0 })
+        .set(MACHINE_STATE_CLEARED)
         .where(eq(systems.id, dependent.id))
         .run();
     }
@@ -1621,6 +1638,16 @@ function proxyJumpChainKey(system: { proxyJumpSystemId?: number | null }): strin
     currentId = hop.proxyJumpSystemId ?? null;
   }
   return JSON.stringify(hops);
+}
+
+/** Identifies the machine a system is now, with the jump hosts it is reached through. */
+export function connectionRouteKey(system: ConnectionTargetFields): string {
+  return JSON.stringify([connectionTargetKey(system), proxyJumpChainKey(system)]);
+}
+
+/** The `connectionRouteKey` in a short form that clients can send back to name the machine they mean. */
+export function getConnectionKey(system: ConnectionTargetFields): string {
+  return createHash("sha256").update(connectionRouteKey(system)).digest("base64url");
 }
 
 /** A scan without what needrestart added, for when needrestart is turned off. */
@@ -2690,7 +2717,7 @@ export function persistTrustedHostKey(
     .update(systems)
     .set({
       ...(existing
-        ? serviceRestartResetFor(existing, { ...existing, trustedHostKeyFingerprintSha256: approvedHostKey.fingerprintSha256 })
+        ? machineStateResetFor(existing, { ...existing, trustedHostKeyFingerprintSha256: approvedHostKey.fingerprintSha256 })
         : {}),
       trustedHostKey: approvedHostKey.rawKey,
       trustedHostKeyAlgorithm: approvedHostKey.algorithm,
@@ -2700,7 +2727,7 @@ export function persistTrustedHostKey(
     .where(eq(systems.id, systemId))
     .run();
   if (existing && existing.trustedHostKeyFingerprintSha256 !== approvedHostKey.fingerprintSha256) {
-    resetServiceRestartBehindJumpHost(systemId);
+    resetMachineStateBehindJumpHost(systemId);
   }
 }
 
@@ -2709,7 +2736,7 @@ export function clearTrustedHostKey(systemId: number): void {
   getDb()
     .update(systems)
     .set({
-      ...(existing ? serviceRestartResetFor(existing, { ...existing, trustedHostKeyFingerprintSha256: null }) : {}),
+      ...(existing ? machineStateResetFor(existing, { ...existing, trustedHostKeyFingerprintSha256: null }) : {}),
       trustedHostKey: null,
       trustedHostKeyAlgorithm: null,
       trustedHostKeyFingerprintSha256: null,
@@ -2719,5 +2746,5 @@ export function clearTrustedHostKey(systemId: number): void {
     })
     .where(eq(systems.id, systemId))
     .run();
-  if (existing?.trustedHostKeyFingerprintSha256) resetServiceRestartBehindJumpHost(systemId);
+  if (existing?.trustedHostKeyFingerprintSha256) resetMachineStateBehindJumpHost(systemId);
 }

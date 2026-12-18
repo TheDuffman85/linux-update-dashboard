@@ -144,6 +144,18 @@ describe("deriveSystemUpdateState", () => {
     }))).toBe("checking");
   });
 
+  test("tells a running reboot from one that waits, whatever the last check found", () => {
+    const operation: ActiveOperation = { type: "reboot", startedAt: "2026-01-01 10:02:00" };
+    for (const overrides of [{}, { updateCount: 3 }, { isReachable: -1 }]) {
+      expect(deriveSystemUpdateState(makeSystem({ ...overrides, activeOperation: operation }))).toBe("rebooting");
+      expect(deriveSystemUpdateState(makeSystem({
+        ...overrides, activeOperation: { ...operation, phase: "queued" },
+      }))).toBe("reboot_queued");
+    }
+    expect(getSystemStatusDotClass("rebooting")).toBe("bg-blue-500");
+    expect(getSystemStatusDotClass("reboot_queued")).toBe("bg-blue-500");
+  });
+
   test("returns maintaining while a custom action runs", () => {
     expect(deriveSystemUpdateState(makeSystem({
       activeOperation: { type: "custom_action", startedAt: "2026-01-01 10:02:00", scriptId: "custom:3" },

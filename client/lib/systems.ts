@@ -44,6 +44,8 @@ export interface System {
   hostKeyTrustedAt: string | null;
   hostKeyStatus: HostKeyStatus;
   proxyJumpChain: Array<{ id: number; name: string }>;
+  /** Names the machine that the connection settings lead to. Only the dashboard's list has it. */
+  connectionKey?: string;
   pkgManager: string | null;
   detectedPkgManagers: string[] | null;
   /** 1 when a detection script changed since, so the next check detects them again. */
@@ -920,24 +922,32 @@ export function useUpdateSystemDashboardGroups() {
   });
 }
 
+/** Saves the default upgrade mode of the systems, and returns those it could not be saved for. */
 export function useUpdateSystemUpgradeMode() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({
-      systemId,
-      fullUpgrade,
-    }: {
-      systemId: number;
-      fullUpgrade: boolean;
-    }) =>
-      apiFetch(`/systems/${systemId}/upgrade-mode`, {
-        method: "PUT",
-        body: JSON.stringify({ fullUpgrade }),
-      }),
-    onSuccess: async (_data, vars) => {
-      await qc.invalidateQueries({ queryKey: ["systems"] });
-      await qc.invalidateQueries({ queryKey: ["dashboard"] });
-      await qc.invalidateQueries({ queryKey: ["system", vars.systemId] });
+    mutationFn: async ({ systemIds, fullUpgrade }: { systemIds: number[]; fullUpgrade: boolean }) => {
+      const results = await Promise.allSettled(systemIds.map((systemId) =>
+        apiFetch(`/systems/${systemId}/upgrade-mode`, {
+          method: "PUT",
+          body: JSON.stringify({ fullUpgrade }),
+        })
+      ));
+      return results.flatMap((result, index) =>
+        result.status === "rejected"
+          ? [{
+              systemId: systemIds[index],
+              message: result.reason instanceof Error ? result.reason.message : String(result.reason),
+            }]
+          : []
+      );
+    },
+    onSuccess: async (_failures, { systemIds }) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["systems"] }),
+        qc.invalidateQueries({ queryKey: ["dashboard"] }),
+        ...systemIds.map((systemId) => qc.invalidateQueries({ queryKey: ["system", systemId] })),
+      ]);
     },
   });
 }
