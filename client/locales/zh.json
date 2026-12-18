@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "无法保存系统分组",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "无法保存全部升级的预选设置",
   "pages.dashboard.fullUpgrade": "完整升级",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "在受支持的系统上使用完整升级",
+  "pages.dashboard.fullUpgradeAllWarning": "可能会安装新的依赖项或删除过时的软件包。",
   "pages.dashboard.groupName": "组名",
   "pages.dashboard.groupColorLabel": "颜色",
   "pages.dashboard.groupColorNone": "无颜色",

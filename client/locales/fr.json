@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "Impossible d’enregistrer le regroupement des systèmes",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "Impossible d’enregistrer la présélection de Tout mettre à niveau",
   "pages.dashboard.fullUpgrade": "Mise à niveau complète",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "Utiliser la mise à niveau complète là où elle est prise en charge",
+  "pages.dashboard.fullUpgradeAllWarning": "Peut installer de nouvelles dépendances ou supprimer des paquets obsolètes.",
   "pages.dashboard.groupName": "Nom du groupe",
   "pages.dashboard.groupColorLabel": "Couleur",
   "pages.dashboard.groupColorNone": "Aucune couleur",

@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "تعذر حفظ تجميع الأنظمة",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "تعذر حفظ التحديد المسبق لترقية الكل",
   "pages.dashboard.fullUpgrade": "ترقية كاملة",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "استخدام الترقية الكاملة حيثما كانت مدعومة",
+  "pages.dashboard.fullUpgradeAllWarning": "قد يؤدي ذلك إلى تثبيت اعتماديات جديدة أو إزالة الحزم القديمة.",
   "pages.dashboard.groupName": "اسم المجموعة",
   "pages.dashboard.groupColorLabel": "اللون",
   "pages.dashboard.groupColorNone": "بلا لون",

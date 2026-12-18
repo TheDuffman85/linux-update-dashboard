@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "システムのグループ分けを保存できませんでした",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "すべてアップグレードの事前選択を保存できませんでした",
   "pages.dashboard.fullUpgrade": "完全アップグレード",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "対応するシステムで完全アップグレードを使用",
+  "pages.dashboard.fullUpgradeAllWarning": "新しい依存関係がインストールされたり、古いパッケージが削除されたりする場合があります。",
   "pages.dashboard.groupName": "グループ名",
   "pages.dashboard.groupColorLabel": "色",
   "pages.dashboard.groupColorNone": "色なし",

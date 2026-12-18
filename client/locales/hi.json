@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "सिस्टम समूह सहेजे नहीं जा सके",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "सभी अपग्रेड का पूर्वचयन सहेजा नहीं जा सका",
   "pages.dashboard.fullUpgrade": "पूर्ण अपग्रेड",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "जहां समर्थित हो वहां पूर्ण अपग्रेड करें",
+  "pages.dashboard.fullUpgradeAllWarning": "नई निर्भरताएं इंस्टॉल हो सकती हैं या पुराने पैकेज हटाए जा सकते हैं।",
   "pages.dashboard.groupName": "समूह नाम",
   "pages.dashboard.groupColorLabel": "रंग",
   "pages.dashboard.groupColorNone": "कोई रंग नहीं",

@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "Не удалось сохранить группировку систем",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "Не удалось сохранить предварительный выбор для Обновить все",
   "pages.dashboard.fullUpgrade": "Полное обновление",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "Использовать полное обновление там, где оно поддерживается",
+  "pages.dashboard.fullUpgradeAllWarning": "Могут быть установлены новые зависимости или удалены устаревшие пакеты.",
   "pages.dashboard.groupName": "Имя группы",
   "pages.dashboard.groupColorLabel": "Цвет",
   "pages.dashboard.groupColorNone": "Без цвета",

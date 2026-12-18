@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "Systemgruppierung konnte nicht gespeichert werden",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "Vorauswahl für ‚Alle upgraden‘ konnte nicht gespeichert werden",
   "pages.dashboard.fullUpgrade": "Vollständiges Upgrade",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "Vollständiges Upgrade verwenden, wo unterstützt",
+  "pages.dashboard.fullUpgradeAllWarning": "Kann neue Abhängigkeiten installieren oder veraltete Pakete entfernen.",
   "pages.dashboard.groupName": "Gruppenname",
   "pages.dashboard.groupColorLabel": "Farbe",
   "pages.dashboard.groupColorNone": "Keine Farbe",

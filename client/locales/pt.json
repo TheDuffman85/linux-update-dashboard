@@ -409,6 +409,8 @@
   "pages.dashboard.failedToSaveSystemGroups": "Não foi possível guardar o agrupamento dos sistemas",
   "pages.dashboard.failedToSaveUpgradeAllPreselection": "Não foi possível guardar a pré-seleção de Atualizar tudo",
   "pages.dashboard.fullUpgrade": "Atualização completa",
+  "pages.dashboard.fullUpgradeAllSupportedSystems": "Usar atualização completa onde houver suporte",
+  "pages.dashboard.fullUpgradeAllWarning": "Pode instalar novas dependências ou remover pacotes obsoletos.",
   "pages.dashboard.groupName": "Nome do grupo",
   "pages.dashboard.groupColorLabel": "Cor",
   "pages.dashboard.groupColorNone": "Sem cor",
