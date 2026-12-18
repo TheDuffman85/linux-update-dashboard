@@ -7,7 +7,7 @@ import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DashboardSummary } from "../components/dashboard/DashboardSummary";
-import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
+import { DashboardSystemGroups, MaintenanceActions } from "../components/dashboard/DashboardSystemGroups";
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
 import { UpgradeSystemRow, type UpgradeSelection } from "../components/dashboard/UpgradeSystemRow";
@@ -871,6 +871,9 @@ export default function Dashboard() {
   );
   // Busy systems count here, so the button doesn't flicker while a check or an upgrade runs.
   const hasUpgradableSystems = systems?.some((s) => s.updateCount > 0 && s.readOnly !== 1) ?? false;
+  const hasFullUpgradableSystems = systems?.some((system) =>
+    system.updateCount > 0 && system.readOnly !== 1 && supportsDefaultUpgradeModeOverride(system)
+  ) ?? false;
   const disableUpgradeLauncher = upgradeAllBatch.isPending || busyGroupIds.length > 0 || !hasUpgradableSystems;
   const dashboardGroupSortById = useMemo(
     () => new Map(dashboardGroups.map((group) => [group.id, group.sortOrder])),
@@ -1232,16 +1235,18 @@ export default function Dashboard() {
                 </>
               )}
             </button>
-            <button
-              onClick={() => openUpgradeConfirm()}
-              disabled={disableUpgradeLauncher}
-              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-lg border border-transparent bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              <svg className="size-4 hidden sm:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true">
-                <path d="M12 20V4m-7 7 7-7 7 7" />
-              </svg>
-              {t("pages.dashboard.upgradeAll")}
-            </button>
+            <MaintenanceActions
+              busy={disableUpgradeLauncher}
+              onUpgrade={() => openUpgradeConfirm()}
+              onFullUpgrade={hasFullUpgradableSystems ? () => openUpgradeConfirm(null, true) : undefined}
+              labels={{
+                upgrade: t("pages.dashboard.upgradeAll"),
+                upgradeTitle: t("pages.dashboard.upgradeAll"),
+                menu: t("pages.systemDetail.showMaintenanceActions"),
+                fullUpgrade: t("pages.dashboard.fullUpgrade"),
+                fullUpgradeTitle: t("pages.dashboard.fullUpgradeAllSupportedSystems"),
+              }}
+            />
           </div>
         )
       }

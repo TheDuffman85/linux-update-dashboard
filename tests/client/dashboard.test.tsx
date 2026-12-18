@@ -140,7 +140,9 @@ import Dashboard, {
 import {
   compareSystemsByName,
   DashboardSystemGroups,
+  MaintenanceActions,
 } from "../../client/components/dashboard/DashboardSystemGroups";
+import * as menuButton from "../../client/hooks/useMenuButton";
 import type { System } from "../../client/lib/systems";
 
 function getOpeningButtonTag(html: string, text: string): string {
@@ -279,6 +281,32 @@ describe("Dashboard", () => {
 
     expect(html).toContain("Upgrade All");
     expect(html).not.toContain("Upgrade All (7)");
+  });
+
+  test("offers full upgrade beside Upgrade All only when a supported system has updates", () => {
+    vi.spyOn(menuButton, "useMenuButton").mockReturnValue({
+      open: true,
+      setOpen: vi.fn(),
+      containerRef: { current: null },
+      triggerRef: { current: null },
+      listRef: { current: null },
+      closeAndFocusTrigger: vi.fn(),
+      handleMenuKeyDown: vi.fn(),
+      handleTriggerKeyDown: vi.fn(),
+    });
+    const render = () => renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    expect(render()).toContain('role="menuitem" tabindex="-1" aria-label="Use full upgrade where supported"');
+
+    const current = mockUseDashboardSystems();
+    mockUseDashboardSystems.mockReturnValue({
+      ...current,
+      data: current.data.map((system: System) => ({
+        ...system,
+        pkgManager: "pacman",
+        detectedPkgManagers: ["pacman"],
+      })),
+    });
+    expect(render()).not.toContain('aria-label="Use full upgrade where supported"');
   });
 
   test("hides upgrade, refresh, and edit controls for read-only users", () => {
@@ -1936,14 +1964,14 @@ describe("Dashboard", () => {
 
     const html = renderGroups(vi.fn());
     expect(html).toContain('aria-label="Upgrade systems in Web"');
-    expect(html).toContain('aria-label="Full upgrade systems in Web"');
     expect(html).toContain('aria-label="Refresh systems in Web"');
-    expect(html).toContain('aria-label="Reboot systems requiring a reboot in Web"');
-    expect(html).not.toContain('aria-label="Reboot systems requiring a reboot in Arch"');
+    expect(html).toContain('aria-label="More actions for Web"');
+    expect(html).not.toContain('aria-label="Full upgrade systems in Web"');
+    expect(html).not.toContain('aria-label="Reboot systems requiring a reboot in Web"');
     expect(html).not.toContain('aria-label="Upgrade systems in Databases"');
     expect(html).toContain('aria-label="Upgrade systems in Arch"');
-    expect(html).not.toContain('aria-label="Full upgrade systems in Arch"');
-    expect(renderGroups(vi.fn(), false, "web-2")).toContain('aria-label="Full upgrade systems in Web"');
+    expect(html).not.toContain('aria-label="More actions for Arch"');
+    expect(renderGroups(vi.fn(), false, "web-2")).toContain('aria-label="More actions for Web"');
     expect(renderGroups(undefined)).not.toContain("data-dashboard-group-upgrade");
     expect(renderGroups(vi.fn(), true)).not.toContain("data-dashboard-group-upgrade");
     expect(renderGroups(vi.fn(), true)).toMatch(
@@ -1962,10 +1990,39 @@ describe("Dashboard", () => {
       expect(renderGroups(vi.fn())).not.toContain("data-dashboard-group-upgrade");
       expect(renderGroups(vi.fn())).not.toContain("data-dashboard-group-full-upgrade");
       expect(renderGroups(vi.fn())).toContain("data-dashboard-group-refresh");
-      expect(renderGroups(vi.fn())).toContain("data-dashboard-group-reboot");
+      expect(renderGroups(vi.fn())).toContain('aria-label="More actions for Web"');
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  test("shows only eligible actions in the expanded group maintenance menu", () => {
+    vi.spyOn(menuButton, "useMenuButton").mockReturnValue({
+      open: true,
+      setOpen: vi.fn(),
+      containerRef: { current: null },
+      triggerRef: { current: null },
+      listRef: { current: null },
+      closeAndFocusTrigger: vi.fn(),
+      handleMenuKeyDown: vi.fn(),
+      handleTriggerKeyDown: vi.fn(),
+    });
+    const renderActions = (full: boolean, reboot: boolean, busy = false) => renderToStaticMarkup(
+      <MaintenanceActions
+        name="Web"
+        busy={busy}
+        onUpgrade={vi.fn()}
+        onFullUpgrade={full ? vi.fn() : undefined}
+        onReboot={reboot ? vi.fn() : undefined}
+      />,
+    );
+    const fullMenu = renderActions(true, true);
+    expect(fullMenu).toContain('aria-expanded="true"');
+    expect(fullMenu).toContain('aria-label="Full upgrade systems in Web"');
+    expect(fullMenu).toContain('aria-label="Reboot systems requiring a reboot in Web"');
+    expect(renderActions(false, true)).not.toContain("data-dashboard-group-full-upgrade");
+    expect(renderActions(true, false)).not.toContain("data-dashboard-group-reboot");
+    expect(renderActions(true, true, true)).not.toContain('role="menu"');
   });
 
   test("sorts system names case-insensitively and with natural number ordering", () => {

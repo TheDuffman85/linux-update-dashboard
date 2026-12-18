@@ -10,6 +10,7 @@ import { getDashboardGroupScript } from "../../lib/group-scripts";
 import { useI18n } from "../../lib/i18n";
 import { ViewToggle } from "../ViewToggle";
 import { useStoredFlag } from "../../hooks/useStoredFlag";
+import { useMenuButton } from "../../hooks/useMenuButton";
 import { Badge } from "../Badge";
 import { filterDashboardSystems } from "../../lib/dashboard-search";
 import { SystemActionsMenu, type SystemAction } from "../systems/SystemActions";
@@ -183,6 +184,134 @@ function applySystemOrder(
         }
       : system;
   });
+}
+
+export function MaintenanceActions({
+  name,
+  busy,
+  onUpgrade,
+  onFullUpgrade,
+  onReboot,
+  labels,
+}: {
+  busy: boolean;
+  onUpgrade?: () => void;
+  onFullUpgrade?: () => void;
+  onReboot?: () => void;
+} & ({
+  name: string;
+  labels?: never;
+} | {
+  name?: never;
+  labels: {
+    upgrade: string;
+    upgradeTitle: string;
+    menu: string;
+    fullUpgrade: string;
+    fullUpgradeTitle: string;
+  };
+})) {
+  const { t } = useI18n();
+  const {
+    open,
+    setOpen,
+    containerRef,
+    triggerRef,
+    listRef,
+    handleMenuKeyDown,
+    handleTriggerKeyDown,
+  } = useMenuButton();
+  const hasMenu = !!onFullUpgrade || !!onReboot;
+
+  useEffect(() => {
+    if (busy || !hasMenu) setOpen(false);
+  }, [busy, hasMenu, setOpen]);
+
+  if (!onUpgrade && !hasMenu) return null;
+
+  const menuLabel = labels?.menu ?? t("pages.dashboard.moreSystemActionsForName", { name: name ?? "" });
+  const upgradeTitle = labels?.upgradeTitle ?? t("pages.dashboard.upgradeSystemsInName", { name: name ?? "" });
+  return (
+    <div className="relative" ref={containerRef}>
+      <div className="flex">
+        {onUpgrade && (
+          <button
+            type="button"
+            data-dashboard-group-upgrade={name === undefined ? undefined : ""}
+            onClick={onUpgrade}
+            disabled={busy}
+            className={`shrink-0 px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap ${hasMenu ? "rounded-l-lg" : "rounded-lg"}`}
+            title={upgradeTitle}
+            aria-label={upgradeTitle}
+          >
+            {labels?.upgrade ?? t("pages.dashboard.upgrade")}
+          </button>
+        )}
+        {hasMenu && (
+          <button
+            ref={triggerRef}
+            type="button"
+            data-dashboard-group-actions-menu={name === undefined ? undefined : ""}
+            onClick={() => setOpen((value) => !value)}
+            onKeyDown={handleTriggerKeyDown}
+            disabled={busy}
+            title={menuLabel}
+            aria-label={menuLabel}
+            aria-haspopup="menu"
+            aria-expanded={open && !busy}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 text-sm bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 ${onUpgrade ? "rounded-r-lg border-l border-blue-500" : "rounded-lg"}`}
+          >
+            {!onUpgrade && <span>{t("pages.systemDetail.actions")}</span>}
+            <svg className="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+        )}
+      </div>
+      {open && !busy && hasMenu && (
+        <div
+          ref={listRef}
+          role="menu"
+          aria-label={menuLabel}
+          onKeyDown={handleMenuKeyDown}
+          className="absolute right-0 mt-1 w-56 max-w-[80vw] max-h-[70vh] overflow-y-auto bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-20"
+        >
+          {onFullUpgrade && (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              data-dashboard-group-full-upgrade={name === undefined ? undefined : ""}
+              onClick={() => {
+                setOpen(false);
+                onFullUpgrade();
+              }}
+              aria-label={labels?.fullUpgradeTitle ?? t("pages.dashboard.fullUpgradeSystemsInName", { name: name ?? "" })}
+              className="w-full px-3 py-2 text-sm text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 focus:bg-slate-100 dark:focus:bg-slate-700 focus:outline-none transition-colors"
+            >
+              {labels?.fullUpgrade ?? t("pages.dashboard.fullUpgrade")}
+            </button>
+          )}
+          {onReboot && (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              data-dashboard-group-reboot
+              onClick={() => {
+                setOpen(false);
+                onReboot();
+              }}
+              aria-label={t("pages.dashboard.rebootRequiredSystemsInName", { name })}
+              className={`w-full px-3 py-2 text-sm text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 focus:bg-red-50 dark:focus:bg-red-900/20 focus:outline-none transition-colors ${onFullUpgrade ? "border-t border-border" : ""}`}
+            >
+              {t("pages.dashboard.rebootRequired")}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function DashboardSystemGroups({
@@ -1573,46 +1702,19 @@ export function DashboardSystemGroups({
                   {t("pages.systemDetail.refresh")}
                 </button>
               )}
-              {onRebootGroup && rebootCandidates.length > 0 && (
-                <button
-                  type="button"
-                  data-dashboard-group-reboot
-                  onClick={() => onRebootGroup(section.groupId, section.name)}
-                  disabled={groupBusy}
-                  className="shrink-0 px-3 py-1.5 text-sm rounded-lg border border-amber-600 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950 transition-colors disabled:opacity-50 whitespace-nowrap"
-                  aria-label={t("pages.dashboard.rebootRequiredSystemsInName", { name: section.name })}
-                >
-                  {t("pages.dashboard.rebootRequired")}
-                </button>
-              )}
-              {groupUpgradeEnabled && onUpgradeGroup && upgradeCandidates.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    data-dashboard-group-upgrade
-                    onClick={() => onUpgradeGroup(section.groupId, section.name)}
-                    disabled={groupBusy}
-                    className="shrink-0 px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
-                    title={t("pages.dashboard.upgradeSystemsInName", { name: section.name })}
-                    aria-label={t("pages.dashboard.upgradeSystemsInName", { name: section.name })}
-                  >
-                    {t("pages.dashboard.upgrade")}
-                  </button>
-                  {supportsFullUpgradeMode && upgradeCandidates.some(supportsFullUpgradeMode) && (
-                    <button
-                      type="button"
-                      data-dashboard-group-full-upgrade
-                      onClick={() => onUpgradeGroup(section.groupId, section.name, true)}
-                      disabled={groupBusy}
-                      className="shrink-0 px-3 py-1.5 text-sm rounded-lg border border-blue-600 text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950 transition-colors disabled:opacity-50 whitespace-nowrap"
-                      title={t("pages.dashboard.fullUpgradeSystemsInName", { name: section.name })}
-                      aria-label={t("pages.dashboard.fullUpgradeSystemsInName", { name: section.name })}
-                    >
-                      {t("pages.dashboard.fullUpgrade")}
-                    </button>
-                  )}
-                </>
-              )}
+              <MaintenanceActions
+                name={section.name}
+                busy={groupBusy}
+                onUpgrade={groupUpgradeEnabled && onUpgradeGroup && upgradeCandidates.length > 0
+                  ? () => onUpgradeGroup(section.groupId, section.name)
+                  : undefined}
+                onFullUpgrade={groupUpgradeEnabled && onUpgradeGroup && supportsFullUpgradeMode && upgradeCandidates.some(supportsFullUpgradeMode)
+                  ? () => onUpgradeGroup(section.groupId, section.name, true)
+                  : undefined}
+                onReboot={onRebootGroup && rebootCandidates.length > 0
+                  ? () => onRebootGroup(section.groupId, section.name)
+                  : undefined}
+              />
             </div>
           )}
         </div>
