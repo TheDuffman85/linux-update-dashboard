@@ -203,6 +203,10 @@ export function DashboardSystemGroups({
   onRenameGroup,
   onDeleteGroup,
   onUpgradeGroup,
+  supportsFullUpgradeMode,
+  onRefreshGroup,
+  onRebootGroup,
+  busyGroupIds = [],
   onEditGroupScripts,
   onRunGroupPostUpgradeScript,
   onDismissGroupPostUpgradePending,
@@ -237,7 +241,11 @@ export function DashboardSystemGroups({
   loadingSystemId?: number | null;
   onRenameGroup: (group: DashboardGroup) => void;
   onDeleteGroup: (group: DashboardGroup) => void;
-  onUpgradeGroup?: (groupId: number | null, name: string) => void;
+  onUpgradeGroup?: (groupId: number | null, name: string, fullUpgrade?: boolean) => void;
+  supportsFullUpgradeMode?: (system: System) => boolean;
+  onRefreshGroup?: (groupId: number | null, name: string) => void;
+  onRebootGroup?: (groupId: number | null, name: string) => void;
+  busyGroupIds?: Array<number | null>;
   /** Opens the group's pre- and post-upgrade scripts. Absent for read-only users. */
   onEditGroupScripts?: (group: DashboardGroup) => void;
   onRunGroupPostUpgradeScript?: (group: DashboardGroup) => void;
@@ -276,7 +284,7 @@ export function DashboardSystemGroups({
   const [collapsedGroups, setCollapsedGroups] =
     useState<Set<string>>(readCollapsedGroups);
   const [groupBadgesEnabled, setGroupBadgesEnabled] = useStoredFlag(GROUP_BADGES_STORAGE_KEY);
-  const [groupUpgradeEnabled, setGroupUpgradeEnabled] = useStoredFlag(GROUP_UPGRADE_STORAGE_KEY);
+  const [groupUpgradeEnabled, setGroupUpgradeEnabled] = useStoredFlag(GROUP_UPGRADE_STORAGE_KEY, undefined, true);
   const [
     savingUpgradeAllPreselectionSystemIds,
     setSavingUpgradeAllPreselectionSystemIds,
@@ -1222,6 +1230,12 @@ export function DashboardSystemGroups({
       !preview && dragItem?.kind === "group" && dragItem.id === section.key;
     const isCollapsed = !editMode && !searchActive && collapsedGroups.has(section.key);
     const statusBadges = getGroupStatusBadges(section.systems, t);
+    const groupSystems = (sections.find((item) => item.key === section.key)?.systems ?? [])
+      .filter((system) => system.hidden !== 1);
+    const idleSystems = groupSystems.filter((system) => !system.activeOperation);
+    const upgradeCandidates = idleSystems.filter((system) => system.updateCount > 0 && system.readOnly !== 1);
+    const rebootCandidates = idleSystems.filter((system) => system.readOnly !== 1 && system.needsReboot === 1);
+    const groupBusy = busyGroupIds.includes(section.groupId);
     const groupColor = section.group?.color ?? null;
     const colorDisplay = dashboardGroupColorDisplay(groupColor);
     const colorDot = colorDisplay && groupColor ? (
@@ -1259,7 +1273,7 @@ export function DashboardSystemGroups({
             beginDrag(event, { kind: "group", id: section.key });
           }}
           onDragEnd={finishDrag}
-          className={`flex items-center gap-2 ${isCollapsed ? "" : "mb-2.5"} ${
+          className={`flex flex-wrap items-center gap-2 ${isCollapsed ? "" : "mb-2.5"} ${
             editMode
               ? "cursor-grab flex-col sm:flex-row sm:justify-between"
               : "justify-between"
@@ -1539,27 +1553,68 @@ export function DashboardSystemGroups({
               {renderUpdatePriorityControl(section)}
             </div>
           )}
-          {!editMode &&
-            groupUpgradeEnabled &&
-            onUpgradeGroup &&
-            section.systems.some(
-              (system) => system.updateCount > 0 && system.readOnly !== 1 && !system.activeOperation,
-            ) && (
-              <button
-                type="button"
-                data-dashboard-group-upgrade
-                onClick={() => onUpgradeGroup(section.groupId, section.name)}
-                className="shrink-0 px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
-                title={t("pages.dashboard.upgradeSystemsInName", {
-                  name: section.name,
-                })}
-                aria-label={t("pages.dashboard.upgradeSystemsInName", {
-                  name: section.name,
-                })}
-              >
-                {t("pages.dashboard.upgrade")}
-              </button>
-            )}
+          {!editMode && (onRefreshGroup || onRebootGroup || (groupUpgradeEnabled && onUpgradeGroup)) && (
+            <div className="flex flex-wrap justify-end gap-2">
+              {groupBusy && (
+                <span role="status" className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="spinner spinner-sm" aria-hidden="true" />
+                  {t("pages.dashboard.maintaining")}
+                </span>
+              )}
+              {onRefreshGroup && groupSystems.length > 0 && (
+                <button
+                  type="button"
+                  data-dashboard-group-refresh
+                  onClick={() => onRefreshGroup(section.groupId, section.name)}
+                  disabled={groupBusy || idleSystems.length === 0}
+                  className="shrink-0 px-3 py-1.5 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+                  aria-label={t("pages.dashboard.refreshSystemsInName", { name: section.name })}
+                >
+                  {t("pages.systemDetail.refresh")}
+                </button>
+              )}
+              {onRebootGroup && rebootCandidates.length > 0 && (
+                <button
+                  type="button"
+                  data-dashboard-group-reboot
+                  onClick={() => onRebootGroup(section.groupId, section.name)}
+                  disabled={groupBusy}
+                  className="shrink-0 px-3 py-1.5 text-sm rounded-lg border border-amber-600 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950 transition-colors disabled:opacity-50 whitespace-nowrap"
+                  aria-label={t("pages.dashboard.rebootRequiredSystemsInName", { name: section.name })}
+                >
+                  {t("pages.dashboard.rebootRequired")}
+                </button>
+              )}
+              {groupUpgradeEnabled && onUpgradeGroup && upgradeCandidates.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    data-dashboard-group-upgrade
+                    onClick={() => onUpgradeGroup(section.groupId, section.name)}
+                    disabled={groupBusy}
+                    className="shrink-0 px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+                    title={t("pages.dashboard.upgradeSystemsInName", { name: section.name })}
+                    aria-label={t("pages.dashboard.upgradeSystemsInName", { name: section.name })}
+                  >
+                    {t("pages.dashboard.upgrade")}
+                  </button>
+                  {supportsFullUpgradeMode && upgradeCandidates.some(supportsFullUpgradeMode) && (
+                    <button
+                      type="button"
+                      data-dashboard-group-full-upgrade
+                      onClick={() => onUpgradeGroup(section.groupId, section.name, true)}
+                      disabled={groupBusy}
+                      className="shrink-0 px-3 py-1.5 text-sm rounded-lg border border-blue-600 text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950 transition-colors disabled:opacity-50 whitespace-nowrap"
+                      title={t("pages.dashboard.fullUpgradeSystemsInName", { name: section.name })}
+                      aria-label={t("pages.dashboard.fullUpgradeSystemsInName", { name: section.name })}
+                    >
+                      {t("pages.dashboard.fullUpgrade")}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
         {renderGroupPostUpgradePending(section)}
         {!isCollapsed && (

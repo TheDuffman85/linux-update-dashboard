@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { eq } from "drizzle-orm";
+import { Hono } from "hono";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { systems, updateHistory } from "../../server/db/schema";
 import { initEncryptor, getEncryptor } from "../../server/security";
@@ -11,6 +12,8 @@ import { initSSHManager } from "../../server/ssh/connection";
 import { getProxmoxBackupGuardCommand, getRebootCommand } from "../../server/ssh/reboot";
 import { buildOperationKey, createScript, setSystemOverrides } from "../../server/services/script-service";
 import { rebootSystem } from "../../server/services/update-service";
+import * as upgradeBatchService from "../../server/services/upgrade-batch-service";
+import systemsRoutes from "../../server/routes/systems";
 
 const sshConnectStep = {
   label: "Connect over SSH",
@@ -29,8 +32,73 @@ describe("rebootSystem", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     closeDatabase();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("group reboot refuses systems whose reboot status, visibility, or group changed", async () => {
+    const db = getDb();
+    const { id } = db.insert(systems).values({
+      name: "Debian", hostname: "debian.local", username: "ops", needsReboot: 0,
+    }).returning({ id: systems.id }).get();
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    const connect = vi.spyOn(manager, "connect");
+
+    expect(await rebootSystem(id, { onlyIfRequired: true, dashboardGroupId: null })).toMatchObject({ success: false, blocked: true });
+    db.update(systems).set({ needsReboot: 1, hidden: 1 }).where(eq(systems.id, id)).run();
+    expect(await rebootSystem(id, { onlyIfRequired: true, dashboardGroupId: null })).toMatchObject({ success: false, blocked: true });
+    db.update(systems).set({ hidden: 0 }).where(eq(systems.id, id)).run();
+    expect(await rebootSystem(id, { onlyIfRequired: true, dashboardGroupId: 123 })).toMatchObject({ success: false, blocked: true });
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  test("group reboot does not queue behind another operation", async () => {
+    const { id } = getDb().insert(systems).values({
+      name: "Busy", hostname: "busy.local", username: "ops", needsReboot: 1,
+    }).returning({ id: systems.id }).get();
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    let rejectConnection!: (error: Error) => void;
+    vi.spyOn(manager, "connect").mockImplementation(() => new Promise((_resolve, reject) => {
+      rejectConnection = reject;
+    }));
+    const ongoing = rebootSystem(id);
+    await vi.waitFor(() => expect(rejectConnection).toBeDefined());
+
+    expect(await rebootSystem(id, { onlyIfRequired: true, dashboardGroupId: null }))
+      .toMatchObject({ success: false, blocked: true });
+    rejectConnection(new Error("test connection ended"));
+    await ongoing;
+  });
+
+  test("group reboot route validates the group and rejects stale reboot status", async () => {
+    const { id } = getDb().insert(systems).values({
+      name: "Debian", hostname: "debian.local", username: "ops", needsReboot: 0,
+    }).returning({ id: systems.id }).get();
+    const app = new Hono().route("/systems", systemsRoutes);
+    const post = (body: object) => app.request(`/systems/${id}/reboot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    expect((await post({ onlyIfRequired: true })).status).toBe(400);
+    expect((await post({ dashboardGroupId: null })).status).toBe(400);
+    expect((await app.request(`/systems/${id}/reboot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{",
+    })).status).toBe(400);
+    const response = await post({ onlyIfRequired: true, dashboardGroupId: null });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ blocked: true });
+
+    vi.spyOn(upgradeBatchService, "getQueuedOrRunningOperation").mockReturnValue({
+      type: "upgrade_all", startedAt: "2026-01-01 00:00:00", phase: "queued",
+    });
+    const queued = await post({ onlyIfRequired: true, dashboardGroupId: null });
+    expect(queued.status).toBe(409);
+    expect(await queued.json()).toMatchObject({ error: "An upgrade is queued or running on this system" });
   });
 
   test("explains rejected SSH logins without sending a command or clearing the reboot warning", async () => {

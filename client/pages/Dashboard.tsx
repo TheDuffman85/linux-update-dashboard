@@ -5,6 +5,7 @@ import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DashboardSummary } from "../components/dashboard/DashboardSummary";
 import { DashboardSystemGroups } from "../components/dashboard/DashboardSystemGroups";
 import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
@@ -14,7 +15,7 @@ import { FULL_SYSTEM_ACTIONS, SystemActionModals, type SystemAction } from "../c
 import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
-import { useRefreshCache, useTrackedUpgradeBatch, useUpgradeAllBatch, type ExcludedPackage } from "../lib/updates";
+import { useCheckUpdates, useRefreshCache, useTrackedUpgradeBatch, useUpgradeAllBatch, type CheckUpdatesResult, type ExcludedPackage } from "../lib/updates";
 import {
   useCreateDashboardGroup,
   useDashboardGroups,
@@ -22,6 +23,7 @@ import {
   useDismissGroupPostUpgradePending,
   useFetchSystem,
   useReorderDashboardGroups,
+  useRebootSystem,
   useRunGroupPostUpgradeScript,
   useUpdateSystemDashboardGroups,
   useUpdateDashboardGroup,
@@ -124,6 +126,45 @@ export function isSystemInUpgradeScope(
   return system.dashboardGroupId === scope.groupId;
 }
 
+export function getGroupActionCandidates(
+  systems: System[],
+  scope: UpgradeScope,
+  knownGroupIds: ReadonlySet<number>,
+  action: "refresh" | "reboot",
+  isUpgrading: (id: number) => boolean,
+): System[] {
+  return systems.filter((system) =>
+    system.hidden !== 1 &&
+    isSystemInUpgradeScope(system, scope, knownGroupIds) &&
+    !system.activeOperation &&
+    !isUpgrading(system.id) &&
+    (action === "refresh" || (system.readOnly !== 1 && system.needsReboot === 1))
+  );
+}
+
+export function runGroupMaintenanceTargets(
+  systems: Array<Pick<System, "id">>,
+  action: "refresh" | "reboot",
+  run: {
+    refresh: (id: number) => Promise<CheckUpdatesResult>;
+    reboot: (id: number) => Promise<{ success: boolean; message: string }>;
+  },
+  messages: { refreshFailed: string; refreshWarning: string },
+): Promise<PromiseSettledResult<string | null>[]> {
+  return Promise.allSettled(systems.map(async (system) => {
+    if (action === "refresh") {
+      const result = await run.refresh(system.id);
+      if (result.status === "failed" || result.status === "cancelled") {
+        throw new Error(result.error || messages.refreshFailed);
+      }
+      return result.status === "warning" ? result.error || messages.refreshWarning : null;
+    }
+    const result = await run.reboot(system.id);
+    if (!result.success) throw new Error(result.message);
+    return null;
+  }));
+}
+
 export function getGroupSelectionState(
   systemIds: number[],
   selectedSystemIds: number[],
@@ -207,6 +248,79 @@ export function isPreselectedForUpgradeAll(
   return system.excludeFromUpgradeAll !== 1;
 }
 
+export function getPreselectedUpgradeIds(
+  systems: Array<Pick<System, "id" | "excludeFromUpgradeAll">>,
+): number[] {
+  return systems.filter(isPreselectedForUpgradeAll).map((system) => system.id);
+}
+
+export function GroupRebootConfirmDialog({
+  target,
+  selectedIds,
+  onSelectionChange,
+  onClose,
+  onConfirm,
+}: {
+  target: { scope: UpgradeScope; systems: Array<Pick<System, "id" | "name">> } | null;
+  selectedIds: number[];
+  onSelectionChange: (ids: number[]) => void;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useI18n();
+  const systems = target?.systems ?? [];
+  const selectionState = getGroupSelectionState(systems.map((system) => system.id), selectedIds);
+
+  return (
+    <ConfirmDialog
+      open={target !== null}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      title={t("pages.dashboard.groupRebootTitle")}
+      message={t("pages.dashboard.groupRebootConfirm", { name: target?.scope.name ?? "" })}
+      confirmLabel={t("pages.systemDetail.reboot")}
+      confirmDisabled={!systems.some((system) => selectedIds.includes(system.id))}
+      danger
+    >
+      <div className="max-h-48 overflow-y-auto text-sm text-slate-700 dark:text-slate-200">
+        <label className="mb-2 flex items-center gap-2 font-medium">
+          <input
+            type="checkbox"
+            checked={selectionState === "all"}
+            ref={(element) => {
+              if (element) element.indeterminate = selectionState === "some";
+            }}
+            onChange={() => onSelectionChange(selectionState === "all" ? [] : systems.map((system) => system.id))}
+            className="shrink-0 rounded"
+          />
+          {t(selectionState === "all" ? "pages.dashboard.deselectAllSystemsInName" : "pages.dashboard.selectAllSystemsInName", {
+            name: target?.scope.name ?? "",
+          })}
+        </label>
+        <ul className="space-y-2">
+          {systems.map((system) => (
+            <li key={system.id}>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={selectedIds.includes(system.id)}
+                  onChange={() => onSelectionChange(
+                    selectedIds.includes(system.id)
+                      ? selectedIds.filter((id) => id !== system.id)
+                      : [...selectedIds, system.id],
+                  )}
+                  className="shrink-0 rounded"
+                />
+                {system.name}
+              </label>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </ConfirmDialog>
+  );
+}
+
 export function canToggleUpgradePreset(
   system: Pick<System, "updateCount">,
 ): boolean {
@@ -254,7 +368,9 @@ function getConfigEntry(configs: Record<string, unknown>, manager: string): Reco
     : {};
 }
 
-function getActiveManagers(system: System): string[] {
+type UpgradeModeSystem = Pick<System, "id" | "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers">;
+
+function getActiveManagers(system: UpgradeModeSystem): string[] {
   const detectedManagers = parseManagerList(system.detectedPkgManagers);
   const disabledManagers = parseManagerList(system.disabledPkgManagers);
   const detected = detectedManagers.length
@@ -266,12 +382,12 @@ function getActiveManagers(system: System): string[] {
   return detected.filter((manager) => !disabled.has(manager));
 }
 
-function supportsDefaultUpgradeModeOverride(system: System): boolean {
+function supportsDefaultUpgradeModeOverride(system: UpgradeModeSystem): boolean {
   const managers = getActiveManagers(system);
   return managers.includes("apt") || managers.includes("dnf");
 }
 
-function isDefaultFullUpgradeEnabled(system: System): boolean {
+function isDefaultFullUpgradeEnabled(system: UpgradeModeSystem & Pick<System, "pkgManagerConfigs">): boolean {
   const managers = getActiveManagers(system);
   const configs = parseConfigObject(system.pkgManagerConfigs);
   return (
@@ -281,6 +397,41 @@ function isDefaultFullUpgradeEnabled(system: System): boolean {
     managers.includes("dnf") &&
     getConfigEntry(configs, "dnf").defaultUpgradeMode === "distro-sync"
   );
+}
+
+export function getInitialFullUpgradeSelections(
+  systems: Array<UpgradeModeSystem & Pick<System, "pkgManagerConfigs">>,
+  fullUpgrade: boolean,
+): Record<number, boolean> {
+  return Object.fromEntries(
+    systems.map((system) => [
+      system.id,
+      (fullUpgrade && supportsDefaultUpgradeModeOverride(system)) || isDefaultFullUpgradeEnabled(system),
+    ]),
+  );
+}
+
+export function getFullUpgradeSelectionState(
+  systems: UpgradeModeSystem[],
+  selections: Record<number, boolean>,
+): "all" | "some" | "none" {
+  const supportedSystems = systems.filter(supportsDefaultUpgradeModeOverride);
+  const enabledCount = supportedSystems.filter((system) => selections[system.id]).length;
+  if (enabledCount === 0) return "none";
+  return enabledCount === supportedSystems.length ? "all" : "some";
+}
+
+export function setFullUpgradeSelectionForSystems(
+  systems: UpgradeModeSystem[],
+  current: Record<number, boolean>,
+  enabled: boolean,
+): Record<number, boolean> {
+  return systems.reduce((selections, system) => {
+    if (supportsDefaultUpgradeModeOverride(system)) {
+      selections[system.id] = enabled;
+    }
+    return selections;
+  }, { ...current });
 }
 
 export function getDashboardUpgradeToast(
@@ -423,6 +574,8 @@ function SystemEntry({ system, upgrading, checking }: { system: System; upgradin
 export default function Dashboard() {
   const { isUpgrading, removeUpgrading, upgradingSystems, upgradingCount } = useUpgrade();
   const { isReadOnly } = useAuth();
+  const [busyGroupIds, setBusyGroupIds] = useState<Array<number | null>>([]);
+  const busyGroupsRef = useRef(new Set<number | null>());
   // Hidden systems come along for the search and Edit mode; everything else uses the visible ones.
   const {
     data: allSystems,
@@ -430,7 +583,7 @@ export default function Dashboard() {
     isLoading: loadingSystems,
     isError: systemsFailed,
     refetch: retrySystems,
-  } = useDashboardSystems(upgradingCount > 0);
+  } = useDashboardSystems(upgradingCount > 0 || busyGroupIds.length > 0);
   const systems = useMemo(() => allSystems?.filter((s) => s.hidden !== 1), [allSystems]);
   const hasActiveOps = allSystems?.some((s) => s.activeOperation) ?? false;
   const { data: stats } = useDashboardStats(hasActiveOps);
@@ -444,6 +597,8 @@ export default function Dashboard() {
     Math.min(99, Math.max(1, dashboardGroupConfig.ungroupedSortOrder + 1));
   const dashboardGroups = dashboardGroupConfig.groups;
   const refreshCache = useRefreshCache();
+  const checkUpdates = useCheckUpdates();
+  const rebootSystem = useRebootSystem();
   const upgradeAllBatch = useUpgradeAllBatch();
   const trackedBatch = useTrackedUpgradeBatch();
   const createDashboardGroup = useCreateDashboardGroup();
@@ -529,6 +684,11 @@ export default function Dashboard() {
   const [deleteDashboardGroupTarget, setDeleteDashboardGroupTarget] = useState<DashboardGroup | null>(null);
   const [groupScriptsTarget, setGroupScriptsTarget] = useState<DashboardGroup | null>(null);
   const [confirmGroupPostTarget, setConfirmGroupPostTarget] = useState<DashboardGroup | null>(null);
+  const [confirmGroupReboot, setConfirmGroupReboot] = useState<{
+    scope: UpgradeScope;
+    systems: System[];
+  } | null>(null);
+  const [selectedGroupRebootIds, setSelectedGroupRebootIds] = useState<number[]>([]);
   const [systemAction, setSystemAction] = useState<SystemAction | null>(null);
   const [loadingEditSystemId, setLoadingEditSystemId] = useState<number | null>(null);
   // The button an edit or duplicate started from. It is disabled while the system loads,
@@ -555,7 +715,8 @@ export default function Dashboard() {
     renameDashboardGroup !== null ||
     deleteDashboardGroupTarget !== null ||
     groupScriptsTarget !== null ||
-    confirmGroupPostTarget !== null;
+    confirmGroupPostTarget !== null ||
+    confirmGroupReboot !== null;
   useEffect(() => {
     if (otherDialogOpen) cancelPendingEdit();
   }, [otherDialogOpen]);
@@ -633,17 +794,84 @@ export default function Dashboard() {
     });
   };
 
+  const groupActionCandidates = (scope: UpgradeScope, action: "refresh" | "reboot") =>
+    getGroupActionCandidates(
+      systems ?? [],
+      scope,
+      new Set(dashboardGroups.map((group) => group.id)),
+      action,
+      isUpgrading,
+    );
+
+  const runGroupAction = async (
+    scope: UpgradeScope,
+    action: "refresh" | "reboot",
+    confirmedIds?: ReadonlySet<number>,
+  ) => {
+    if (busyGroupsRef.current.has(scope.groupId)) return;
+    const candidates = groupActionCandidates(scope, action)
+      .filter((system) => !confirmedIds || confirmedIds.has(system.id));
+    if (confirmedIds && candidates.length < confirmedIds.size) {
+      addToast(t("pages.dashboard.groupRebootSkipped", { count: confirmedIds.size - candidates.length }), "info");
+    }
+    if (candidates.length === 0) {
+      addToast(t("pages.dashboard.groupNoEligibleSystems"), "info");
+      return;
+    }
+    busyGroupsRef.current.add(scope.groupId);
+    setBusyGroupIds(Array.from(busyGroupsRef.current));
+    try {
+      const results = await runGroupMaintenanceTargets(candidates, action, {
+        refresh: (id) => checkUpdates.mutateAsync(id),
+        reboot: (id) => rebootSystem.mutateAsync({ systemId: id, dashboardGroupId: scope.groupId }),
+      }, {
+        refreshFailed: t("pages.dashboard.groupRefreshFailed"),
+        refreshWarning: t("pages.dashboard.groupRefreshWarning"),
+      });
+      let completed = 0;
+      results.forEach((result, index) => {
+        const name = candidates[index].name;
+        if (result.status === "rejected") {
+          const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+          addToast(`${name}: ${message}`, "danger");
+        } else {
+          completed += 1;
+          if (result.value) addToast(`${name}: ${result.value}`, "info");
+        }
+      });
+      if (completed > 0) {
+        addToast(t(action === "refresh" ? "pages.dashboard.groupRefreshComplete" : "pages.dashboard.groupRebootSent", {
+          name: scope.name,
+          count: completed,
+        }), action === "refresh" ? "success" : "info");
+      }
+    } finally {
+      busyGroupsRef.current.delete(scope.groupId);
+      setBusyGroupIds(Array.from(busyGroupsRef.current));
+    }
+  };
+
+  const openGroupReboot = (scope: UpgradeScope) => {
+    const candidates = groupActionCandidates(scope, "reboot");
+    if (candidates.length === 0) {
+      addToast(t("pages.dashboard.groupNoEligibleSystems"), "info");
+      return;
+    }
+    setSelectedGroupRebootIds(getPreselectedUpgradeIds(candidates));
+    setConfirmGroupReboot({ scope, systems: candidates });
+  };
+
   const hasRefreshInProgress =
     refreshCache.isPending ||
     (systems?.some((s) => s.activeOperation?.type === "check") ?? false);
-  const disableRefreshAll = refreshCache.isPending || hasActiveOps;
+  const disableRefreshAll = refreshCache.isPending || hasActiveOps || busyGroupIds.length > 0;
   const systemsWithUpdates = useMemo(
     () => systems?.filter((s) => isUpgradeAllEligible(s, isUpgrading(s.id))) ?? [],
     [systems, isUpgrading],
   );
   // Busy systems count here, so the button doesn't flicker while a check or an upgrade runs.
   const hasUpgradableSystems = systems?.some((s) => s.updateCount > 0 && s.readOnly !== 1) ?? false;
-  const disableUpgradeLauncher = upgradeAllBatch.isPending || !hasUpgradableSystems;
+  const disableUpgradeLauncher = upgradeAllBatch.isPending || busyGroupIds.length > 0 || !hasUpgradableSystems;
   const dashboardGroupSortById = useMemo(
     () => new Map(dashboardGroups.map((group) => [group.id, group.sortOrder])),
     [dashboardGroups],
@@ -679,12 +907,12 @@ export default function Dashboard() {
         })
         .filter((system) => isUpgradeAllEligible(system, isUpgrading(system.id)))
     : orderedSystemsWithUpdates;
-  const defaultSelectedSystemIds = orderedModalCandidateSystems
-    .filter(isPreselectedForUpgradeAll)
-    .map((s) => s.id);
+  const defaultSelectedSystemIds = getPreselectedUpgradeIds(orderedModalCandidateSystems);
   const selectedSystems = modalSystems.filter(
     (s) => selectedSystemIds.includes(s.id) && s.updateCount > 0,
   );
+  const fullUpgradeSelectionState = getFullUpgradeSelectionState(selectedSystems, fullUpgradeSelections);
+  const hasFullUpgradeSupport = selectedSystems.some(supportsDefaultUpgradeModeOverride);
   const selectedUpdateCount = selectedSystems.reduce(
     (sum, s) => sum + Math.max(0, s.updateCount - (excludedPackages[s.id]?.length ?? 0)),
     0,
@@ -747,7 +975,7 @@ export default function Dashboard() {
     ungroupedUpdatePriority,
   ]);
 
-  const openUpgradeConfirm = (scope: UpgradeScope | null = null) => {
+  const openUpgradeConfirm = (scope: UpgradeScope | null = null, fullUpgrade = false) => {
     const knownGroupIds = new Set(dashboardGroups.map((group) => group.id));
     const candidates = orderedModalCandidateSystems.filter((system) =>
       isSystemInUpgradeScope(system, scope, knownGroupIds)
@@ -758,9 +986,7 @@ export default function Dashboard() {
     setExcludedPackages({});
     setExpandedUpgradeSystemIds([]);
     setUpgradeModalSystems(candidates);
-    setFullUpgradeSelections(Object.fromEntries(
-      candidates.map((s) => [s.id, isDefaultFullUpgradeEnabled(s)])
-    ));
+    setFullUpgradeSelections(getInitialFullUpgradeSelections(candidates, fullUpgrade));
     setShowUpgradeConfirm(true);
   };
 
@@ -1074,8 +1300,16 @@ export default function Dashboard() {
           onUpgradeGroup={
             disableUpgradeLauncher || isReadOnly
               ? undefined
-              : (groupId, name) => openUpgradeConfirm({ groupId, name })
+              : (groupId, name, fullUpgrade) => openUpgradeConfirm({ groupId, name }, fullUpgrade)
           }
+          supportsFullUpgradeMode={supportsDefaultUpgradeModeOverride}
+          onRefreshGroup={isReadOnly ? undefined : (groupId, name) =>
+            void runGroupAction({ groupId, name }, "refresh")
+          }
+          onRebootGroup={isReadOnly ? undefined : (groupId, name) =>
+            openGroupReboot({ groupId, name })
+          }
+          busyGroupIds={busyGroupIds}
           onEditGroupScripts={isReadOnly ? undefined : setGroupScriptsTarget}
           onRunGroupPostUpgradeScript={isReadOnly ? undefined : handleRunGroupPostUpgradeScript}
           onDismissGroupPostUpgradePending={isReadOnly ? undefined : handleDismissGroupPostUpgradePending}
@@ -1132,6 +1366,18 @@ export default function Dashboard() {
         </div>
       )}
 
+      <GroupRebootConfirmDialog
+        target={confirmGroupReboot}
+        selectedIds={selectedGroupRebootIds}
+        onSelectionChange={setSelectedGroupRebootIds}
+        onClose={() => setConfirmGroupReboot(null)}
+        onConfirm={() => {
+          if (!confirmGroupReboot || selectedGroupRebootIds.length === 0) return;
+          const { scope } = confirmGroupReboot;
+          setConfirmGroupReboot(null);
+          void runGroupAction(scope, "reboot", new Set(selectedGroupRebootIds));
+        }}
+      />
       <Modal
         open={showUpgradeConfirm}
         onClose={closeUpgradeConfirm}
@@ -1170,6 +1416,32 @@ export default function Dashboard() {
             </button>
           )}
         </div>
+        <label
+          className="mb-4 flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200"
+          title={t("pages.dashboard.fullUpgradeAllSupportedSystems")}
+        >
+          <input
+            type="checkbox"
+            checked={fullUpgradeSelectionState === "all"}
+            ref={(element) => {
+              if (element) element.indeterminate = fullUpgradeSelectionState === "some";
+            }}
+            disabled={!hasFullUpgradeSupport}
+            onChange={() => {
+              const enable = fullUpgradeSelectionState !== "all";
+              setFullUpgradeSelections((current) =>
+                setFullUpgradeSelectionForSystems(selectedSystems, current, enable)
+              );
+            }}
+            className="mt-0.5 shrink-0 rounded"
+          />
+          <span>
+            <span className="block font-medium">{t("pages.dashboard.fullUpgradeAllSupportedSystems")}</span>
+            <span className="block text-xs text-slate-500 dark:text-slate-400">
+              {t("pages.dashboard.fullUpgradeAllWarning")}
+            </span>
+          </span>
+        </label>
         {modalSystems.length > 0 ? (
           <div className="mb-4">
             {orderedGroupsForModal.length === 0 ? (

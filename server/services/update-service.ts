@@ -3855,10 +3855,22 @@ function normalizeProxmoxBackupGuardMessage(output: string): string {
   return "Reboot blocked: could not verify Proxmox backup activity.";
 }
 
-export async function rebootSystem(systemId: number): Promise<RebootResult> {
+export async function rebootSystem(
+  systemId: number,
+  options?: { onlyIfRequired: true; dashboardGroupId: number | null },
+): Promise<RebootResult> {
+  if (options && systemLocks.has(systemId)) {
+    return { success: false, blocked: true, message: "Another operation is running on this system" };
+  }
   return withLock(systemId, async () => {
     if (systemService.isSystemReadOnly(systemId)) {
       return { success: false, message: systemService.READ_ONLY_SYSTEM_MESSAGE };
+    }
+    if (options) {
+      const system = systemService.getSystem(systemId);
+      if (!system || system.hidden === 1 || system.dashboardGroupId !== options.dashboardGroupId || system.needsReboot !== 1) {
+        return { success: false, blocked: true, message: "System is no longer eligible for this group reboot" };
+      }
     }
     const now = getCurrentTimestamp();
     setActiveOperation(systemId, { type: "reboot", startedAt: now });

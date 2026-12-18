@@ -13,6 +13,7 @@ export function ConfirmDialog({
   cancelLabel,
   danger = false,
   loading = false,
+  confirmDisabled = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -24,6 +25,7 @@ export function ConfirmDialog({
   cancelLabel?: string;
   danger?: boolean;
   loading?: boolean;
+  confirmDisabled?: boolean;
 }) {
   const { t } = useI18n();
 
@@ -42,7 +44,7 @@ export function ConfirmDialog({
         </button>
         <button
           onClick={onConfirm}
-          disabled={loading}
+          disabled={loading || confirmDisabled}
           className={`px-4 py-2 text-sm rounded-lg text-white transition-colors disabled:opacity-50 ${
             danger
               ? "bg-red-600 hover:bg-red-700"

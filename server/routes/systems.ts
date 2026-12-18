@@ -1469,13 +1469,41 @@ systems.put("/:id", async (c) => {
 systems.post("/:id/reboot", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
+  const rawBody = await c.req.text();
+  let body: Record<string, unknown> | null = null;
+  if (rawBody.trim()) {
+    try {
+      body = asObject(JSON.parse(rawBody));
+    } catch {
+      return c.json({ error: "Invalid reboot request body" }, 400);
+    }
+    if (!body) return c.json({ error: "Invalid reboot request body" }, 400);
+  }
+  let options: { onlyIfRequired: true; dashboardGroupId: number | null } | undefined;
+  if (body?.dashboardGroupId !== undefined && body.onlyIfRequired === undefined) {
+    return c.json({ error: "Invalid group reboot options" }, 400);
+  }
+  if (body?.onlyIfRequired !== undefined) {
+    const groupId = body.dashboardGroupId;
+    if (
+      body.onlyIfRequired !== true ||
+      (groupId !== null &&
+        (typeof groupId !== "number" || parseId(String(groupId)) !== groupId))
+    ) {
+      return c.json({ error: "Invalid group reboot options" }, 400);
+    }
+    options = { onlyIfRequired: true, dashboardGroupId: groupId };
+    if (upgradeBatchService.getQueuedOrRunningOperation(id)) {
+      return c.json({ error: "An upgrade is queued or running on this system" }, 409);
+    }
+  }
   if (systemService.isSystemReadOnly(id)) {
     return c.json({ error: systemService.READ_ONLY_SYSTEM_MESSAGE, readOnly: true }, 409);
   }
   // Its message can quote the command's output. Held, so it is masked with the
   // password the reboot sent even if the credentials changed meanwhile.
   const result = await withHeldSystemSecrets([id], async () =>
-    maskSystemsValue([id], await updateService.rebootSystem(id)));
+    maskSystemsValue([id], await updateService.rebootSystem(id, options)));
   if (result.blocked) {
     return c.json({ error: result.message, success: false, message: result.message, blocked: true }, 409);
   }

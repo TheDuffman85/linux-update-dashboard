@@ -52,6 +52,7 @@ vi.mock("../../client/lib/dashboard", () => ({
 }));
 
 vi.mock("../../client/lib/updates", () => ({
+  useCheckUpdates: () => ({ mutateAsync: vi.fn() }),
   useRefreshCache: mockUseRefreshCache,
   useUpgradeAllBatch: mockUseUpgradeAllBatch,
   useTrackedUpgradeBatch: mockUseTrackedUpgradeBatch,
@@ -73,6 +74,7 @@ vi.mock("../../client/lib/systems", () => ({
   useUpdateDashboardGroupScripts: () => ({ mutate: vi.fn(), isPending: false }),
   useSystems: () => ({ data: [] }),
   useFetchSystem: () => vi.fn(),
+  useRebootSystem: () => ({ mutateAsync: vi.fn() }),
   useCreateSystem: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateSystem: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateSystemPackageManagers: () => ({ mutate: vi.fn(), isPending: false }),
@@ -119,13 +121,20 @@ import Dashboard, {
   canToggleUpgradePreset,
   compareUpgradeModalGroups,
   compareUpgradeModalSystems,
+  getFullUpgradeSelectionState,
+  getInitialFullUpgradeSelections,
+  getPreselectedUpgradeIds,
   getDashboardUpgradeToast,
+  getGroupActionCandidates,
   getGroupSelectionState,
   isPreselectedForUpgradeAll,
   isSystemInUpgradeScope,
   isUpgradeAllSubmitDisabled,
   isUpgradePresetSelected,
+  runGroupMaintenanceTargets,
   selectDashboardSystems,
+  setFullUpgradeSelectionForSystems,
+  GroupRebootConfirmDialog,
   UpgradeModalGroupHeading,
 } from "../../client/pages/Dashboard";
 import {
@@ -1149,6 +1158,82 @@ describe("Dashboard", () => {
   test("derives the Upgrade All initial selection from the saved preselection", () => {
     expect(isPreselectedForUpgradeAll({ excludeFromUpgradeAll: 0 })).toBe(true);
     expect(isPreselectedForUpgradeAll({ excludeFromUpgradeAll: 1 })).toBe(false);
+    expect(getPreselectedUpgradeIds([
+      { id: 1, excludeFromUpgradeAll: 0 },
+      { id: 2, excludeFromUpgradeAll: 1 },
+      { id: 3, excludeFromUpgradeAll: 0 },
+    ])).toEqual([1, 3]);
+    expect(getPreselectedUpgradeIds([{ id: 2, excludeFromUpgradeAll: 1 }])).toEqual([]);
+  });
+
+  test("allows manual changes to reboot preselections and disables an empty confirmation", () => {
+    const target = {
+      scope: { groupId: 1, name: "Web" },
+      systems: [{ id: 1, name: "Alpha" }, { id: 2, name: "Bravo" }],
+    };
+    const renderDialog = (selectedIds: number[]) => renderToStaticMarkup(
+      <GroupRebootConfirmDialog
+        target={target}
+        selectedIds={selectedIds}
+        onSelectionChange={vi.fn()}
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+      />,
+    );
+    const selected = renderDialog([1]);
+    const boxes = selected.match(/<input[^>]*>/g) ?? [];
+    expect(boxes).toHaveLength(3);
+    expect(boxes[1]).toContain('checked=""');
+    expect(boxes[2]).not.toContain('checked=""');
+    expect(hasDisabledAttribute(getOpeningButtonTag(selected, ">Reboot</button>"))).toBe(false);
+
+    const manuallySelected = renderDialog([2]);
+    expect((manuallySelected.match(/<input[^>]*>/g) ?? [])[2]).toContain('checked=""');
+    expect(hasDisabledAttribute(getOpeningButtonTag(renderDialog([]), ">Reboot</button>"))).toBe(true);
+  });
+
+  test("sets full-upgrade mode for supported selected systems together", () => {
+    const apt = {
+      id: 1,
+      pkgManager: "apt",
+      detectedPkgManagers: ["apt"],
+      disabledPkgManagers: [],
+    };
+    const dnf = {
+      id: 2,
+      pkgManager: "dnf",
+      detectedPkgManagers: ["dnf"],
+      disabledPkgManagers: [],
+    };
+    const pacman = {
+      id: 3,
+      pkgManager: "pacman",
+      detectedPkgManagers: ["pacman"],
+      disabledPkgManagers: [],
+    };
+
+    expect(getFullUpgradeSelectionState([apt, dnf], { 1: true, 2: false })).toBe("some");
+    expect(getFullUpgradeSelectionState([apt, dnf], { 1: true, 2: true })).toBe("all");
+    expect(getFullUpgradeSelectionState([pacman], {})).toBe("none");
+    expect(setFullUpgradeSelectionForSystems([apt, dnf, pacman], { 3: false }, true))
+      .toEqual({ 1: true, 2: true, 3: false });
+    expect(setFullUpgradeSelectionForSystems([apt, dnf], { 1: true, 2: true }, false))
+      .toEqual({ 1: false, 2: false });
+  });
+
+  test("opens a group full upgrade with supported systems in full mode without changing their saved defaults", () => {
+    const systems = [
+      { id: 1, pkgManager: "apt", detectedPkgManagers: ["apt"], disabledPkgManagers: [], pkgManagerConfigs: null },
+      { id: 2, pkgManager: "dnf", detectedPkgManagers: ["dnf"], disabledPkgManagers: [], pkgManagerConfigs: null },
+      { id: 3, pkgManager: "pacman", detectedPkgManagers: ["pacman"], disabledPkgManagers: [], pkgManagerConfigs: null },
+      {
+        id: 4, pkgManager: "apt", detectedPkgManagers: ["apt"], disabledPkgManagers: [],
+        pkgManagerConfigs: { apt: { defaultUpgradeMode: "full-upgrade" } },
+      },
+    ] satisfies Array<Pick<System, "id" | "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers" | "pkgManagerConfigs">>;
+
+    expect(getInitialFullUpgradeSelections(systems, true)).toEqual({ 1: true, 2: true, 3: false, 4: true });
+    expect(getInitialFullUpgradeSelections(systems, false)).toEqual({ 1: false, 2: false, 3: false, 4: true });
   });
 
   test("limits upgrade candidates to the requested group scope", () => {
@@ -1161,6 +1246,56 @@ describe("Dashboard", () => {
     expect(isSystemInUpgradeScope({ dashboardGroupId: null }, { groupId: null, name: "Ungrouped" }, knownGroupIds)).toBe(true);
     expect(isSystemInUpgradeScope({ dashboardGroupId: 9 }, { groupId: null, name: "Ungrouped" }, knownGroupIds)).toBe(true);
     expect(isSystemInUpgradeScope({ dashboardGroupId: 1 }, { groupId: null, name: "Ungrouped" }, knownGroupIds)).toBe(false);
+  });
+
+  test("selects visible idle group systems for refresh and only writable reboot-required systems for reboot", () => {
+    const systems = [
+      { id: 1, dashboardGroupId: 1, hidden: 0, readOnly: 0, needsReboot: 1, activeOperation: null },
+      { id: 2, dashboardGroupId: 1, hidden: 0, readOnly: 1, needsReboot: 1, activeOperation: null },
+      { id: 3, dashboardGroupId: 1, hidden: 0, readOnly: 0, needsReboot: 0, activeOperation: null },
+      { id: 4, dashboardGroupId: 1, hidden: 1, readOnly: 0, needsReboot: 1, activeOperation: null },
+      { id: 5, dashboardGroupId: 2, hidden: 0, readOnly: 0, needsReboot: 1, activeOperation: null },
+      { id: 6, dashboardGroupId: 1, hidden: 0, readOnly: 0, needsReboot: 1, activeOperation: { type: "check" } },
+      { id: 7, dashboardGroupId: 1, hidden: 0, readOnly: 0, needsReboot: 1, activeOperation: null },
+    ] as System[];
+    const scope = { groupId: 1, name: "Web" };
+    const isUpgrading = (id: number) => id === 7;
+    expect(getGroupActionCandidates(systems, scope, new Set([1, 2]), "refresh", isUpgrading).map((system) => system.id))
+      .toEqual([1, 2, 3]);
+    expect(getGroupActionCandidates(systems, scope, new Set([1, 2]), "reboot", isUpgrading).map((system) => system.id))
+      .toEqual([1]);
+  });
+
+  test("runs group reboots in parallel and retains each failure", async () => {
+    let finishFirst!: (result: { success: boolean; message: string }) => void;
+    const reboot = vi.fn((id: number) => id === 1
+      ? new Promise<{ success: boolean; message: string }>((resolve) => { finishFirst = resolve; })
+      : Promise.resolve({ success: false, message: "Reboot blocked" }));
+    const run = { refresh: vi.fn(), reboot };
+    const messages = { refreshFailed: "Refresh failed", refreshWarning: "Refresh warning" };
+
+    const pending = runGroupMaintenanceTargets([{ id: 1 }, { id: 2 }], "reboot", run, messages);
+    expect(reboot).toHaveBeenCalledTimes(2);
+    finishFirst({ success: true, message: "Sent" });
+    const results = await pending;
+    expect(results[0]).toEqual({ status: "fulfilled", value: null });
+    expect(results[1]).toMatchObject({ status: "rejected", reason: { message: "Reboot blocked" } });
+  });
+
+  test("distinguishes group refresh warnings and failures", async () => {
+    const results = await runGroupMaintenanceTargets(
+      [{ id: 1 }, { id: 2 }],
+      "refresh",
+      {
+        refresh: async (id) => id === 1
+          ? { updateCount: 0, status: "warning", error: "Partial check" }
+          : { updateCount: 0, status: "failed", error: "Connection failed" },
+        reboot: vi.fn(),
+      },
+      { refreshFailed: "Refresh failed", refreshWarning: "Refresh warning" },
+    );
+    expect(results[0]).toEqual({ status: "fulfilled", value: "Partial check" });
+    expect(results[1]).toMatchObject({ status: "rejected", reason: { message: "Connection failed" } });
   });
 
   test("derives the per-group selection state in the Upgrade All modal", () => {
@@ -1686,7 +1821,7 @@ describe("Dashboard", () => {
     expect(editHtml).toContain('data-dashboard-system-upgrade-all-preselection="true"');
     expect(editHtml).toContain('aria-label="Preselect Alpha for Upgrade All"');
     expect(editHtml).toContain("Upgrade All");
-    expect(editHtml).toContain("When off, this system starts unchecked but remains available for manual selection.");
+    expect(editHtml).toContain("When off, this system starts unchecked for upgrades and group reboots but remains available for manual selection.");
     expect(editHtml).toContain('aria-label="Upgrade priority for Alpha"');
     expect(editHtml).toContain(
       'aria-label="Decrease upgrade priority for Alpha"',
@@ -1757,30 +1892,38 @@ describe("Dashboard", () => {
     expect(html).toMatch(/role="switch" aria-checked="false" aria-label="Preselect Manual only for Upgrade All"/);
   });
 
-  test("shows group Upgrade only when enabled and for groups with idle systems that have updates", () => {
+  test("shows group upgrade controls for eligible systems and respects the saved preference", () => {
     const renderGroups = (
-      onUpgradeGroup?: (groupId: number | null, name: string) => void,
+      onUpgradeGroup?: (groupId: number | null, name: string, fullUpgrade?: boolean) => void,
       editMode = false,
+      search = "",
     ) =>
       renderToStaticMarkup(
         <DashboardSystemGroups
           systems={[
-            { id: 1, name: "web-1", dashboardGroupId: 1, dashboardOrder: 1, updatePriority: 1, sortOrder: 1, updateCount: 3, activeOperation: null },
+            { id: 1, name: "web-1", dashboardGroupId: 1, dashboardOrder: 1, updatePriority: 1, sortOrder: 1, updateCount: 3, needsReboot: 1, activeOperation: null },
+            { id: 4, name: "web-2", dashboardGroupId: 1, dashboardOrder: 2, updatePriority: 1, sortOrder: 4, updateCount: 0, activeOperation: null },
             { id: 2, name: "db-1", dashboardGroupId: 2, dashboardOrder: 1, updatePriority: 1, sortOrder: 2, updateCount: 0, activeOperation: null },
             { id: 3, name: "db-2", dashboardGroupId: 2, dashboardOrder: 2, updatePriority: 1, sortOrder: 3, updateCount: 2, activeOperation: { type: "upgrade_all", startedAt: "2026-01-01 00:00:00" } },
+            { id: 5, name: "arch-1", dashboardGroupId: 3, dashboardOrder: 1, updateCount: 1, activeOperation: null },
           ] as System[]}
           groups={[
             { id: 1, name: "Web", sortOrder: 0, updatePriority: 1 },
             { id: 2, name: "Databases", sortOrder: 1, updatePriority: 1 },
+            { id: 3, name: "Arch", sortOrder: 2, updatePriority: 1 },
           ] as never}
           ungroupedSortOrder={2}
           ungroupedUpdatePriority={1}
           editMode={editMode}
+          search={search}
           onToggleEditMode={vi.fn()}
           onCreateGroup={vi.fn()}
           onRenameGroup={vi.fn()}
           onDeleteGroup={vi.fn()}
           onUpgradeGroup={onUpgradeGroup}
+          supportsFullUpgradeMode={(system) => system.id === 1}
+          onRefreshGroup={vi.fn()}
+          onRebootGroup={vi.fn()}
           saveGroupOrder={vi.fn().mockResolvedValue(undefined)}
           saveGroupUpdatePriority={vi.fn().mockResolvedValue(undefined)}
           saveSystemUpdatePriority={vi.fn().mockResolvedValue(undefined)}
@@ -1791,27 +1934,35 @@ describe("Dashboard", () => {
         />,
       );
 
-    // Disabled by default: no button, and the edit-mode switch is off.
-    expect(renderGroups(vi.fn())).not.toContain("data-dashboard-group-upgrade");
+    const html = renderGroups(vi.fn());
+    expect(html).toContain('aria-label="Upgrade systems in Web"');
+    expect(html).toContain('aria-label="Full upgrade systems in Web"');
+    expect(html).toContain('aria-label="Refresh systems in Web"');
+    expect(html).toContain('aria-label="Reboot systems requiring a reboot in Web"');
+    expect(html).not.toContain('aria-label="Reboot systems requiring a reboot in Arch"');
+    expect(html).not.toContain('aria-label="Upgrade systems in Databases"');
+    expect(html).toContain('aria-label="Upgrade systems in Arch"');
+    expect(html).not.toContain('aria-label="Full upgrade systems in Arch"');
+    expect(renderGroups(vi.fn(), false, "web-2")).toContain('aria-label="Full upgrade systems in Web"');
+    expect(renderGroups(undefined)).not.toContain("data-dashboard-group-upgrade");
+    expect(renderGroups(vi.fn(), true)).not.toContain("data-dashboard-group-upgrade");
     expect(renderGroups(vi.fn(), true)).toMatch(
-      /role="switch" aria-checked="false" title="Show an Upgrade button on each group"/,
+      /role="switch" aria-checked="true" title="Show upgrade controls on each group"/,
     );
 
     vi.stubGlobal("window", {
       localStorage: {
         getItem: vi.fn((key: string) =>
-          key === "ludash.dashboard.group-upgrade" ? "true" : null,
+          key === "ludash.dashboard.group-upgrade" ? "false" : null,
         ),
         setItem: vi.fn(),
       },
     });
     try {
-      const html = renderGroups(vi.fn());
-      expect(html).toContain('aria-label="Upgrade systems in Web"');
-      expect(html).not.toContain('aria-label="Upgrade systems in Databases"');
-      expect(html).not.toContain('aria-label="Upgrade systems in Ungrouped"');
-      expect(renderGroups(undefined)).not.toContain("data-dashboard-group-upgrade");
-      expect(renderGroups(vi.fn(), true)).not.toContain("data-dashboard-group-upgrade");
+      expect(renderGroups(vi.fn())).not.toContain("data-dashboard-group-upgrade");
+      expect(renderGroups(vi.fn())).not.toContain("data-dashboard-group-full-upgrade");
+      expect(renderGroups(vi.fn())).toContain("data-dashboard-group-refresh");
+      expect(renderGroups(vi.fn())).toContain("data-dashboard-group-reboot");
     } finally {
       vi.unstubAllGlobals();
     }

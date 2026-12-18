@@ -983,11 +983,21 @@ export function useDeleteSystem() {
 export function useRebootSystem() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: number) =>
-      apiFetch<{ success: boolean; message: string; blocked?: boolean }>(`/systems/${id}/reboot`, { method: "POST" }),
-    onSuccess: async (_data, id) => {
+    mutationFn: (target: number | { systemId: number; dashboardGroupId: number | null }) => {
+      const id = typeof target === "number" ? target : target.systemId;
+      return apiFetch<{ success: boolean; message: string; blocked?: boolean }>(`/systems/${id}/reboot`, {
+        method: "POST",
+        body: typeof target === "number" ? undefined : JSON.stringify({
+          onlyIfRequired: true,
+          dashboardGroupId: target.dashboardGroupId,
+        }),
+      });
+    },
+    onSettled: async (_data, _error, target) => {
+      const id = typeof target === "number" ? target : target.systemId;
       await qc.invalidateQueries({ queryKey: ["system", id] });
       await qc.invalidateQueries({ queryKey: ["systems"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
   });
 }
