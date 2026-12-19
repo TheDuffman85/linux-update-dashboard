@@ -2148,6 +2148,8 @@ export async function updateSystemInfo(
   reporter?: SystemInfoStepReporter,
   /** The operation's cancellation. A cancelled run stops and stores nothing. */
   signal?: AbortSignal | null,
+  /** Receives the boot ID if this run collected one. The stored ID may be an older one that was kept. */
+  onBootId?: (bootId: string) => void,
 ): Promise<{ systemId: number; systemName: string; packages: string[] } | undefined> {
   const previous = getSystem(systemId);
   if (!previous) return undefined;
@@ -2353,6 +2355,7 @@ export async function updateSystemInfo(
   });
 
   const { info } = parsed;
+  if (info.bootId) onBootId?.(info.bootId);
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   const db = getDb();
   db.update(systems)

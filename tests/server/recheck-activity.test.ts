@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { randomBytes } from "crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -29,6 +29,7 @@ import { upsertPackageManagerIssue } from "../../server/services/package-manager
 import {
   HEALTHY_APK_SIMULATION,
   PERSISTENT_INFO,
+  SYSTEM_INFO_OUTPUT,
   apkCheckReplies,
   cacheUpdate,
   insertSystem,
@@ -613,6 +614,45 @@ describe("check preparation in activity", () => {
       // Only the check after the reboot runs; the upgrade does not recheck again.
       expect(harness.commands.filter((command) => command.includes("===RESTART_SERVICES==="))).toHaveLength(1);
       expect(labels(systemId, "upgrade_all")).toEqual([[null, SCAN, SYSTEM_INFO]]);
+    });
+
+    test.each([
+      ["the boot ID changed", "earlier-boot", true, "Server rebooted during upgrade."],
+      ["the boot ID is the same", "boot-id", true, "The upgrade left no result, although the server did not reboot."],
+      ["no earlier boot ID is known", null, true, "The upgrade left no result. The server may have rebooted."],
+      // The stored ID is kept then, so it must not count as proof against a reboot.
+      ["the check collected no boot ID", "boot-id", false, "The upgrade left no result. The server may have rebooted."],
+    ])("an upgrade without a result only blames a reboot it can confirm: %s", async (_case, bootId, collected, expected) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const harness = installSsh();
+      harness.run = apkCheckReplies(HEALTHY_APK_SIMULATION);
+      harness.persistent = () => ({ stderr: "lost", exitCode: EXIT_MONITORING_LOST, persistentInfo: PERSISTENT_INFO });
+      harness.resume = () => ({ exitCode: EXIT_FILES_GONE });
+      const systemId = insertSystem("apk");
+      getDb().update(systems)
+        .set({ bootId, systemInfoUpdatedAt: "2026-01-01 00:00:00" })
+        .where(eq(systems.id, systemId))
+        .run();
+      cacheUpdate(systemId, "apk", "zlib");
+      if (!collected) {
+        const sshManager = getSSHManager() as any;
+        const runCommand = sshManager.runCommand;
+        const stdout = SYSTEM_INFO_OUTPUT.replace("===BOOT_ID===\nboot-id\n", "");
+        sshManager.runCommand = async (conn: unknown, command: string, ...rest: unknown[]) => command === SYSTEM_INFO_CMD
+          ? { stdout, stderr: "", exitCode: 0 }
+          : runCommand(conn, command, ...rest);
+      }
+
+      const running = applyUpgradeAll(systemId);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await running;
+
+      const stored = getDb().select().from(systems).where(eq(systems.id, systemId)).get();
+      expect(stored).toMatchObject({ bootId: "boot-id" });
+      expect(stored?.systemInfoUpdatedAt).not.toBe("2026-01-01 00:00:00");
+      const entry = getDb().select().from(updateHistory)
+        .where(and(eq(updateHistory.systemId, systemId), eq(updateHistory.action, "upgrade_all"))).get();
+      expect(entry?.output?.startsWith(`${expected} Update check: 1 updates before, `)).toBe(true);
     });
 
     test("an upgrade whose check after a reboot is cancelled keeps that check's steps and reconnects no more", async () => {

@@ -982,6 +982,20 @@ function resolveSecretInputForRedaction(
   }
 }
 
+/**
+ * Why an upgrade left no result. `currentBootId` must come from the check that
+ * followed it: a check that collects no boot ID keeps the stored one, which
+ * would hide a reboot.
+ */
+function describeMissingResult(previousBootId: string | undefined, currentBootId: string | undefined): string {
+  if (!previousBootId || !currentBootId) {
+    return "The upgrade left no result. The server may have rebooted.";
+  }
+  return previousBootId === currentBootId
+    ? "The upgrade left no result, although the server did not reboot."
+    : "Server rebooted during upgrade.";
+}
+
 async function attemptReconnection(
   systemId: number,
   persistentInfo: PersistentCommandInfo,
@@ -1085,11 +1099,14 @@ async function attemptReconnection(
       }
 
       if (result.exitCode === EXIT_FILES_GONE) {
-        // Server rebooted — /tmp was cleared. Infer result from update count.
+        // The command left no result, usually because a reboot ended it or cleared
+        // /tmp. Infer the result from the update count.
         outputStream.publish(systemId, {
           type: "warning",
-          message: "Server appears to have rebooted (temp files cleared). Checking upgrade result...",
+          message: "The upgrade left no result on the server, which may have rebooted. Checking upgrade result...",
         });
+        const previousBootId = systemService.getSystem(systemId)?.bootId?.trim();
+        let currentBootId: string | undefined;
 
         sshManager.disconnect(conn);
         conn = null;
@@ -1123,8 +1140,12 @@ async function attemptReconnection(
           }
           if (signal?.aborted) return cancelledRecheck();
           recheckSteps = [];
+          currentBootId = undefined;
           try {
-            await checkUpdatesUnlocked(systemId, true, { recheckSteps });
+            await checkUpdatesUnlocked(systemId, true, {
+              recheckSteps,
+              onBootId: (bootId) => { currentBootId = bootId; },
+            });
           } catch (error) {
             if (isOperationCancelledError(error)) return cancelledRecheck();
             throw error;
@@ -1161,9 +1182,9 @@ async function attemptReconnection(
           .all().length;
 
         const success = newCount < preUpgradeUpdateCount;
-        const message = success
-          ? `Server rebooted during upgrade. Post-reboot check: ${preUpgradeUpdateCount} updates before, ${newCount} after. Upgrade appears successful.`
-          : `Server rebooted during upgrade. Post-reboot check: ${preUpgradeUpdateCount} updates before, ${newCount} after. Upgrade may not have completed.`;
+        const message = `${describeMissingResult(previousBootId, currentBootId)} ` +
+          `Update check: ${preUpgradeUpdateCount} updates before, ${newCount} after. ` +
+          (success ? "Upgrade appears successful." : "Upgrade may not have completed.");
 
         outputStream.publish(systemId, {
           type: "warning",
@@ -1413,6 +1434,8 @@ async function checkUpdatesUnlocked(
   options?: {
     /** Receives system info, the service restart scans, and detection, for a silent check whose caller records them. */
     recheckSteps?: ActivityStep[];
+    /** Receives the host's boot ID if this check collected one. */
+    onBootId?: (bootId: string) => void;
   },
 ): Promise<ParsedUpdate[]> {
   const pub = silent
@@ -1456,6 +1479,7 @@ async function checkUpdatesUnlocked(
       system,
       systemInfoStepRecorder(allSteps, pub, options?.recheckSteps),
       signal,
+      options?.onBootId,
     );
     if (rebootRequired) {
       await processRebootRequiredResult(rebootRequired).catch((error) =>
@@ -2543,8 +2567,26 @@ async function runPostUpgradeHook(
     return null;
   }
   const { systemId } = session;
+  const reportProgress = (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[] = []) => {
+    const mask = systemOutputCleaner(systemId);
+    session.onHookProgress?.({
+      phase: "post_upgrade",
+      steps: session.postSteps,
+      stepIndex,
+      persistentInfo,
+      // Stored to resume after a restart: prepared like any stored output.
+      upgradeResult: { ...result, output: storedText(result.output, mask, STEP_ERROR_LIMIT) },
+      completion,
+      ...(session.lastHistoryId !== undefined ? { historyId: session.lastHistoryId } : {}),
+      ...(warnings.length ? { warnings: warnings.map(mask) } : {}),
+    });
+  };
 
   if (session.postSteps.length === 0) {
+    // Without a script the recheck is still to come. A restart during it must not
+    // look for the upgrade's remote files again: they are gone, as after a reboot.
+    // An upgrade that may still be running is followed again instead.
+    if (completion && !session.postBlockedReason) reportProgress(0, null);
     session.postOutcome = null;
     return null;
   }
@@ -2560,20 +2602,6 @@ async function runPostUpgradeHook(
   session.postOutcome = { status: "failed", message: `${UPGRADE_HOOK_LABELS.post_upgrade} did not finish` };
   renewActiveOperationSignal(systemId);
   const interrupted = session.resumeHook?.phase === "post_upgrade" ? session.resumeHook : undefined;
-  const reportProgress = (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[] = []) => {
-    const mask = systemOutputCleaner(systemId);
-    session.onHookProgress?.({
-      phase: "post_upgrade",
-      steps: session.postSteps,
-      stepIndex,
-      persistentInfo,
-      // Stored to resume after a restart: prepared like any stored output.
-      upgradeResult: { ...result, output: storedText(result.output, mask, STEP_ERROR_LIMIT) },
-      completion,
-      ...(session.lastHistoryId !== undefined ? { historyId: session.lastHistoryId } : {}),
-      ...(warnings.length ? { warnings: warnings.map(mask) } : {}),
-    });
-  };
   if (!interrupted) reportProgress(0, null);
   const hookResult = await runUpgradeHookSteps(
     systemId,
