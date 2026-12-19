@@ -1154,6 +1154,39 @@ describe("pre- and post-upgrade scripts", () => {
       expect(batchItems(batchId)[0].status).toBe("success");
     });
 
+    test.each([
+      ["succeeded", 0, "success"],
+      ["failed", 100, "failed"],
+    ])("a restart during the recheck keeps the result of an upgrade that %s", async (_name, upgradeExit, status) => {
+      const harness = installSsh();
+      const systemId = seedSystem({ pre: false, post: false });
+      const { batchId } = createUpgradeBatch([{ systemId }], { autoRun: false });
+      let state: RestartState | undefined;
+      harness.respond.upgrade = () => ({ stdout: "upgrade output", stderr: "", exitCode: upgradeExit });
+      // The first connection runs the upgrade, the second one the recheck.
+      harness.connect = (attempt) => {
+        if (attempt === 2) state ??= captureState(batchId, systemId);
+      };
+      await runUpgradeBatches();
+      expect(state!.item.status).toBe("running");
+      expect(state!.item.remotePid).toBe(PERSISTENT_INFO.pid);
+
+      restartAt(state!, harness);
+      // The finished upgrade removed its files, just as a reboot would.
+      let followed = 0;
+      harness.resume = () => {
+        followed += 1;
+        return { stdout: "", stderr: "gone", exitCode: EXIT_FILES_GONE };
+      };
+      await resumeBatch();
+
+      expect(followed).toBe(0);
+      expect(harness.events).toEqual(["recheck"]);
+      expect(batchItems(batchId)[0].status).toBe(status);
+      const entry = getDb().select().from(updateHistory).where(eq(updateHistory.id, state!.history.id)).get()!;
+      expect(entry).toMatchObject({ status, output: state!.history.output, error: state!.history.error });
+    });
+
     test("a post script step that had not started yet runs after the restart", async () => {
       const harness = installSsh();
       const systemId = seedSystem({ pre: false });
