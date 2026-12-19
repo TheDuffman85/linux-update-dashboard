@@ -54,6 +54,7 @@ vi.mock("../../client/lib/branding", async (importOriginal) => ({
   useResetAppLogo: () => ({ mutate: vi.fn(), isPending: false }),
   useUploadAppDarkLogo: () => ({ mutate: vi.fn(), isPending: false }),
   useResetAppDarkLogo: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateAppFont: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateAppTheme: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
@@ -152,6 +153,7 @@ describe("Settings page", () => {
       logoUrl: null,
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: "system",
     });
   });
 
@@ -240,12 +242,31 @@ describe("Settings page", () => {
     expect(html).not.toContain("Remove Logo");
   });
 
+  test("offers the bundled fonts and selects the saved one", () => {
+    expect(renderSettings("branding")).toMatch(
+      /<select id="settings-font"[^>]*><option value="system" selected="">System default</,
+    );
+
+    mockUseBranding.mockReturnValue({
+      appName: "Linux Update Dashboard",
+      logoUrl: null,
+      logoDarkUrl: null,
+      theme: DEFAULT_BRANDING_THEME,
+      font: "inter",
+    });
+    const html = renderSettings("branding");
+
+    expect(html).toContain('<option value="inter" selected="">Inter</option>');
+    expect(html).toContain('<option value="auto">Match language (IBM Plex Sans)</option>');
+  });
+
   test("offers resetting the logo when a custom logo is configured", () => {
     mockUseBranding.mockReturnValue({
       appName: "Acme",
       logoUrl: "/api/settings/public/logo?v=abc",
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: "system",
     });
 
     const html = renderSettings("branding");
@@ -260,6 +281,7 @@ describe("Settings page", () => {
       logoUrl: "/api/settings/public/logo?v=abc",
       logoDarkUrl: "/api/settings/public/logo/dark?v=def",
       theme: DEFAULT_BRANDING_THEME,
+      font: "system",
     });
 
     const html = renderSettings("branding");
@@ -278,6 +300,7 @@ describe("Settings page", () => {
         light: { accent: "#e11d48", neutral: "zinc", sidebar: null },
         dark: { accent: null, neutral: null, sidebar: null },
       },
+      font: "system",
     });
 
     const html = renderSettings("branding");
@@ -304,6 +327,7 @@ describe("Settings page", () => {
         light: { accent: null, neutral: null, sidebar: "light" },
         dark: { accent: null, neutral: null, sidebar: "#0f766e" },
       },
+      font: "system",
     });
 
     const html = renderSettings("branding");

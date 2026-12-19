@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
 import type { NumericSettingRules } from "./settings-validation";
 import type { BrandingTheme } from "../../shared/branding-theme";
+import type { FontSetting } from "../../shared/fonts";
 import type { UserPreferenceKey, UserPreferences } from "../../shared/user-preferences";
 
 export type SettingsResponse = {
@@ -25,6 +26,7 @@ export type PublicBranding = {
   logoUrl: string | null;
   logoDarkUrl: string | null;
   theme: BrandingTheme;
+  font: FontSetting;
 };
 
 export type PublicSettingsResponse = {

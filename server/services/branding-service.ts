@@ -10,12 +10,20 @@ import {
   normalizeBrandingTheme,
   type BrandingTheme,
 } from "../../shared/branding-theme";
+import {
+  FONT_SETTINGS,
+  isFontSetting,
+  normalizeFontSetting,
+  SYSTEM_FONT_SETTING,
+  type FontSetting,
+} from "../../shared/fonts";
 
 export const DEFAULT_APP_NAME = "Linux Update Dashboard";
 export const APP_NAME_SETTING_KEY = "app_name";
 export const APP_LOGO_SETTING_KEY = "app_logo";
 export const APP_LOGO_DARK_SETTING_KEY = "app_logo_dark";
 export const APP_THEME_SETTING_KEY = "app_theme";
+export const APP_FONT_SETTING_KEY = "app_font";
 // JPEG rendition of the logo (rendered by the browser on upload) for services
 // such as Telegram bot profile photos that only accept JPEG.
 export const APP_LOGO_JPEG_SETTING_KEY = "app_logo_jpeg";
@@ -45,6 +53,7 @@ export type PublicBranding = {
   logoUrl: string | null;
   logoDarkUrl: string | null;
   theme: BrandingTheme;
+  font: FontSetting;
 };
 
 export class BrandingValidationError extends Error {}
@@ -239,6 +248,26 @@ export function saveAppTheme(theme: BrandingTheme): void {
   writeSetting(APP_THEME_SETTING_KEY, isDefaultBrandingTheme(theme) ? "" : JSON.stringify(theme));
 }
 
+/** Strict validation for admin input: only the built-in font settings are accepted. */
+export function parseAppFontInput(value: unknown): FontSetting {
+  if (!isFontSetting(value)) {
+    throw new BrandingValidationError(`Font must be one of: ${FONT_SETTINGS.join(", ")}`);
+  }
+  return value;
+}
+
+export function getAppFont(): FontSetting {
+  try {
+    return normalizeFontSetting(readSetting(APP_FONT_SETTING_KEY));
+  } catch {
+    return SYSTEM_FONT_SETTING;
+  }
+}
+
+export function saveAppFont(font: FontSetting): void {
+  writeSetting(APP_FONT_SETTING_KEY, font === SYSTEM_FONT_SETTING ? "" : font);
+}
+
 function escapeHtmlAttribute(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -292,5 +321,6 @@ export function getPublicBranding(): PublicBranding {
     logoUrl: logo ? `${APP_LOGO_PATH}?v=${logo.version}` : null,
     logoDarkUrl: logoDark ? `${APP_LOGO_DARK_PATH}?v=${logoDark.version}` : null,
     theme: getAppTheme(),
+    font: getAppFont(),
   };
 }

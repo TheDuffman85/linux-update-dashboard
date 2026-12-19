@@ -6,6 +6,9 @@
 /* Surfaces follow the slate palette, which the branding neutral tone can
    override at runtime (see shared/branding-theme.ts). */
 @theme {
+  /* Branding can put a bundled font in front of this stack (see client/lib/font.ts). */
+  --font-sans: system-ui, sans-serif;
+
   --color-surface: #ffffff;
   --color-surface-hover: var(--color-slate-100);
   --radius-md: 0.3rem;
@@ -37,7 +40,7 @@
 }
 
 html {
-  font-family: system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 

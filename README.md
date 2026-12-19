@@ -25,7 +25,7 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 - Review [repository changes](#repository-sources), [restart affected services](#service-restarts), and follow live command output and activity history.
 - [Schedule maintenance](#scheduling-and-upgrade-priorities), run [custom scripts](#script-customization-and-sudoers), and send [notifications](#notifications) via email, Gotify, MQTT, ntfy, Telegram, or webhooks.
 - Reuse encrypted SSH credentials, verify host keys, and connect through ProxyJump. Manage [access](#authentication-and-api) with local accounts, TOTP, passkeys, OpenID Connect, and API tokens.
-- Choose from ten languages, customize branding and colors, and add [links to your other tools](#custom-links).
+- Choose from ten languages, customize the branding, colors, and font, and add [links to your other tools](#custom-links).
 
 ## Screenshots
 

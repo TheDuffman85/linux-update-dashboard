@@ -42,6 +42,7 @@ import { getConfiguredTimeZone } from "../time-zone";
 import { getUserPreferences } from "../services/user-service";
 import { getWatchtowerImage } from "../watchtower-image";
 import {
+  APP_FONT_SETTING_KEY,
   APP_LOGO_DARK_SETTING_KEY,
   APP_LOGO_JPEG_SETTING_KEY,
   APP_LOGO_SETTING_KEY,
@@ -53,9 +54,11 @@ import {
   getAppLogo,
   getPublicBranding,
   normalizeAppName,
+  parseAppFontInput,
   parseAppLogoJpegUpload,
   parseAppLogoUpload,
   saveAppDarkLogo,
+  saveAppFont,
   saveAppLogo,
   saveAppTheme,
   type AppLogoVariant,
@@ -80,6 +83,7 @@ const HIDDEN_KEYS = [
   APP_LOGO_JPEG_SETTING_KEY,
   APP_LOGO_DARK_SETTING_KEY,
   APP_THEME_SETTING_KEY,
+  APP_FONT_SETTING_KEY,
 ];
 
 const settingsRouter = new Hono<AuthEnv>();
@@ -202,6 +206,24 @@ settingsRouter.put("/branding/theme", async (c) => {
   return c.json({ status: "ok", branding: getPublicBranding() });
 });
 
+settingsRouter.put("/branding/font", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ error: "Invalid request body" }, 400);
+  }
+
+  try {
+    saveAppFont(parseAppFontInput((body as { font?: unknown }).font));
+  } catch (error) {
+    if (error instanceof BrandingValidationError) {
+      return c.json({ error: error.message }, 400);
+    }
+    throw error;
+  }
+
+  return c.json({ status: "ok", branding: getPublicBranding() });
+});
+
 // Get all settings, plus the signed-in user's own preferences. Only administrators
 // see how sign-in is configured.
 settingsRouter.get("/", (c) => {
@@ -276,7 +298,7 @@ settingsRouter.put("/", async (c) => {
   }
   if (HIDDEN_KEYS.some((key) => key in normalizedBody)) {
     return c.json(
-      { error: "Use the branding endpoints to change the logos and colors" },
+      { error: "Use the branding endpoints to change the logos, font, and colors" },
       400,
     );
   }

@@ -99,4 +99,10 @@ describe("index.html branding", () => {
     expect(applyBrandingToIndexHtml(INDEX_HTML)).toBe(INDEX_HTML);
     expect(getPublicBranding().theme.light.accent).toBeNull();
   });
+
+  test("falls back to the system font for an unknown stored font", () => {
+    getDb().insert(settings).values({ key: "app_font", value: "removed-preset" }).run();
+
+    expect(getPublicBranding().font).toBe("system");
+  });
 });

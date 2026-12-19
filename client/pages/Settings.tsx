@@ -41,6 +41,7 @@ import {
   useResetAppDarkLogo,
   useResetAppLogo,
   useUploadAppDarkLogo,
+  useUpdateAppFont,
   useUpdateAppTheme,
   useUploadAppLogo,
   type AppLogoVariant,
@@ -49,6 +50,12 @@ import {
   isSameBrandingTheme,
   type BrandingTheme,
 } from "../../shared/branding-theme";
+import {
+  AUTO_FONT_SETTING,
+  SYSTEM_FONT_SETTING,
+  type FontSetting,
+} from "../../shared/fonts";
+import { FONT_PRESETS, resolveFontPreset } from "../lib/font";
 import {
   API_TOKEN_PERMISSIONS,
   type ApiTokenPermission,
@@ -370,9 +377,9 @@ export default function Settings() {
   const updateSettings = useUpdateSettings();
   const updatePreferences = useUpdatePreferences();
   const { addToast } = useToast();
-  const { browserLanguage, t } = useI18n();
+  const { browserLanguage, language, t } = useI18n();
   const { browserTimeFormat, formatDate } = useDateTime();
-  const { logoUrl, logoDarkUrl, theme: brandingTheme } = useBranding();
+  const { logoUrl, logoDarkUrl, theme: brandingTheme, font: brandingFont } = useBranding();
   const uploadAppLogo = useUploadAppLogo();
   const resetAppLogo = useResetAppLogo();
   const uploadAppDarkLogo = useUploadAppDarkLogo();
@@ -380,6 +387,10 @@ export default function Settings() {
   const updateAppTheme = useUpdateAppTheme();
   const [themeDraft, setThemeDraft] = useState<BrandingTheme | null>(null);
   const draftTheme = themeDraft ?? brandingTheme;
+  const updateAppFont = useUpdateAppFont();
+  const [fontDraft, setFontDraft] = useState<FontSetting | null>(null);
+  const draftFont = fontDraft ?? brandingFont;
+  const autoFontPreset = resolveFontPreset(AUTO_FONT_SETTING, language);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const darkLogoInputRef = useRef<HTMLInputElement | null>(null);
   const logoBusy =
@@ -455,7 +466,8 @@ export default function Settings() {
   const allAuthSettingsManaged = AUTHENTICATION_SETTING_KEYS.every(
     (key) => key in managedSettings,
   );
-  const saving = updateSettings.isPending || updateAppTheme.isPending;
+  const saving =
+    updateSettings.isPending || updateAppTheme.isPending || updateAppFont.isPending;
 
   // Icons are Lucide's CircleUser, SlidersHorizontal, KeyRound, Users, CodeXml and Palette.
   const allSettingsTabs: TabItem<SettingsTab>[] = [
@@ -695,15 +707,17 @@ export default function Settings() {
   const handleSaveBranding = () => {
     const themeChanged =
       themeDraft !== null && !isSameBrandingTheme(themeDraft, brandingTheme);
-    void handleSave(
-      [APP_NAME_SETTING_KEY],
-      themeChanged
-        ? async () => {
-            await updateAppTheme.mutateAsync(themeDraft);
-            setThemeDraft(null);
-          }
-        : undefined,
-    );
+    const fontChanged = fontDraft !== null && fontDraft !== brandingFont;
+    void handleSave([APP_NAME_SETTING_KEY], async () => {
+      if (themeChanged) {
+        await updateAppTheme.mutateAsync(themeDraft);
+        setThemeDraft(null);
+      }
+      if (fontChanged) {
+        await updateAppFont.mutateAsync(fontDraft);
+        setFontDraft(null);
+      }
+    });
   };
 
   const addOidcListItem = (field: OidcListField) => {
@@ -2521,6 +2535,31 @@ export default function Settings() {
                 />
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                   {t("pages.settings.appNameHelp")}
+                </p>
+              </div>
+              <div>
+                <label htmlFor="settings-font" className={labelClass}>
+                  {t("pages.settings.font")}
+                </label>
+                <select
+                  id="settings-font"
+                  value={draftFont}
+                  onChange={(e) => setFontDraft(e.target.value as FontSetting)}
+                  disabled={saving}
+                  className={inputClass}
+                >
+                  <option value={SYSTEM_FONT_SETTING}>{t("pages.settings.fontSystem")}</option>
+                  <option value={AUTO_FONT_SETTING}>
+                    {t("pages.settings.fontAuto", { font: autoFontPreset?.label ?? "" })}
+                  </option>
+                  {FONT_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                  {t("pages.settings.fontHelp")}
                 </p>
               </div>
               {/* Starts a new row so both logos sit side by side below the name. */}

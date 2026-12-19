@@ -52,6 +52,7 @@ describe("settings routes", () => {
           light: { accent: null, neutral: null, sidebar: null },
           dark: { accent: null, neutral: null, sidebar: null },
         },
+        font: "system",
       },
     });
     expect(JSON.stringify(body)).not.toContain("super-secret");
@@ -635,6 +636,48 @@ describe("settings routes", () => {
       });
       expect((await deleteRes.json()).branding.logoDarkUrl).toBeNull();
       expect((await app.request("/api/settings/public/logo/dark")).status).toBe(404);
+    });
+
+    test("validates and exposes the font", async () => {
+      const app = createAdminApp();
+      const updateFont = (body: unknown) =>
+        app.request("/api/settings/branding/font", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const storedFont = () =>
+        getDb().select().from(settings).where(eq(settings.key, "app_font")).get()?.value;
+
+      expect((await updateFont([])).status).toBe(400);
+      const invalid = await updateFont({ font: "https://fonts.example.com/font.css" });
+      expect(invalid.status).toBe(400);
+      expect((await invalid.json()).error).toContain("Font must be one of: system, auto, inter");
+      expect(storedFont()).toBeUndefined();
+
+      const saved = await updateFont({ font: "inter" });
+      expect(saved.status).toBe(200);
+      expect((await saved.json()).branding.font).toBe("inter");
+
+      // Signed-out visitors need it for the sign-in page.
+      const publicApp = new Hono();
+      publicApp.use("/api/*", authMiddleware);
+      publicApp.route("/api/settings", settingsRoutes);
+      const publicBody = await (await publicApp.request("/api/settings/public")).json();
+      expect(publicBody.branding.font).toBe("inter");
+
+      const settingsBody = await (await app.request("/api/settings")).json();
+      expect(settingsBody.settings).not.toHaveProperty("app_font");
+      const generic = await app.request("/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ app_font: "noto-sans-sc" }),
+      });
+      expect(generic.status).toBe(400);
+      expect(storedFont()).toBe("inter");
+
+      expect((await (await updateFont({ font: "system" })).json()).branding.font).toBe("system");
+      expect(storedFont()).toBe("");
     });
 
     test("validates, normalizes, and exposes the theme colors", async () => {
