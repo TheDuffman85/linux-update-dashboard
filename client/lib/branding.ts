@@ -1,13 +1,20 @@
 import { useEffect } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
-import { usePublicSettingsResponse, type PublicBranding } from "./settings";
+import { useDocumentFont } from "./font";
+import { useI18n } from "./i18n";
+import {
+  usePublicSettingsResponse,
+  type PublicBranding,
+  type PublicSettingsResponse,
+} from "./settings";
 import {
   BRANDING_THEME_STYLE_ID,
   buildBrandingThemeCss,
   normalizeBrandingTheme,
   type BrandingTheme,
 } from "../../shared/branding-theme";
+import { normalizeFontSetting, type FontSetting } from "../../shared/fonts";
 
 export type AppLogoVariant = "default" | "dark";
 
@@ -30,6 +37,7 @@ export function useBranding(): PublicBranding {
     logoUrl: data?.branding?.logoUrl ?? null,
     logoDarkUrl: data?.branding?.logoDarkUrl ?? null,
     theme: normalizeBrandingTheme(data?.branding?.theme),
+    font: normalizeFontSetting(data?.branding?.font),
   };
 }
 
@@ -48,12 +56,14 @@ export function applyThemeBranding(css: string): void {
   if (style.textContent !== css) style.textContent = css;
 }
 
-/** Keeps the browser tab title, favicon, and colors in sync with the configured branding. */
+/** Keeps the browser tab title, favicon, colors, and font in sync with the configured branding. */
 export function useDocumentBranding(): void {
   const { data } = usePublicSettingsResponse();
-  const { appName, logoUrl, theme } = useBranding();
+  const { language } = useI18n();
+  const { appName, logoUrl, theme, font } = useBranding();
   const loaded = data !== undefined;
   const themeCss = buildBrandingThemeCss(theme);
+  useDocumentFont(font, language);
 
   useEffect(() => {
     document.title = appName;
@@ -138,7 +148,11 @@ function useBrandingMutation<TVariables>(
   const qc = useQueryClient();
   return useMutation({
     mutationFn,
-    onSuccess: () => {
+    onSuccess: ({ branding }) => {
+      // Show the saved branding right away instead of the old one until the refetch.
+      qc.setQueryData<PublicSettingsResponse>(["settings", "public"], (current) =>
+        current && { ...current, branding },
+      );
       qc.invalidateQueries({ queryKey: ["settings"] });
     },
   });
@@ -165,6 +179,15 @@ export function useUpdateAppTheme() {
     apiFetch<BrandingMutationResponse>("/settings/branding/theme", {
       method: "PUT",
       body: JSON.stringify({ theme }),
+    }),
+  );
+}
+
+export function useUpdateAppFont() {
+  return useBrandingMutation((font: FontSetting) =>
+    apiFetch<BrandingMutationResponse>("/settings/branding/font", {
+      method: "PUT",
+      body: JSON.stringify({ font }),
     }),
   );
 }

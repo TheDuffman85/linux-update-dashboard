@@ -49,9 +49,10 @@ describe("settings routes", () => {
         logoUrl: null,
         logoDarkUrl: null,
         theme: {
-          light: { accent: null, neutral: null },
-          dark: { accent: null, neutral: null },
+          light: { accent: null, neutral: null, sidebar: null },
+          dark: { accent: null, neutral: null, sidebar: null },
         },
+        font: "system",
       },
     });
     expect(JSON.stringify(body)).not.toContain("super-secret");
@@ -637,22 +638,65 @@ describe("settings routes", () => {
       expect((await app.request("/api/settings/public/logo/dark")).status).toBe(404);
     });
 
+    test("validates and exposes the font", async () => {
+      const app = createAdminApp();
+      const updateFont = (body: unknown) =>
+        app.request("/api/settings/branding/font", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const storedFont = () =>
+        getDb().select().from(settings).where(eq(settings.key, "app_font")).get()?.value;
+
+      expect((await updateFont([])).status).toBe(400);
+      const invalid = await updateFont({ font: "https://fonts.example.com/font.css" });
+      expect(invalid.status).toBe(400);
+      expect((await invalid.json()).error).toContain("Font must be one of: system, auto, inter");
+      expect(storedFont()).toBeUndefined();
+
+      const saved = await updateFont({ font: "inter" });
+      expect(saved.status).toBe(200);
+      expect((await saved.json()).branding.font).toBe("inter");
+
+      // Signed-out visitors need it for the sign-in page.
+      const publicApp = new Hono();
+      publicApp.use("/api/*", authMiddleware);
+      publicApp.route("/api/settings", settingsRoutes);
+      const publicBody = await (await publicApp.request("/api/settings/public")).json();
+      expect(publicBody.branding.font).toBe("inter");
+
+      const settingsBody = await (await app.request("/api/settings")).json();
+      expect(settingsBody.settings).not.toHaveProperty("app_font");
+      const generic = await app.request("/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ app_font: "noto-sans-sc" }),
+      });
+      expect(generic.status).toBe(400);
+      expect(storedFont()).toBe("inter");
+
+      expect((await (await updateFont({ font: "system" })).json()).branding.font).toBe("system");
+      expect(storedFont()).toBe("");
+    });
+
     test("validates, normalizes, and exposes the theme colors", async () => {
       const app = createAdminApp();
 
       expect((await updateTheme(app, { light: { accent: "red" } })).status).toBe(400);
       expect((await updateTheme(app, { light: { accent: "#123;}" } })).status).toBe(400);
       expect((await updateTheme(app, { dark: { neutral: "purple" } })).status).toBe(400);
+      expect((await updateTheme(app, { dark: { sidebar: "dark" } })).status).toBe(400);
       expect((await updateTheme(app, "slate")).status).toBe(400);
 
       const res = await updateTheme(app, {
-        light: { accent: "#E11D48", neutral: "zinc" },
-        dark: { accent: "#0f0", neutral: "" },
+        light: { accent: "#E11D48", neutral: "zinc", sidebar: "light" },
+        dark: { accent: "#0f0", neutral: "", sidebar: "#0F766E" },
       });
       expect(res.status).toBe(200);
       const expected = {
-        light: { accent: "#e11d48", neutral: "zinc" },
-        dark: { accent: "#00ff00", neutral: null },
+        light: { accent: "#e11d48", neutral: "zinc", sidebar: "light" },
+        dark: { accent: "#00ff00", neutral: null, sidebar: "#0f766e" },
       };
       expect((await res.json()).branding.theme).toEqual(expected);
       expect((await (await app.request("/api/settings/public")).json()).branding.theme).toEqual(
@@ -670,8 +714,8 @@ describe("settings routes", () => {
 
       const reset = await updateTheme(app, { light: {}, dark: {} });
       expect((await reset.json()).branding.theme).toEqual({
-        light: { accent: null, neutral: null },
-        dark: { accent: null, neutral: null },
+        light: { accent: null, neutral: null, sidebar: null },
+        dark: { accent: null, neutral: null, sidebar: null },
       });
       expect(
         getDb().select().from(settings).where(eq(settings.key, "app_theme")).get()?.value,

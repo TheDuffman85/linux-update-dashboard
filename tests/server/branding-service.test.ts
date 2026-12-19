@@ -81,8 +81,8 @@ describe("index.html branding", () => {
 
   test("injects the theme colors into the head", () => {
     saveAppTheme({
-      light: { accent: "#e11d48", neutral: null },
-      dark: { accent: null, neutral: "zinc" },
+      light: { accent: "#e11d48", neutral: null, sidebar: null },
+      dark: { accent: null, neutral: "zinc", sidebar: null },
     });
 
     const html = applyBrandingToIndexHtml(INDEX_HTML);
@@ -98,5 +98,11 @@ describe("index.html branding", () => {
 
     expect(applyBrandingToIndexHtml(INDEX_HTML)).toBe(INDEX_HTML);
     expect(getPublicBranding().theme.light.accent).toBeNull();
+  });
+
+  test("falls back to the system font for an unknown stored font", () => {
+    getDb().insert(settings).values({ key: "app_font", value: "removed-preset" }).run();
+
+    expect(getPublicBranding().font).toBe("system");
   });
 });

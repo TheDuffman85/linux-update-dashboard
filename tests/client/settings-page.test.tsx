@@ -54,6 +54,7 @@ vi.mock("../../client/lib/branding", async (importOriginal) => ({
   useResetAppLogo: () => ({ mutate: vi.fn(), isPending: false }),
   useUploadAppDarkLogo: () => ({ mutate: vi.fn(), isPending: false }),
   useResetAppDarkLogo: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateAppFont: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateAppTheme: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
@@ -152,6 +153,7 @@ describe("Settings page", () => {
       logoUrl: null,
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: "system",
     });
   });
 
@@ -240,12 +242,31 @@ describe("Settings page", () => {
     expect(html).not.toContain("Remove Logo");
   });
 
+  test("offers the bundled fonts and selects the saved one", () => {
+    expect(renderSettings("branding")).toMatch(
+      /<select id="settings-font"[^>]*><option value="system" selected="">System default</,
+    );
+
+    mockUseBranding.mockReturnValue({
+      appName: "Linux Update Dashboard",
+      logoUrl: null,
+      logoDarkUrl: null,
+      theme: DEFAULT_BRANDING_THEME,
+      font: "inter",
+    });
+    const html = renderSettings("branding");
+
+    expect(html).toContain('<option value="inter" selected="">Inter</option>');
+    expect(html).toContain('<option value="auto">Match language (IBM Plex Sans)</option>');
+  });
+
   test("offers resetting the logo when a custom logo is configured", () => {
     mockUseBranding.mockReturnValue({
       appName: "Acme",
       logoUrl: "/api/settings/public/logo?v=abc",
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: "system",
     });
 
     const html = renderSettings("branding");
@@ -260,6 +281,7 @@ describe("Settings page", () => {
       logoUrl: "/api/settings/public/logo?v=abc",
       logoDarkUrl: "/api/settings/public/logo/dark?v=def",
       theme: DEFAULT_BRANDING_THEME,
+      font: "system",
     });
 
     const html = renderSettings("branding");
@@ -275,9 +297,10 @@ describe("Settings page", () => {
       logoUrl: null,
       logoDarkUrl: null,
       theme: {
-        light: { accent: "#e11d48", neutral: "zinc" },
-        dark: { accent: null, neutral: null },
+        light: { accent: "#e11d48", neutral: "zinc", sidebar: null },
+        dark: { accent: null, neutral: null, sidebar: null },
       },
+      font: "system",
     });
 
     const html = renderSettings("branding");
@@ -293,6 +316,31 @@ describe("Settings page", () => {
     )?.[1];
     expect(darkPreviewStyle).toContain("--color-blue-600:#e11d48");
     expect(html).toContain("Restore Default Colors");
+  });
+
+  test("offers a custom sidebar color only where one is set", () => {
+    mockUseBranding.mockReturnValue({
+      appName: "Acme",
+      logoUrl: null,
+      logoDarkUrl: null,
+      theme: {
+        light: { accent: null, neutral: null, sidebar: "light" },
+        dark: { accent: null, neutral: null, sidebar: "#0f766e" },
+      },
+      font: "system",
+    });
+
+    const html = renderSettings("branding");
+
+    expect(html).toMatch(/id="settings-theme-light-sidebar"[^]*?value="light" selected=""/);
+    expect(html).not.toContain('id="settings-theme-light-sidebar-custom"');
+    expect(html).toMatch(/id="settings-theme-dark-sidebar"[^]*?value="custom" selected=""/);
+    expect(html).toMatch(/<input id="settings-theme-dark-sidebar-custom"[^>]*value="#0f766e"/);
+    expect(html).toContain('aria-label="Pick the Dark Mode sidebar color"');
+    const previewStyle = (mode: string) =>
+      new RegExp(`style="([^"]*)" data-testid="settings-theme-preview-${mode}"`).exec(html)?.[1];
+    expect(previewStyle("light")).toContain("--color-sidebar:#ffffff");
+    expect(previewStyle("dark")).toContain("--color-sidebar:#0f766e");
   });
 
   function withSettingsResponse(extra: Record<string, unknown>) {

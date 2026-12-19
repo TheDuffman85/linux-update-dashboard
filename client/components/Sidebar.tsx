@@ -56,11 +56,11 @@ export function Sidebar({ open, onToggle, collapsed, onToggleCollapsed }: {
       <aside
         id="app-navigation"
         onKeyDown={(event) => { if (open && event.key === "Escape") onToggle(); }}
-        className={`fixed top-0 start-0 z-40 h-full w-60 md:w-(--sidebar-width) bg-sidebar text-white flex flex-col motion-safe:transition-[width,translate] duration-300 md:translate-x-0 md:visible ${
+        className={`fixed top-0 start-0 z-40 h-full w-60 md:w-(--sidebar-width) border-e border-sidebar-edge bg-sidebar text-sidebar-foreground flex flex-col motion-safe:transition-[width,translate] duration-300 md:translate-x-0 md:visible ${
           open ? "translate-x-0" : "max-md:-translate-x-full rtl:max-md:translate-x-full invisible"
         }`}
       >
-        <div className="relative flex items-center px-4 min-h-[67px] border-b border-white/10">
+        <div className="relative flex items-center px-4 min-h-[67px] border-b border-sidebar-border">
           <div className="flex items-center gap-2 min-w-0 overflow-hidden" title={appName}>
             <span className="shrink-0 p-0.5 [&>img]:rounded-md [&>img]:bg-surface [&>img]:ring-2 [&>img]:ring-surface">
               <AppLogo size={28} />
@@ -89,7 +89,7 @@ export function Sidebar({ open, onToggle, collapsed, onToggleCollapsed }: {
             type="button"
             onClick={onToggle}
             aria-label={t("components.sidebar.closeNavigation")}
-            className="ms-auto p-2 -me-2 rounded-md hover:bg-sidebar-hover md:hidden"
+            className="ms-auto p-2 -me-2 rounded-md hover:bg-sidebar-surface md:hidden"
           >
             <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
               <path strokeLinecap="round" strokeWidth="2" d="M6 6l12 12M6 18 18 6" />
@@ -107,8 +107,8 @@ export function Sidebar({ open, onToggle, collapsed, onToggleCollapsed }: {
               className={({ isActive }) =>
                 `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${collapsed ? "md:justify-center" : ""} ${
                   isActive || (item.activePrefix && pathname.startsWith(item.activePrefix))
-                    ? "bg-blue-400/15 text-white [&>svg]:text-blue-300"
-                    : "text-slate-300 hover:bg-sidebar-hover hover:text-white"
+                    ? "bg-sidebar-highlight/15 text-sidebar-foreground [&>svg]:text-sidebar-accent"
+                    : "text-sidebar-muted hover:bg-sidebar-surface hover:text-sidebar-foreground"
                 }`
               }
             >
@@ -121,27 +121,27 @@ export function Sidebar({ open, onToggle, collapsed, onToggleCollapsed }: {
         </nav>
 
         <div className="p-4">
-          <div className="flex items-center gap-2.5 border-t border-white/10 pt-4">
-            <span aria-hidden="true" className={`grid size-8 shrink-0 place-items-center rounded-full bg-slate-700 text-sm font-medium uppercase ${collapsed ? "md:hidden" : ""}`}>
+          <div className="flex items-center gap-2.5 border-t border-sidebar-border pt-4">
+            <span aria-hidden="true" className={`grid size-8 shrink-0 place-items-center rounded-full bg-sidebar-surface-strong text-sm font-medium uppercase ${collapsed ? "md:hidden" : ""}`}>
               {user?.username.slice(0, 1)}
             </span>
             <span className={`flex min-w-0 flex-1 flex-col ${collapsed ? "md:hidden" : ""}`}>
-              <span className="text-sm font-semibold text-white truncate" title={user?.username}>
+              <span className="text-sm font-semibold text-sidebar-foreground truncate" title={user?.username}>
                 {user?.username}
               </span>
               {isReadOnly ? (
-                <span className="text-xs text-amber-400 truncate">
+                <span className="text-xs text-sidebar-warning truncate">
                   {t("components.sidebar.readOnlyAccess")}
                 </span>
               ) : (
-                <span className="text-xs text-slate-400 truncate">
+                <span className="text-xs text-sidebar-subtle truncate">
                   {t("pages.settings.users.roleAdmin")}
                 </span>
               )}
             </span>
             <button
               onClick={logout}
-              className="shrink-0 p-1.5 rounded hover:bg-sidebar-hover text-slate-400 hover:text-white transition-colors"
+              className="shrink-0 p-1.5 rounded hover:bg-sidebar-surface text-sidebar-subtle hover:text-sidebar-foreground transition-colors"
               aria-label={t("components.sidebar.logout")}
               title={t("components.sidebar.logout")}
             >
@@ -152,9 +152,9 @@ export function Sidebar({ open, onToggle, collapsed, onToggleCollapsed }: {
           </div>
         </div>
 
-        <div className={`flex flex-wrap ${__APP_VERSION__ ? "justify-center" : "justify-between"} items-center gap-1 px-4 pb-4 text-[11px] text-slate-400 ${collapsed ? "md:hidden" : ""}`}>
+        <div className={`flex flex-wrap ${__APP_VERSION__ ? "justify-center" : "justify-between"} items-center gap-1 px-4 pb-4 text-[11px] text-sidebar-subtle ${collapsed ? "md:hidden" : ""}`}>
           {__APP_VERSION__ ? (
-            <AppVersion />
+            <AppVersion linkClass="hover:text-sidebar-accent" />
           ) : (
             <>
               <span>{t("components.sidebar.development")}</span>
@@ -164,7 +164,7 @@ export function Sidebar({ open, onToggle, collapsed, onToggleCollapsed }: {
                     href={`${__APP_REPO_URL__}/commit/${__APP_COMMIT_HASH__}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="hover:text-blue-300 transition-colors"
+                    className="hover:text-sidebar-accent transition-colors"
                   >
                     {__APP_COMMIT_HASH__}
                   </a>
