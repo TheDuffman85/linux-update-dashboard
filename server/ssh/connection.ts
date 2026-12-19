@@ -727,11 +727,12 @@ export class SSHConnectionManager {
         conn.removeListener("banner", onBanner);
       };
 
-      const onReady = () => {
-        removeAttemptListeners();
-        conn.removeListener("error", onError);
+      // Node exits on an "error" event nobody listens to, and ssh2 can emit
+      // another one after the attempt is settled: when the socket closes after a
+      // timeout or a reset, it adds "Connection lost before handshake".
+      const logLateErrors = (msg: string) => {
         conn.on("error", (err: SSHConnectionError) => {
-          logger.debug("SSH client error after connection ready", {
+          logger.debug(msg, {
             attemptId,
             hopIndex: hopIndex + 1,
             hopCount,
@@ -743,6 +744,12 @@ export class SSHConnectionManager {
             error: sanitizeOutput(getSSHErrorMessage(err)),
           });
         });
+      };
+
+      const onReady = () => {
+        removeAttemptListeners();
+        conn.removeListener("error", onError);
+        logLateErrors("SSH client error after connection ready");
         logger.debug("SSH connect attempt succeeded", {
           attemptId,
           hopIndex: hopIndex + 1,
@@ -756,6 +763,7 @@ export class SSHConnectionManager {
 
       const onError = (err: SSHConnectionError) => {
         removeAttemptListeners();
+        logLateErrors("SSH client error after failed connect attempt");
         conn.removeListener("ready", onReady);
         err.debugRef = attemptId;
         if (err.level === "client-timeout" && handshakeCompleted) {

@@ -191,6 +191,28 @@ describe("SSHConnectionManager connect attempt diagnostics", () => {
     expect(result.serverBanner).toBeUndefined();
   });
 
+  // ssh2 emits a second error when the socket closes before the server's SSH
+  // header arrived. Unhandled, it would end the whole dashboard process.
+  test.each([
+    ["a handshake timeout", "Timed out while waiting for handshake", "client-timeout"],
+    ["a connection reset", "read ECONNRESET", "client-socket"],
+  ])("survives the second ssh2 error after %s", async (_case, message, level) => {
+    const manager = createManager();
+    let emitLateError: (() => void) | undefined;
+    fake.scenario = (conn) => {
+      emitLateError = () => {
+        conn.emit("error", sshError("Connection lost before handshake", "protocol"));
+      };
+      conn.emit("error", sshError(message, level));
+    };
+
+    const result = await manager.testConnection(directSystem());
+
+    expect(result.message).toBe(`Connection failed: ${message}`);
+    expect(emitLateError).toBeDefined();
+    expect(emitLateError).not.toThrow();
+  });
+
   test("includes the banner with authentication failures", async () => {
     const manager = createManager();
     fake.scenario = (conn) => {
