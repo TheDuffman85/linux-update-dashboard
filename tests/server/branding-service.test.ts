@@ -81,8 +81,8 @@ describe("index.html branding", () => {
 
   test("injects the theme colors into the head", () => {
     saveAppTheme({
-      light: { accent: "#e11d48", neutral: null },
-      dark: { accent: null, neutral: "zinc" },
+      light: { accent: "#e11d48", neutral: null, sidebar: null },
+      dark: { accent: null, neutral: "zinc", sidebar: null },
     });
 
     const html = applyBrandingToIndexHtml(INDEX_HTML);

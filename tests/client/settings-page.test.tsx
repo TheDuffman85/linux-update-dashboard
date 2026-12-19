@@ -275,8 +275,8 @@ describe("Settings page", () => {
       logoUrl: null,
       logoDarkUrl: null,
       theme: {
-        light: { accent: "#e11d48", neutral: "zinc" },
-        dark: { accent: null, neutral: null },
+        light: { accent: "#e11d48", neutral: "zinc", sidebar: null },
+        dark: { accent: null, neutral: null, sidebar: null },
       },
     });
 
@@ -293,6 +293,30 @@ describe("Settings page", () => {
     )?.[1];
     expect(darkPreviewStyle).toContain("--color-blue-600:#e11d48");
     expect(html).toContain("Restore Default Colors");
+  });
+
+  test("offers a custom sidebar color only where one is set", () => {
+    mockUseBranding.mockReturnValue({
+      appName: "Acme",
+      logoUrl: null,
+      logoDarkUrl: null,
+      theme: {
+        light: { accent: null, neutral: null, sidebar: "light" },
+        dark: { accent: null, neutral: null, sidebar: "#0f766e" },
+      },
+    });
+
+    const html = renderSettings("branding");
+
+    expect(html).toMatch(/id="settings-theme-light-sidebar"[^]*?value="light" selected=""/);
+    expect(html).not.toContain('id="settings-theme-light-sidebar-custom"');
+    expect(html).toMatch(/id="settings-theme-dark-sidebar"[^]*?value="custom" selected=""/);
+    expect(html).toMatch(/<input id="settings-theme-dark-sidebar-custom"[^>]*value="#0f766e"/);
+    expect(html).toContain('aria-label="Pick the Dark Mode sidebar color"');
+    const previewStyle = (mode: string) =>
+      new RegExp(`style="([^"]*)" data-testid="settings-theme-preview-${mode}"`).exec(html)?.[1];
+    expect(previewStyle("light")).toContain("--color-sidebar:#ffffff");
+    expect(previewStyle("dark")).toContain("--color-sidebar:#0f766e");
   });
 
   function withSettingsResponse(extra: Record<string, unknown>) {

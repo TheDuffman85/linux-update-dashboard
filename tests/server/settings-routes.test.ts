@@ -49,8 +49,8 @@ describe("settings routes", () => {
         logoUrl: null,
         logoDarkUrl: null,
         theme: {
-          light: { accent: null, neutral: null },
-          dark: { accent: null, neutral: null },
+          light: { accent: null, neutral: null, sidebar: null },
+          dark: { accent: null, neutral: null, sidebar: null },
         },
       },
     });
@@ -643,16 +643,17 @@ describe("settings routes", () => {
       expect((await updateTheme(app, { light: { accent: "red" } })).status).toBe(400);
       expect((await updateTheme(app, { light: { accent: "#123;}" } })).status).toBe(400);
       expect((await updateTheme(app, { dark: { neutral: "purple" } })).status).toBe(400);
+      expect((await updateTheme(app, { dark: { sidebar: "dark" } })).status).toBe(400);
       expect((await updateTheme(app, "slate")).status).toBe(400);
 
       const res = await updateTheme(app, {
-        light: { accent: "#E11D48", neutral: "zinc" },
-        dark: { accent: "#0f0", neutral: "" },
+        light: { accent: "#E11D48", neutral: "zinc", sidebar: "light" },
+        dark: { accent: "#0f0", neutral: "", sidebar: "#0F766E" },
       });
       expect(res.status).toBe(200);
       const expected = {
-        light: { accent: "#e11d48", neutral: "zinc" },
-        dark: { accent: "#00ff00", neutral: null },
+        light: { accent: "#e11d48", neutral: "zinc", sidebar: "light" },
+        dark: { accent: "#00ff00", neutral: null, sidebar: "#0f766e" },
       };
       expect((await res.json()).branding.theme).toEqual(expected);
       expect((await (await app.request("/api/settings/public")).json()).branding.theme).toEqual(
@@ -670,8 +671,8 @@ describe("settings routes", () => {
 
       const reset = await updateTheme(app, { light: {}, dark: {} });
       expect((await reset.json()).branding.theme).toEqual({
-        light: { accent: null, neutral: null },
-        dark: { accent: null, neutral: null },
+        light: { accent: null, neutral: null, sidebar: null },
+        dark: { accent: null, neutral: null, sidebar: null },
       });
       expect(
         getDb().select().from(settings).where(eq(settings.key, "app_theme")).get()?.value,

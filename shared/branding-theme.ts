@@ -26,11 +26,16 @@ export const DEFAULT_NEUTRAL_TONE: NeutralTone = "slate";
 export const THEME_MODES = ["light", "dark"] as const;
 export type ThemeModeName = (typeof THEME_MODES)[number];
 
+/** Sidebar preset matching the light surfaces; null keeps the built-in dark sidebar. */
+export const LIGHT_SIDEBAR = "light";
+
 export type ThemeModeColors = {
   /** Accent color as `#rrggbb`, or null for the default (or, in dark mode, the light mode setting). */
   accent: string | null;
   /** Neutral tone preset, or null for the default (or, in dark mode, the light mode setting). */
   neutral: NeutralTone | null;
+  /** Sidebar background: `light`, a `#rrggbb` color, or null for the default dark one. Never inherited between modes. */
+  sidebar: string | null;
 };
 
 export type BrandingTheme = {
@@ -39,8 +44,8 @@ export type BrandingTheme = {
 };
 
 export const DEFAULT_BRANDING_THEME: BrandingTheme = {
-  light: { accent: null, neutral: null },
-  dark: { accent: null, neutral: null },
+  light: { accent: null, neutral: null, sidebar: null },
+  dark: { accent: null, neutral: null, sidebar: null },
 };
 
 type Oklch = [number, number, number];
@@ -70,6 +75,9 @@ const MAX_ACCENT_CHROMA = 0.37;
 /** WCAG AA contrast for normal text; below it the settings page warns that the accent may be hard to read. */
 export const MIN_ACCENT_CONTRAST = 4.5;
 
+/** Starting value when a custom sidebar color is selected; close to the built-in sidebar. */
+export const DEFAULT_CUSTOM_SIDEBAR_COLOR = "#1e293b";
+
 export class BrandingThemeValidationError extends Error {}
 
 const HEX_PATTERN = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -87,6 +95,10 @@ function isNeutralTone(value: unknown): value is NeutralTone {
   return typeof value === "string" && (NEUTRAL_TONES as readonly string[]).includes(value);
 }
 
+function normalizeSidebarColor(value: unknown): string | null {
+  return value === LIGHT_SIDEBAR ? LIGHT_SIDEBAR : normalizeHexColor(value);
+}
+
 /** Lenient normalization for stored or received themes: invalid values fall back to the default. */
 export function normalizeBrandingTheme(value: unknown): BrandingTheme {
   const candidate =
@@ -99,6 +111,7 @@ export function normalizeBrandingTheme(value: unknown): BrandingTheme {
     return {
       accent: normalizeHexColor(colors.accent),
       neutral: isNeutralTone(colors.neutral) ? colors.neutral : null,
+      sidebar: normalizeSidebarColor(colors.sidebar),
     };
   };
   return { light: normalizeMode(candidate.light), dark: normalizeMode(candidate.dark) };
@@ -119,7 +132,7 @@ export function parseBrandingThemeInput(value: unknown): BrandingTheme {
     if (typeof mode !== "object" || Array.isArray(mode)) {
       throw new BrandingThemeValidationError(`Theme ${modeName} colors must be an object`);
     }
-    const { accent, neutral } = mode as Partial<Record<keyof ThemeModeColors, unknown>>;
+    const { accent, neutral, sidebar } = mode as Partial<Record<keyof ThemeModeColors, unknown>>;
     const normalizedAccent = isEmpty(accent) ? null : normalizeHexColor(accent);
     if (normalizedAccent === null && !isEmpty(accent)) {
       throw new BrandingThemeValidationError(
@@ -131,22 +144,35 @@ export function parseBrandingThemeInput(value: unknown): BrandingTheme {
         `Theme ${modeName} neutral tone must be one of: ${NEUTRAL_TONES.join(", ")}`,
       );
     }
-    return { accent: normalizedAccent, neutral: isNeutralTone(neutral) ? neutral : null };
+    const normalizedSidebar = isEmpty(sidebar) ? null : normalizeSidebarColor(sidebar);
+    if (normalizedSidebar === null && !isEmpty(sidebar)) {
+      throw new BrandingThemeValidationError(
+        `Theme ${modeName} sidebar must be "${LIGHT_SIDEBAR}" or a hex color such as #2563eb`,
+      );
+    }
+    return {
+      accent: normalizedAccent,
+      neutral: isNeutralTone(neutral) ? neutral : null,
+      sidebar: normalizedSidebar,
+    };
   };
   return { light: parseMode("light"), dark: parseMode("dark") };
 }
 
 export function isDefaultBrandingTheme(theme: BrandingTheme): boolean {
-  return THEME_MODES.every((mode) => theme[mode].accent === null && theme[mode].neutral === null);
+  return isSameBrandingTheme(theme, DEFAULT_BRANDING_THEME);
 }
 
 export function isSameBrandingTheme(left: BrandingTheme, right: BrandingTheme): boolean {
   return THEME_MODES.every(
-    (mode) => left[mode].accent === right[mode].accent && left[mode].neutral === right[mode].neutral,
+    (mode) =>
+      left[mode].accent === right[mode].accent &&
+      left[mode].neutral === right[mode].neutral &&
+      left[mode].sidebar === right[mode].sidebar,
   );
 }
 
-/** Resolves a mode's effective colors: dark mode falls back to light mode, which falls back to the defaults. */
+/** Resolves a mode's effective palette: dark mode falls back to light mode, which falls back to the defaults. */
 export function resolveThemeMode(
   theme: BrandingTheme,
   mode: ThemeModeName,
@@ -338,21 +364,106 @@ export function getThemeModeVariables(colors: ThemeModeColors): Record<string, s
   return getThemeVariables(colors.accent ? generateAccentScale(colors.accent) : null, colors.neutral);
 }
 
+/** The built-in dark sidebar; keep in sync with client/styles/app.css. */
+function getDefaultSidebarVariables(mode: ThemeModeName): Record<string, string> {
+  return {
+    "--color-sidebar": `var(--color-slate-${mode === "dark" ? 950 : 900})`,
+    "--color-sidebar-foreground": "#ffffff",
+    "--color-sidebar-muted": "var(--color-slate-300)",
+    "--color-sidebar-subtle": "var(--color-slate-400)",
+    "--color-sidebar-surface": "var(--color-slate-800)",
+    "--color-sidebar-surface-strong": "var(--color-slate-700)",
+    "--color-sidebar-border": "rgb(255 255 255 / 10%)",
+    "--color-sidebar-edge": "transparent",
+    "--color-sidebar-highlight": "var(--color-blue-400)",
+    "--color-sidebar-accent": "var(--color-blue-300)",
+    "--color-sidebar-warning": "var(--color-amber-400)",
+  };
+}
+
+const LIGHT_SIDEBAR_VARIABLES: Record<string, string> = {
+  "--color-sidebar": "#ffffff",
+  "--color-sidebar-foreground": "var(--color-slate-900)",
+  "--color-sidebar-muted": "var(--color-slate-600)",
+  "--color-sidebar-subtle": "var(--color-slate-500)",
+  "--color-sidebar-surface": "var(--color-slate-100)",
+  "--color-sidebar-surface-strong": "var(--color-slate-200)",
+  "--color-sidebar-border": "var(--color-slate-200)",
+  "--color-sidebar-edge": "var(--color-slate-200)",
+  "--color-sidebar-highlight": "var(--color-blue-500)",
+  "--color-sidebar-accent": "var(--color-blue-600)",
+  "--color-sidebar-warning": "var(--color-amber-700)",
+};
+
+function mixColors(base: string, overlay: string, amount: number): string {
+  const top = hexToRgb(overlay);
+  return rgbToHex(
+    hexToRgb(base).map((channel, index) => channel + (top[index] - channel) * amount) as Rgb,
+  );
+}
+
+/**
+ * Derives the whole sidebar from one background color. Text is white or near
+ * black, whichever reads better, and only softened while it stays readable.
+ * Highlights use the text color because the accent may clash with the background.
+ */
+function getCustomSidebarVariables(
+  background: string,
+  neutral: NeutralTone,
+): Record<string, string> {
+  const darkText = getNeutralScale(neutral)[950];
+  const foreground =
+    getContrastRatio("#ffffff", background) >= getContrastRatio(darkText, background)
+      ? "#ffffff"
+      : darkText;
+  const surface = mixColors(background, foreground, 0.1);
+  const soften = (amount: number) => {
+    const softened = mixColors(background, foreground, amount);
+    return getContrastRatio(softened, background) >= MIN_ACCENT_CONTRAST ? softened : foreground;
+  };
+  return {
+    "--color-sidebar": background,
+    "--color-sidebar-foreground": foreground,
+    "--color-sidebar-muted": soften(0.85),
+    "--color-sidebar-subtle": soften(0.7),
+    "--color-sidebar-surface": surface,
+    "--color-sidebar-surface-strong": mixColors(background, foreground, 0.2),
+    "--color-sidebar-border": surface,
+    "--color-sidebar-edge": surface,
+    "--color-sidebar-highlight": foreground,
+    "--color-sidebar-accent": foreground,
+    "--color-sidebar-warning": foreground,
+  };
+}
+
+/** CSS custom properties for a mode's customized sidebar; empty for the built-in one. */
+function getSidebarVariables(theme: BrandingTheme, mode: ThemeModeName): Record<string, string> {
+  const { sidebar } = theme[mode];
+  if (!sidebar) return {};
+  if (sidebar === LIGHT_SIDEBAR) return LIGHT_SIDEBAR_VARIABLES;
+  return getCustomSidebarVariables(sidebar, resolveThemeMode(theme, mode).neutral);
+}
+
 /** Variables for every color of a mode's effective palette, including defaults; used to render previews. */
 export function getResolvedThemeModeVariables(
   theme: BrandingTheme,
   mode: ThemeModeName,
 ): Record<string, string> {
   const resolved = resolveThemeMode(theme, mode);
-  return getThemeVariables(
-    resolved.accent ? generateAccentScale(resolved.accent) : DEFAULT_ACCENT_PALETTE,
-    resolved.neutral,
-  );
+  return {
+    ...getThemeVariables(
+      resolved.accent ? generateAccentScale(resolved.accent) : DEFAULT_ACCENT_PALETTE,
+      resolved.neutral,
+    ),
+    ...getDefaultSidebarVariables(mode),
+    ...getSidebarVariables(theme, mode),
+  };
 }
 
 /**
- * Builds the stylesheet applied on top of the default palette. Light mode
- * settings apply to both modes, so dark mode inherits them unless overridden.
+ * Builds the stylesheet applied on top of the default palette. The light mode
+ * palette applies to both modes, so dark mode inherits it unless overridden.
+ * The sidebar is set per mode: a light sidebar must not leak into dark mode.
  */
 export function buildBrandingThemeCss(theme: BrandingTheme): string {
   const block = (selector: string, variables: Record<string, string>) => {
@@ -363,7 +474,11 @@ export function buildBrandingThemeCss(theme: BrandingTheme): string {
   };
   return (
     block(":root", getThemeModeVariables(theme.light)) +
-    block(':root[data-theme="dark"]', getThemeModeVariables(theme.dark))
+    block(':root:not([data-theme="dark"])', getSidebarVariables(theme, "light")) +
+    block(':root[data-theme="dark"]', {
+      ...getThemeModeVariables(theme.dark),
+      ...getSidebarVariables(theme, "dark"),
+    })
   );
 }
 

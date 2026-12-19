@@ -136,13 +136,15 @@ the default logo is used, and `logoDarkUrl` is `null` when no dark mode logo is
 set. The dark mode logo only replaces the logo in the UI; the favicon,
 notifications, and the Telegram bot photo keep using the main logo.
 
-`theme` has a `light` and a `dark` entry, each with an `accent` and a
-`neutral` value, for example
-`{ "light": { "accent": "#e11d48", "neutral": "zinc" }, "dark": { "accent": null, "neutral": null } }`.
+`theme` has a `light` and a `dark` entry, each with an `accent`, a `neutral`,
+and a `sidebar` value, for example
+`{ "light": { "accent": "#e11d48", "neutral": "zinc", "sidebar": "light" }, "dark": { "accent": null, "neutral": null, "sidebar": null } }`.
 `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is
 generated, and `neutral` is one of `slate`, `gray`, `zinc`, `neutral`, or
 `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting
-instead. Sending all values as `null` restores the default colors.
+instead. `sidebar` is `light` or a `#rrggbb` (or `#rgb`) background color;
+`null` keeps the default dark sidebar in either mode. Sending all values as
+`null` restores the default colors.
 
 The backup endpoints are for administrators only; read-only users and API
 tokens get `403`. A backup is encrypted with AES-256-GCM, with a key derived
