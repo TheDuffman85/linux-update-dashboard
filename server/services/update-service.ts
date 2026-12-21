@@ -2977,9 +2977,22 @@ function resolveUpgradeAllSteps(
   if (packages) {
     return resolveRuntimeSteps({ systemId, operation: "upgrade_selected", pkgManager, pkgManagerConfig, packages });
   }
-  const steps = resolveRuntimeSteps({ systemId, operation, pkgManager, pkgManagerConfig });
-  if (steps.length || operation === "upgrade_all") return steps;
-  return resolveRuntimeSteps({ systemId, operation: "upgrade_all", pkgManager, pkgManagerConfig });
+  let steps = resolveRuntimeSteps({ systemId, operation, pkgManager, pkgManagerConfig });
+  if (!steps.length && operation === "full_upgrade_all") {
+    steps = resolveRuntimeSteps({ systemId, operation: "upgrade_all", pkgManager, pkgManagerConfig });
+  }
+  if (steps.length || !isCustomPackageManager(pkgManager)) return steps;
+  const packageNames = uniquePackageNames(
+    hiddenUpdateService.getVisibleCachedUpdates(systemId).filter(update => update.pkgManager === pkgManager),
+  );
+  if (!packageNames.length) return steps;
+  return resolveRuntimeSteps({
+    systemId,
+    operation: "upgrade_selected",
+    pkgManager,
+    pkgManagerConfig,
+    packages: packageNames,
+  });
 }
 
 /**
