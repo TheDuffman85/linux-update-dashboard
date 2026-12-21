@@ -344,23 +344,100 @@ describe("upgrading everything with a custom package manager", () => {
     expect(getUpgradeHistory(systemId)[0].command!.length).toBeLessThan(4000);
   });
 
-  test("reports the packages that a lost connection kept from being upgraded", async () => {
-    importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
-    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
-    addUpdates(systemId, ["radarr", "sonarr"]);
-    respond = () => ({ exitCode: EXIT_MONITORING_LOST, persistentInfo: PERSISTENT_INFO });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  describe("when the SSH connection drops", () => {
+    const lost = { exitCode: EXIT_MONITORING_LOST, persistentInfo: PERSISTENT_INFO };
+    const applyAll = (systemId: number) => applyUpgradeAll(systemId);
+    const applySelected = (systemId: number) =>
+      applyUpgradePackages(systemId, getDb().select().from(updateCache).all().map((update) => update.packageName));
+    const getEntries = () => getDb().select().from(updateHistory).orderBy(asc(updateHistory.id)).all()
+      .filter((entry) => entry.action.startsWith("upgrade"));
 
-    const running = applyUpgradeAll(systemId);
-    await vi.advanceTimersByTimeAsync(60_000);
-    const result = await running;
+    async function runWithTimers<T>(operation: Promise<T>, ms: number): Promise<T> {
+      await vi.advanceTimersByTimeAsync(ms);
+      return operation;
+    }
 
-    expect(commands).toEqual(["dockcheck upgrade radarr"]);
-    expect(result.success).toBe(false);
-    expect(result.output).toContain("Not upgraded, as the SSH connection was lost: sonarr");
-    expect(getUpgradeHistory(systemId)).toMatchObject([
-      { status: "failed", error: expect.stringContaining("connection was lost: sonarr") },
-    ]);
+    /** The host cannot be reached again, so whether the command ended stays unknown. */
+    function loseHostDuring(isCurrent: (command: string) => boolean) {
+      respond = (command) => {
+        if (!isCurrent(command)) return { exitCode: 0 };
+        (getSSHManager() as any).connect = async () => { throw new Error("host down"); };
+        return lost;
+      };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+
+    test.each([
+      ["everything", applyAll],
+      ["selected packages", applySelected],
+    ])("upgrading %s continues with the other managers after reconnecting", async (_label, apply) => {
+      importDockcheck("upgrade_selected");
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
+      addUpdates(systemId, ["radarr"]);
+      addUpdates(systemId, ["yq"], "snap");
+      respond = (command) => command.includes("dockcheck") ? lost : { exitCode: 0 };
+
+      const result = await runWithTimers(apply(systemId), 60_000);
+
+      expect(commands).toHaveLength(2);
+      expect(commands[1]).toContain("snap refresh");
+      expect(result).toMatchObject({ success: true, warning: true });
+      expect(getEntries()).toMatchObject([
+        { pkgManager: "dockcheck", status: "warning" },
+        { pkgManager: "snap", status: "success" },
+      ]);
+    });
+
+    test("a failure of the interrupted command still fails the upgrade", async () => {
+      importDockcheck("upgrade_selected");
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
+      addUpdates(systemId, ["radarr"]);
+      addUpdates(systemId, ["yq"], "snap");
+      respond = (command) => command.includes("dockcheck") ? lost : { exitCode: 0 };
+      (getSSHManager() as any).resumePersistentCommand = async () => ({ stdout: "", stderr: "broken", exitCode: 1 });
+
+      const result = await runWithTimers(applyAll(systemId), 60_000);
+
+      expect(result.success).toBe(false);
+      expect(commands).toHaveLength(2);
+      expect(getEntries()).toMatchObject([{ status: "failed" }, { pkgManager: "snap", status: "success" }]);
+    });
+
+    test("a single-package script continues with the other packages after reconnecting", async () => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["radarr", "sonarr"]);
+      respond = (command) => command.includes("radarr") ? lost : { exitCode: 0 };
+
+      const result = await runWithTimers(applyAll(systemId), 60_000);
+
+      expect(commands).toEqual(["dockcheck upgrade radarr", "dockcheck upgrade sonarr"]);
+      expect(result).toMatchObject({ success: true, warning: true });
+      expect(getPackageSteps(getEntries()[0])).toEqual([["radarr", "warning"], ["sonarr", "success"]]);
+    });
+
+    test.each([
+      ["everything", applyAll],
+      ["selected packages", applySelected],
+    ])("upgrading %s starts nothing else while the interrupted command may be running", async (_label, apply) => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
+      addUpdates(systemId, ["radarr", "sonarr"]);
+      addUpdates(systemId, ["yq"], "snap");
+      loseHostDuring((command) => command.includes("radarr"));
+
+      const result = await runWithTimers(apply(systemId), 6 * 60_000);
+
+      expect(commands).toEqual(["dockcheck upgrade radarr"]);
+      expect(result).toMatchObject({ success: false, stateUnknown: true });
+      expect(getEntries()).toMatchObject([
+        { pkgManager: "dockcheck", status: "failed", error: expect.stringContaining("may still be running: sonarr") },
+        { pkgManager: "snap", status: "failed", error: expect.stringContaining("may still be running") },
+      ]);
+    });
   });
 
   test("keeps the finished packages in the activity when a later one breaks off", async () => {

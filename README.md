@@ -695,7 +695,7 @@ Uncomment only the files you want to edit. Write access to repository sources is
 
 ## SSH-Safe Maintenance
 
-Upgrades, autoremove, and individual steps of upgrade scripts and custom actions run detached on the host. An **SSH-safe** badge identifies them in activity history. If the connection drops or the dashboard restarts, the remote command may still be running. Check the host before retrying. Update checks and reboots are not detached.
+Upgrades, autoremove, and individual steps of upgrade scripts and custom actions run detached on the host. An **SSH-safe** badge identifies them in activity history. If the connection drops or the dashboard restarts, the remote command may still be running. Check the host before retrying. After reconnecting, an upgrade continues with the remaining package managers. If the dashboard cannot tell whether the interrupted command has ended, it starts nothing else and reports them as failed. Update checks and reboots are not detached.
 
 The dashboard sends sudo passwords over live SSH stdin and never writes them to files or environment variables.
 

@@ -117,7 +117,7 @@ Each script runs once per upgrade, however many package managers the system has.
 | Pre-upgrade script fails, for example by exiting non-zero | Skipped | Does not run, so undo any partial work in the pre-upgrade script |
 | Pre-upgrade script is cancelled or interrupted | Skipped | Does not run; the system page offers to run it |
 | Upgrade succeeds, fails, or is cancelled | Ran | Runs |
-| SSH drops or the host reboots during the upgrade | Reconnects | Runs after reconnecting |
+| SSH drops or the host reboots during the upgrade | Reconnects, then upgrades the remaining package managers | Runs after the upgrade |
 | The host does not come back within 5 minutes | Unknown | Does not run, because the upgrade may still be running; the system page offers to run it |
 | The dashboard restarts during an **Upgrade Systems** run | Resumes | Runs when the upgrade finishes |
 | The dashboard restarts during a script in an **Upgrade Systems** run | Not repeated | Attaches to the running step and runs the remaining steps |
