@@ -1180,7 +1180,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "आउटपुट live stream होता है, history में सहेजा जाता है, और उसके बाद नई check होती है.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "चयनित पैकेज अपग्रेड करते समय पार्सर कॉन्फ़िग इस्तेमाल नहीं होता.",
   "pages.scripts.runtime.upgrade_selected.purpose": "उपयोगकर्ता द्वारा चुने गए पैकेज अपग्रेड करता है.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Selected package placeholders SSH execution से ठीक पहले resolve होते हैं.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Selected package placeholders SSH execution से ठीक पहले resolve होते हैं. जो script केवल {{package}} या {{quotedPackage}} का उपयोग करती है, वह हर चयनित पैकेज के लिए एक बार चलती है.",
   "pages.scripts.savedParserStepNoLongerExists": "सहेजा गया पार्सर चरण अब मौजूद नहीं है. इस स्क्रिप्ट को सहेजने से पहले मौजूदा चरण चुनें.",
   "pages.scripts.savedParserStepOutsideCurrentList": "सहेजा गया पार्सर चरण वर्तमान चरण सूची से बाहर है.",
   "pages.scripts.scriptLower": "स्क्रिप्ट",

@@ -1137,7 +1137,7 @@
   "pages.scripts.runtime.full_upgrade_all.parserBehavior": "لا يستخدم تكوين محلل أثناء الترقية.",
   "pages.scripts.runtime.full_upgrade_all.exitCodeBehavior": "رمز خروج غير صفري يضع علامة فشل على الترقية الكاملة.",
   "pages.scripts.runtime.upgrade_selected.purpose": "يرقي الحزم التي حددها المستخدم.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "يتم حل العناصر النائبة للحزم المحددة مباشرة قبل تنفيذ SSH.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "يتم حل العناصر النائبة للحزم المحددة مباشرة قبل تنفيذ SSH. السكربت الذي يستخدم {{package}} أو {{quotedPackage}} فقط يعمل مرة واحدة لكل حزمة محددة.",
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "تبث المخرجات مباشرة وتخزن في السجل ويتبعها فحص جديد.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "لا يستخدم تكوين محلل أثناء ترقية الحزم المحددة.",
   "pages.scripts.runtime.upgrade_selected.exitCodeBehavior": "رمز خروج غير صفري يضع علامة فشل على ترقية الحزم المحددة.",

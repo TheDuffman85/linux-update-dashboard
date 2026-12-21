@@ -1151,7 +1151,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "出力はライブ配信され、履歴に保存され、その後に再確認が行われます。",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "選択したパッケージのアップグレード中はパーサー設定は使用されません。",
   "pages.scripts.runtime.upgrade_selected.purpose": "ユーザーが選択したパッケージをアップグレードします。",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "選択パッケージのプレースホルダーは、SSH 実行の直前に解決されます。",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "選択パッケージのプレースホルダーは、SSH 実行の直前に解決されます。{{package}} または {{quotedPackage}} のみを使うスクリプトは、選択したパッケージごとに 1 回ずつ実行されます。",
   "pages.scripts.save": "保存",
   "pages.scripts.savedParserStepNoLongerExists": "保存されたパーサーステップは存在しません。このスクリプトを保存する前に、既存のステップを選択してください。",
   "pages.scripts.savedParserStepOutsideCurrentList": "保存されたパーサーステップは現在のステップ一覧の外にあります。",

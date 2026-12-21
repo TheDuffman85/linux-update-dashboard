@@ -1180,7 +1180,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "Вывод передается в реальном времени, сохраняется в истории, затем выполняется новая проверка.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "При обновлении выбранных пакетов конфигурация парсера не используется.",
   "pages.scripts.runtime.upgrade_selected.purpose": "Обновляет пакеты, выбранные пользователем.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Заполнители выбранных пакетов разрешаются непосредственно перед выполнением SSH.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Заполнители выбранных пакетов разрешаются непосредственно перед выполнением SSH. Скрипт, использующий только {{package}} или {{quotedPackage}}, выполняется один раз для каждого выбранного пакета.",
   "pages.scripts.savedParserStepNoLongerExists": "Сохраненный шаг парсера больше не существует. Выберите существующий шаг перед сохранением этого скрипта.",
   "pages.scripts.savedParserStepOutsideCurrentList": "Сохраненный шаг парсера находится вне текущего списка шагов.",
   "pages.scripts.scriptLower": "скрипт",

@@ -22,6 +22,12 @@ Command placeholders include `{{package}}`, `{{packages}}`, `{{quotedPackage}}`,
 
 Custom managers named `docker`, `podman`, or `pkg` from before these became built-in are renamed to `docker-custom`, `podman-custom`, or `pkg-custom`, with a numeric suffix if needed.
 
+**Upgrade all** runs the manager's **Upgrade all** script. Without one, it runs **Upgrade selected** with the names of all visible updates, so hidden updates are left out. This applies wherever everything is upgraded: on the system page, in **Upgrade** on the dashboard, and in scheduled, MQTT, Telegram, and API upgrades. To keep a manager out of unattended upgrades, disable it on the system or give it neither script. Hiding updates only leaves them out of upgrades by name: an **Upgrade all** script still installs whatever it finds, for example when another manager on the system has updates. A manager with updates but no script to install them is reported as a warning, or as a failure when nothing else was upgraded.
+
+Upgrading by name only accepts names of letters, digits, and `. _ + : ~ -`, or npm names such as `@scope/package`. If one of the updates to install has another name, that manager's upgrade fails, and the other managers and systems are still upgraded. An **Upgrade all** script has no such limit.
+
+In an **Upgrade selected** script, use `{{packages}}` or `{{quotedPackages}}` to upgrade all packages in one run. A script that only uses `{{package}}` or `{{quotedPackage}}` runs once for each package. Each run is a command of its own with its own output rules, and if one fails, the others still run.
+
 ### Watchtower placeholders
 
 Copies of the built-in Docker and Podman scripts use `{{config.watchtowerCheck}}`, `{{config.watchtowerAll}}`, and `{{config.watchtowerSelected}}` to run [Watchtower](README.md#container-updates). A placeholder on a line of its own ends the step if Watchtower fails. To handle the failure in the script, write for example `{{config.watchtowerCheck}} || status=$?`. Custom scripts without these placeholders run independently of the **Use Watchtower** setting.

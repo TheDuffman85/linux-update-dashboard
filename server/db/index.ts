@@ -1008,6 +1008,8 @@ export function initDatabase(
   addColumnIfMissing("upgrade_batch_items", "all_systems", "INTEGER NOT NULL DEFAULT 0");
   // Single updates can be left out of a system's upgrade in a batch.
   addColumnIfMissing("upgrade_batch_items", "excluded_packages", "TEXT");
+  // An upgrade that a restart interrupted keeps the failures and warnings from before it.
+  addColumnIfMissing("upgrade_batch_items", "upgrade_progress", "TEXT");
   // A batch can run a full upgrade instead of the normal one.
   addColumnIfMissing("upgrade_batches", "operation", "TEXT NOT NULL DEFAULT 'upgrade_all'");
   // Groups can be marked with a color on the dashboard.

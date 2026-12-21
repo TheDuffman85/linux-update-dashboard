@@ -1,0 +1,511 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { randomBytes } from "crypto";
+import type { OutputRule } from "../../shared/output-rules";
+import { asc, eq } from "drizzle-orm";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { closeDatabase, getDb, initDatabase } from "../../server/db";
+import {
+  credentials, hiddenUpdates, systems, updateCache, updateHistory, upgradeBatches, upgradeBatchItems,
+} from "../../server/db/schema";
+import { getEncryptor, initEncryptor } from "../../server/security";
+import { EXIT_MONITORING_LOST, getSSHManager, initSSHManager } from "../../server/ssh/connection";
+import { OperationCancelledError } from "../../server/services/active-operation-store";
+import { importCustomPackageManagerBundle } from "../../server/services/script-service";
+import { createSystem } from "../../server/services/system-service";
+import { applyFullUpgradeAll, applyUpgradeAll, applyUpgradePackages, getUpgradeAllCommandSnapshot } from "../../server/services/update-service";
+import { createUpgradeBatch, getUpgradeBatchResults, runUpgradeBatches, waitForUpgradeBatch } from "../../server/services/upgrade-batch-service";
+
+const COMMANDS = {
+  check_updates: "dockcheck list",
+  upgrade_all: "dockcheck upgrade-everything",
+  upgrade_selected: "dockcheck upgrade {{packages}}",
+};
+
+function importDockcheck(...operations: Array<keyof typeof COMMANDS>) {
+  importDockcheckScripts(operations.map((operation) => ({ operation, commands: [COMMANDS[operation]] })));
+}
+
+function importDockcheckScripts(scripts: Array<{ operation: string; commands: string[]; outputRules?: OutputRule[] }>) {
+  importCustomPackageManagerBundle({
+    format: "ludash.custom-package-manager.v1",
+    exportedAt: "2026-12-21T00:00:00.000Z",
+    packageManager: { name: "dockcheck", label: "Dockcheck", parserConfig: null, configEntries: [] },
+    scripts: scripts.map(({ operation, commands, outputRules }) => ({
+      name: `Dockcheck ${operation}`,
+      description: "",
+      type: "package_manager",
+      operation,
+      pkgManager: "dockcheck",
+      isDefault: true,
+      steps: commands.map((command) => ({ label: operation, command })),
+      ...(outputRules ? { outputRules } : {}),
+      parserConfig: null,
+      systemInfoConfig: null,
+      sourceScriptId: null,
+    })),
+  });
+}
+
+function addSystem(name: string, hostname: string, pkgManagers: string[]): number {
+  const db = getDb();
+  const credentialId = db.insert(credentials).values({
+    name: `${name} login`,
+    kind: "usernamePassword",
+    payload: JSON.stringify({ username: "testuser", password: getEncryptor().encrypt("testpass") }),
+  }).returning({ id: credentials.id }).get().id;
+  const systemId = createSystem({ name, hostname, port: 22, credentialId, hostKeyVerificationEnabled: false });
+  db.update(systems)
+    .set({ pkgManager: pkgManagers[0], detectedPkgManagers: JSON.stringify(pkgManagers) })
+    .where(eq(systems.id, systemId))
+    .run();
+  return systemId;
+}
+
+function updateRow(systemId: number, packageName: string, pkgManager: string) {
+  return {
+    systemId,
+    pkgManager,
+    packageName,
+    currentVersion: "1.0",
+    newVersion: "1.1",
+    architecture: null,
+    repository: null,
+    isSecurity: 0,
+    isKeptBack: 0,
+  };
+}
+
+function addUpdates(systemId: number, packageNames: string[], pkgManager = "dockcheck") {
+  getDb().insert(updateCache).values(packageNames.map((name) => updateRow(systemId, name, pkgManager))).run();
+}
+
+function getUpgradeHistory(systemId: number) {
+  return getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId))
+    .orderBy(asc(updateHistory.id)).all()
+    .filter((entry) => entry.action === "upgrade_all" || entry.action === "full_upgrade_all");
+}
+
+type BatchItem = typeof upgradeBatchItems.$inferSelect;
+type HistoryRow = typeof updateHistory.$inferSelect;
+
+const PERSISTENT_INFO = { pid: 42, logFile: "/tmp/ludash_x.log", exitFile: "/tmp/ludash_x.exit", scriptFile: "/tmp/ludash_x.sh" };
+
+/** The label and status of each package's step, without those of the check that followed. */
+function getPackageSteps(entry: HistoryRow): Array<[string, string]> {
+  return (JSON.parse(entry.steps ?? "[]") as Array<{ label: string; status: string; command: string }>)
+    .filter((step) => step.command.includes("dockcheck"))
+    .map((step) => [step.label, step.status]);
+}
+
+describe("upgrading everything with a custom package manager", () => {
+  let tempDir: string;
+  let commands: string[];
+  let respond: (command: string) => { exitCode: number; persistentInfo?: typeof PERSISTENT_INFO };
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "ludash-custom-upgrade-all-"));
+    initEncryptor(randomBytes(32).toString("base64"));
+    initDatabase(join(tempDir, "dashboard.db"));
+    commands = [];
+    respond = () => ({ exitCode: 0 });
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor()) as any;
+    sshManager.connect = async () => ({});
+    sshManager.disconnect = () => {};
+    sshManager.runCommand = async () => ({ stdout: "", stderr: "", exitCode: 0 });
+    sshManager.runPersistentCommand = async (
+      _conn: unknown, command: string, _timeout: number, _sudoPassword: string, _onData: unknown,
+      options?: { onPersistentInfo?: (info: typeof PERSISTENT_INFO) => void },
+    ) => {
+      commands.push(command);
+      options?.onPersistentInfo?.(PERSISTENT_INFO);
+      return { stdout: "updated", stderr: "", ...respond(command) };
+    };
+    sshManager.resumePersistentCommand = async () => ({ stdout: "updated", stderr: "", exitCode: 0 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    closeDatabase();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  // custom-upgrade-selected-fallback.test.ts covers the normal upgrade.
+  test("a full upgrade also upgrades by name without an upgrade-all script", async () => {
+    const operation = "full_upgrade_all";
+    importDockcheck("upgrade_selected");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr", "sonarr"]);
+
+    const command = "dockcheck upgrade radarr sonarr";
+    expect(getUpgradeAllCommandSnapshot(systemId, { operation }).commands).toEqual([{ pkgManager: "dockcheck", command }]);
+    const result = await applyFullUpgradeAll(systemId);
+
+    expect(result).toMatchObject({ success: true, warning: false });
+    expect(commands).toEqual([command]);
+    expect(getUpgradeHistory(systemId)).toMatchObject([{ action: operation, status: "success", command }]);
+  });
+
+  test("prefers the upgrade-all script", async () => {
+    importDockcheck("upgrade_all", "upgrade_selected");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr"]);
+
+    await applyUpgradeAll(systemId);
+
+    expect(commands).toEqual(["dockcheck upgrade-everything"]);
+  });
+
+  test("leaves out hidden updates", async () => {
+    importDockcheck("upgrade_selected");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr", "sonarr"]);
+    getDb().insert(hiddenUpdates).values({ ...updateRow(systemId, "sonarr", "dockcheck"), active: 1 }).run();
+
+    await applyUpgradeAll(systemId);
+
+    expect(commands).toEqual(["dockcheck upgrade radarr"]);
+  });
+
+  test("an upgrade-all script still runs when only another manager has visible updates", async () => {
+    importDockcheck("upgrade_all");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "apt"]);
+    addUpdates(systemId, ["radarr"]);
+    getDb().insert(hiddenUpdates).values({ ...updateRow(systemId, "radarr", "dockcheck"), active: 1 }).run();
+    addUpdates(systemId, ["curl"], "apt");
+
+    await applyUpgradeAll(systemId);
+
+    expect(commands).toContain("dockcheck upgrade-everything");
+  });
+
+  test("fails when no script can install the updates", async () => {
+    importDockcheck("check_updates");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr"]);
+
+    const result = await applyUpgradeAll(systemId);
+
+    expect(result.success).toBe(false);
+    expect(result.output).toContain("no upgrade script is assigned");
+    expect(commands).toEqual([]);
+    expect(getUpgradeHistory(systemId)).toMatchObject([
+      { pkgManager: "dockcheck", status: "failed", error: expect.stringContaining("no upgrade script is assigned") },
+    ]);
+  });
+
+  test("warns about a manager without a script when another one was upgraded", async () => {
+    importDockcheck("check_updates");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["apt", "dockcheck"]);
+    addUpdates(systemId, ["curl"], "apt");
+    addUpdates(systemId, ["radarr"]);
+
+    const result = await applyUpgradeAll(systemId);
+
+    expect(result).toMatchObject({ success: true, warning: true });
+    expect(commands).toHaveLength(1);
+    expect(getUpgradeHistory(systemId)).toMatchObject([
+      { pkgManager: "apt", status: "success" },
+      { pkgManager: "dockcheck", status: "warning" },
+    ]);
+  });
+
+  test("an invalid package name does not stop the system's other managers", async () => {
+    importDockcheck("upgrade_selected");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "apt"]);
+    addUpdates(systemId, ["radarr", "ghcr.io/foo/bar"]);
+    addUpdates(systemId, ["curl"], "apt");
+
+    const result = await applyUpgradeAll(systemId);
+
+    expect(result.success).toBe(false);
+    expect(result.output).toContain("invalid: ghcr.io/foo/bar");
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toContain("apt");
+    expect(getUpgradeHistory(systemId)).toMatchObject([
+      { pkgManager: "apt", status: "success" },
+      { pkgManager: "dockcheck", status: "failed", error: expect.stringContaining("ghcr.io/foo/bar") },
+    ]);
+  });
+
+  test("an invalid package name does not stop a batch's other systems", async () => {
+    importDockcheck("upgrade_selected");
+    const affectedId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(affectedId, ["my app; reboot"]);
+    const healthyId = addSystem("Web server", "127.0.0.2", ["apt"]);
+    addUpdates(healthyId, ["curl"], "apt");
+
+    const { batchId } = createUpgradeBatch([{ systemId: affectedId }, { systemId: healthyId }], { autoRun: false });
+    await waitForUpgradeBatch(batchId);
+
+    const statuses = new Map(getUpgradeBatchResults(batchId).map(({ systemId, status }) => [systemId, status]));
+    expect(statuses.get(affectedId)).toBe("failed");
+    expect(statuses.get(healthyId)).toBe("success");
+    expect(commands).toHaveLength(1);
+    expect(getUpgradeHistory(affectedId)).toMatchObject([
+      { status: "failed", error: expect.stringContaining("my app; reboot") },
+    ]);
+  });
+
+  test("an invalid package name does not stop a batch when another update is left out", async () => {
+    importDockcheck("upgrade_selected");
+    const affectedId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(affectedId, ["radarr", "sonarr", "ghcr.io/foo/bar"]);
+    const healthyId = addSystem("Web server", "127.0.0.2", ["apt"]);
+    addUpdates(healthyId, ["curl"], "apt");
+    const leaveOut = (packageName: string) => [{ pkgManager: "dockcheck", packageName }];
+
+    const { batchId } = createUpgradeBatch(
+      [{ systemId: affectedId, excludedPackages: leaveOut("sonarr") }, { systemId: healthyId }],
+      { autoRun: false },
+    );
+    await waitForUpgradeBatch(batchId);
+
+    const statuses = new Map(getUpgradeBatchResults(batchId).map(({ systemId, status }) => [systemId, status]));
+    expect(statuses.get(affectedId)).toBe("failed");
+    expect(statuses.get(healthyId)).toBe("success");
+    expect(getUpgradeHistory(affectedId)).toMatchObject([
+      { status: "failed", error: expect.stringContaining("ghcr.io/foo/bar") },
+    ]);
+
+    // Leaving out the invalid name itself upgrades the rest.
+    commands = [];
+    await applyUpgradeAll(affectedId, { excludedPackages: leaveOut("ghcr.io/foo/bar") });
+    expect(commands).toEqual(["dockcheck upgrade radarr sonarr"]);
+  });
+
+  test("still refuses to leave out updates of a manager that cannot upgrade by name", () => {
+    importDockcheck("upgrade_all");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr", "ghcr.io/foo/bar"]);
+
+    expect(() => createUpgradeBatch(
+      [{ systemId, excludedPackages: [{ pkgManager: "dockcheck", packageName: "radarr" }] }],
+      { autoRun: false },
+    )).toThrow("dockcheck cannot leave out single updates");
+  });
+
+  test.each([
+    ["upgrading everything", (systemId: number) => applyUpgradeAll(systemId)],
+    ["upgrading selected packages", (systemId: number) => applyUpgradePackages(systemId, ["radarr", "sonarr"])],
+  ])("runs a single-package script once for each package when %s", async (_label, apply) => {
+    importDockcheckScripts([
+      { operation: "upgrade_selected", commands: ["dockcheck pull {{package}}", "dockcheck restart {{quotedPackage}}"] },
+    ]);
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr", "sonarr"]);
+
+    expect((await apply(systemId)).success).toBe(true);
+
+    expect(commands.map((command) => command.match(/^dockcheck .+$/gm))).toEqual([
+      ["dockcheck pull radarr", "dockcheck restart 'radarr'"],
+      ["dockcheck pull sonarr", "dockcheck restart 'sonarr'"],
+    ]);
+    const entries = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all()
+      .filter((entry) => entry.action.startsWith("upgrade"));
+    expect(entries).toHaveLength(1);
+    expect(entries[0].status).toBe("success");
+    expect(entries[0].command).toContain("# Runs once for each package: radarr, sonarr");
+    expect(getPackageSteps(entries[0])).toEqual([["radarr", "success"], ["sonarr", "success"]]);
+  });
+
+  test("output rules judge each package of a single-package script", async () => {
+    importDockcheckScripts([{
+      operation: "upgrade_selected",
+      commands: ["dockcheck upgrade {{package}}"],
+      outputRules: [{ exitCodes: [3], outcome: "success" }],
+    }]);
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["bazarr", "radarr", "sonarr"]);
+    respond = (command) => ({ exitCode: command.includes("bazarr") ? 3 : command.includes("radarr") ? 1 : 0 });
+
+    const result = await applyUpgradeAll(systemId);
+
+    // Neither the accepted exit code nor the failure keeps the later packages from running.
+    expect(commands).toEqual(["dockcheck upgrade bazarr", "dockcheck upgrade radarr", "dockcheck upgrade sonarr"]);
+    expect(result.success).toBe(false);
+    const [entry] = getUpgradeHistory(systemId);
+    expect(entry).toMatchObject({ status: "failed", error: expect.stringContaining("radarr: ") });
+    expect(getPackageSteps(entry)).toEqual([["bazarr", "success"], ["radarr", "failed"], ["sonarr", "success"]]);
+  });
+
+  test("many packages do not make the command of a single-package script longer", async () => {
+    importDockcheckScripts([
+      { operation: "upgrade_selected", commands: [`# ${"x".repeat(1500)}\ndockcheck upgrade {{package}}`] },
+    ]);
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, Array.from({ length: 100 }, (_value, index) => `app-${index}`));
+
+    expect((await applyUpgradeAll(systemId)).success).toBe(true);
+
+    expect(commands).toHaveLength(100);
+    expect(Math.max(...commands.map((command) => command.length))).toBeLessThan(1600);
+    expect(getUpgradeHistory(systemId)[0].command!.length).toBeLessThan(4000);
+  });
+
+  test("reports the packages that a lost connection kept from being upgraded", async () => {
+    importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr", "sonarr"]);
+    respond = () => ({ exitCode: EXIT_MONITORING_LOST, persistentInfo: PERSISTENT_INFO });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+    const running = applyUpgradeAll(systemId);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await running;
+
+    expect(commands).toEqual(["dockcheck upgrade radarr"]);
+    expect(result.success).toBe(false);
+    expect(result.output).toContain("Not upgraded, as the SSH connection was lost: sonarr");
+    expect(getUpgradeHistory(systemId)).toMatchObject([
+      { status: "failed", error: expect.stringContaining("connection was lost: sonarr") },
+    ]);
+  });
+
+  test("keeps the finished packages in the activity when a later one breaks off", async () => {
+    importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr", "sonarr"]);
+    respond = (command) => {
+      if (command.includes("sonarr")) throw new Error("channel closed");
+      return { exitCode: 0 };
+    };
+
+    for (const apply of [() => applyUpgradeAll(systemId), () => applyUpgradePackages(systemId, ["radarr", "sonarr"])]) {
+      getDb().delete(updateHistory).run();
+      expect((await apply()).success).toBe(false);
+      const entries = getDb().select().from(updateHistory).all().filter((entry) => entry.action.startsWith("upgrade"));
+      expect(entries).toMatchObject([{ status: "failed", error: expect.stringContaining("channel closed") }]);
+      expect(getPackageSteps(entries[0])).toEqual([["radarr", "success"]]);
+    }
+  });
+
+  describe("after a dashboard restart", () => {
+    /** Runs a batch, then restarts from how the database was while the matching command ran. */
+    async function restartDuring(systemId: number, isCurrent: (command: string) => boolean): Promise<number> {
+      const { batchId } = createUpgradeBatch([{ systemId }], { autoRun: false });
+      const respondBefore = respond;
+      let state: { items: BatchItem[]; history: HistoryRow[]; updates: Array<typeof updateCache.$inferSelect> } | undefined;
+      respond = (command) => {
+        if (!state && isCurrent(command)) {
+          state = {
+            items: getDb().select().from(upgradeBatchItems).all(),
+            history: getDb().select().from(updateHistory).all(),
+            updates: getDb().select().from(updateCache).all(),
+          };
+        }
+        return respondBefore(command);
+      };
+      await waitForUpgradeBatch(batchId);
+
+      const db = getDb();
+      db.delete(upgradeBatchItems).run();
+      db.delete(updateHistory).run();
+      db.delete(updateCache).run();
+      db.insert(updateCache).values(state!.updates).run();
+      db.insert(updateHistory).values(state!.history).run();
+      db.insert(upgradeBatchItems).values(state!.items).run();
+      db.update(upgradeBatches).set({ status: "running", completedAt: null }).where(eq(upgradeBatches.id, batchId)).run();
+      closeDatabase();
+      initDatabase(join(tempDir, "dashboard.db"));
+      respond = respondBefore;
+      commands = [];
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const running = runUpgradeBatches();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await running;
+      return batchId;
+    }
+
+    test.each([
+      ["upgrade_selected", "ghcr.io/foo/bar", "failed"],
+      ["check_updates", "radarr", "warning"],
+    ] as const)("a manager that was skipped with only %s still counts", async (operation, packageName, status) => {
+      importDockcheck(operation);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
+      addUpdates(systemId, [packageName]);
+      addUpdates(systemId, ["core22"], "snap");
+
+      const batchId = await restartDuring(systemId, (command) => command.includes("snap refresh"));
+
+      expect(commands).toEqual([]);
+      expect(getUpgradeBatchResults(batchId)).toMatchObject([{ systemId, status }]);
+      expect(getUpgradeHistory(systemId)).toMatchObject([
+        { pkgManager: "dockcheck", status },
+        { pkgManager: "snap", status: "success" },
+      ]);
+      expect(getDb().select().from(upgradeBatchItems).get()?.upgradeProgress).toBeNull();
+    });
+
+    test("a manager that failed while upgrading still counts", async () => {
+      importDockcheck("upgrade_all");
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
+      addUpdates(systemId, ["radarr"]);
+      addUpdates(systemId, ["core22"], "snap");
+      respond = (command) => ({ exitCode: command.includes("dockcheck") ? 1 : 0 });
+
+      const batchId = await restartDuring(systemId, (command) => command.includes("snap refresh"));
+
+      expect(getUpgradeBatchResults(batchId)).toMatchObject([{ systemId, status: "failed" }]);
+    });
+
+    test("a single-package script continues with the packages that are left", async () => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["bazarr", "radarr", "sonarr"]);
+      respond = (command) => ({ exitCode: command.includes("bazarr") ? 1 : 0 });
+
+      const batchId = await restartDuring(systemId, (command) => command.includes("radarr"));
+
+      expect(commands).toEqual(["dockcheck upgrade sonarr"]);
+      expect(getUpgradeBatchResults(batchId)).toMatchObject([{ systemId, status: "failed" }]);
+      const entries = getUpgradeHistory(systemId);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ status: "failed", error: expect.stringContaining("bazarr: ") });
+      expect(entries[0].command).toContain("bazarr, radarr, sonarr");
+      expect(getPackageSteps(entries[0])).toEqual([["bazarr", "failed"], ["radarr", "success"], ["sonarr", "success"]]);
+    });
+  });
+
+  test("runs a script once when it also takes all packages", async () => {
+    importDockcheckScripts([
+      { operation: "upgrade_selected", commands: ["echo first is {{package}}", "dockcheck upgrade {{packages}}"] },
+    ]);
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+    addUpdates(systemId, ["radarr", "sonarr"]);
+
+    await applyUpgradeAll(systemId);
+
+    expect(commands[0].match(/^(echo|dockcheck) .+$/gm)).toEqual(["echo first is radarr", "dockcheck upgrade radarr sonarr"]);
+  });
+
+  test.each([
+    ["direct", "fails", "failed"],
+    ["direct", "is cancelled", "cancelled"],
+    ["queued", "fails", "failed"],
+    ["queued", "is cancelled", "cancelled"],
+  ])("a %s upgrade keeps the entry of a skipped manager when a later one %s", async (mode, _label, status) => {
+    importDockcheck("check_updates");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
+    addUpdates(systemId, ["radarr"]);
+    addUpdates(systemId, ["core22"], "snap");
+    (getSSHManager() as any).runPersistentCommand = async () => {
+      if (status === "cancelled") throw new OperationCancelledError();
+      throw new Error("SSH connection lost");
+    };
+
+    if (mode === "queued") {
+      const { batchId } = createUpgradeBatch([{ systemId }], { autoRun: false });
+      await waitForUpgradeBatch(batchId);
+    } else {
+      await applyUpgradeAll(systemId);
+    }
+
+    expect(getUpgradeHistory(systemId)).toMatchObject([
+      { pkgManager: "dockcheck", status: "warning", command: null, error: expect.stringContaining("no upgrade script") },
+      { pkgManager: "snap", status, command: expect.stringContaining("snap refresh") },
+    ]);
+  });
+});

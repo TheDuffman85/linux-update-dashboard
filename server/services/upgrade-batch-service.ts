@@ -738,6 +738,9 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             exitFile: item.remoteExitFile,
             scriptFile: item.remoteScriptFile ?? undefined,
           } satisfies PersistentCommandInfo,
+          progress: item.upgradeProgress
+            ? (JSON.parse(item.upgradeProgress) as updateService.UpgradeProgress)
+            : undefined,
         }
       : undefined;
 
@@ -756,7 +759,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
       // An upgrade that was already running means its pre-upgrade script is done.
       resumeHook: resume ? undefined : hookProgress,
       preUpgradeWarnings: resume && hookProgress?.phase === "pre_upgrade" ? hookProgress.warnings : undefined,
-      onStepStarted: ({ historyId, pkgManager, command, preUpgradeUpdateCount }) => {
+      onStepStarted: ({ historyId, pkgManager, command, preUpgradeUpdateCount, progress }) => {
         db.update(upgradeBatchItems)
           .set({
             status: "running",
@@ -764,6 +767,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             currentPkgManager: pkgManager,
             currentCommand: command,
             preUpgradeUpdateCount,
+            upgradeProgress: JSON.stringify(progress),
             remotePid: null,
             remoteLogFile: null,
             remoteExitFile: null,
@@ -807,6 +811,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
         status,
         error: result.success || result.warning ? null : clipOutput(cleanSystemOutput(item.systemId, result.output), 2000),
         hookProgress: null,
+        upgradeProgress: null,
         hookFailed: result.hookFailed ? 1 : 0,
         upgradeStateUnknown: result.stateUnknown ? 1 : 0,
         completedAt: now(),
@@ -827,6 +832,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
         status: "failed",
         error: clipOutput(cleanSystemOutput(item.systemId, message), 2000),
         hookProgress: null,
+        upgradeProgress: null,
         completedAt: now(),
       })
       .where(eq(upgradeBatchItems.id, itemId))

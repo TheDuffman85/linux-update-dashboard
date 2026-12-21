@@ -197,7 +197,7 @@ const FALLBACK_OPERATION_PROFILES: ScriptOperationProfile[] = [
     label: OPERATION_LABELS.upgrade_selected,
     allowedTypes: ["package_manager"],
     purpose: "Upgrades the packages selected by the user.",
-    stepBehavior: "Selected package placeholders are resolved immediately before SSH execution.",
+    stepBehavior: "Selected package placeholders are resolved immediately before SSH execution. A script that only uses {{package}} or {{quotedPackage}} runs once for each selected package.",
     outputConsumer: "Output is streamed live, stored in history, and followed by a recheck.",
     parserBehavior: "No parser configuration is used while upgrading selected packages.",
     exitCodeBehavior: "A non-zero exit code marks the selected-package upgrade as failed.",
