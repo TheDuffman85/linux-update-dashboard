@@ -8,6 +8,7 @@ import {
   parsePackageManagerConfigs,
 } from "../package-manager-configs";
 import { usesPinnedUpdates } from "../../shared/pinned-updates";
+import { addToManagerCount, type ManagerCounts } from "../../shared/manager-counts";
 
 type CachedUpdateRow = typeof updateCache.$inferSelect;
 type HiddenUpdateRow = typeof hiddenUpdates.$inferSelect;
@@ -148,16 +149,20 @@ export function getVisibleUpdateSummary(systemId: number): {
   };
 }
 
-export function getVisibleUpdateSummaries(systemIds: number[]): Map<number, {
+interface VisibleUpdateSummary {
   updateCount: number;
   securityCount: number;
   keptBackCount: number;
-}> {
+  /** Only the package managers with updates. */
+  updateCountsByManager: ManagerCounts;
+}
+
+export function getVisibleUpdateSummaries(systemIds: number[]): Map<number, VisibleUpdateSummary> {
   const uniqueIds = Array.from(new Set(systemIds.filter((id) => Number.isInteger(id) && id > 0)));
-  const summaries = new Map<number, { updateCount: number; securityCount: number; keptBackCount: number }>();
+  const summaries = new Map<number, VisibleUpdateSummary>();
 
   for (const systemId of uniqueIds) {
-    summaries.set(systemId, { updateCount: 0, securityCount: 0, keptBackCount: 0 });
+    summaries.set(systemId, { updateCount: 0, securityCount: 0, keptBackCount: 0, updateCountsByManager: {} });
   }
   if (uniqueIds.length === 0) return summaries;
 
@@ -193,8 +198,10 @@ export function getVisibleUpdateSummaries(systemIds: number[]): Map<number, {
       updateCount: 0,
       securityCount: 0,
       keptBackCount: 0,
+      updateCountsByManager: {},
     };
     current.updateCount += 1;
+    addToManagerCount(current.updateCountsByManager, update.pkgManager);
     if (update.isSecurity === 1) {
       current.securityCount += 1;
     }

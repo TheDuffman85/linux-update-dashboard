@@ -14,6 +14,7 @@ import {
   reconcileCachedKeptBackAutoHide,
   createHiddenUpdate,
   getVisibleCachedUpdates,
+  getVisibleUpdateSummaries,
   getVisibleUpdateSummary,
   listActiveHiddenUpdates,
   syncHiddenUpdatesForCheck,
@@ -80,6 +81,16 @@ describe("hidden update service", () => {
     expect(visible.map((update) => update.packageName)).toEqual(["curl"]);
     expect(summary).toEqual({ updateCount: 1, securityCount: 0, keptBackCount: 0 });
     expect(listActiveHiddenUpdates(systemId)).toHaveLength(1);
+  });
+
+  test("counts updates per package manager, whatever a custom one is named", () => {
+    const systemId = createSystem();
+    getDb().insert(updateCache).values([["apt", "curl"], ["constructor", "a"], ["constructor", "b"]].map(
+      ([pkgManager, packageName]) => ({ systemId, pkgManager, packageName, newVersion: "2" }),
+    )).run();
+
+    const counts = getVisibleUpdateSummaries([systemId]).get(systemId)!.updateCountsByManager;
+    expect(Object.entries(counts)).toEqual([["apt", 1], ["constructor", 2]]);
   });
 
   test("marks hidden updates inactive when the exact version disappears and reactivates them if it returns", () => {

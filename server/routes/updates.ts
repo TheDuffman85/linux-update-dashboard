@@ -163,6 +163,11 @@ function parseExcludedPackages(value: unknown): updateService.ExcludedPackage[] 
   return excluded;
 }
 
+/** Whether the package manager a request limits an upgrade to is well-formed. It is optional. */
+function isPkgManagerLimit(value: unknown): value is string | undefined {
+  return value === undefined || (typeof value === "string" && value !== "");
+}
+
 updates.post("/systems/upgrade-all", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
   if (!body || !Array.isArray(body.items)) {
@@ -186,20 +191,24 @@ updates.post("/systems/upgrade-all", async (c) => {
     }
     const excludedPackages = parseExcludedPackages(raw.excludedPackages);
     if (!excludedPackages) return null;
+    const pkgManager = raw.pkgManager;
+    if (!isPkgManagerLimit(pkgManager)) return null;
     return {
       systemId,
       defaultUpgradeModeOverride,
       ...(excludedPackages.length ? { excludedPackages } : {}),
+      ...(pkgManager ? { pkgManager } : {}),
     };
   });
   if (items.some((item) => item === null)) {
-    return c.json({ error: "items must include valid systemId, defaultUpgradeModeOverride and excludedPackages" }, 400);
+    return c.json({ error: "items must include valid systemId, defaultUpgradeModeOverride, excludedPackages and pkgManager" }, 400);
   }
   try {
     const { batchId } = upgradeBatchService.createUpgradeBatch(items as Array<{
       systemId: number;
       defaultUpgradeModeOverride?: "standard" | "aggressive";
       excludedPackages?: updateService.ExcludedPackage[];
+      pkgManager?: string;
     }>, { operation: body.fullUpgrade ? "full_upgrade_all" : "upgrade_all" });
     return c.json({ status: "queued", batchId });
   } catch (error) {
@@ -236,8 +245,12 @@ updates.post("/systems/:id/upgrade", async (c) => {
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
   const readOnly = rejectReadOnly(c, id);
   if (readOnly) return readOnly;
-  const body = await c.req.json().catch(() => null) as { defaultUpgradeModeOverride?: unknown } | null;
+  const body = await c.req.json().catch(() => null) as { defaultUpgradeModeOverride?: unknown; pkgManager?: unknown } | null;
   const defaultUpgradeModeOverride = body?.defaultUpgradeModeOverride;
+  const onlyPkgManager = body?.pkgManager;
+  if (!isPkgManagerLimit(onlyPkgManager)) {
+    return c.json({ error: "pkgManager must be a non-empty string" }, 400);
+  }
   if (
     defaultUpgradeModeOverride !== undefined &&
     defaultUpgradeModeOverride !== "standard" &&
@@ -248,6 +261,7 @@ updates.post("/systems/:id/upgrade", async (c) => {
   const jobId = startJob([id], async () => {
     const result = await updateService.applyUpgradeAll(id, {
       defaultUpgradeModeOverride,
+      onlyPkgManager,
     });
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
@@ -435,18 +449,24 @@ updates.post("/systems/:id/upgrade-packages", async (c) => {
     return c.json({ error: "packageNames must be a non-empty array of strings" }, 400);
   }
 
+  const onlyPkgManager = body.pkgManager;
+  if (!isPkgManagerLimit(onlyPkgManager)) {
+    return c.json({ error: "pkgManager must be a non-empty string" }, 400);
+  }
+
   let normalizedPackageNames: string[];
   try {
     ({ packageNames: normalizedPackageNames } = updateService.validateSelectedPackageUpgradeRequest(
       id,
       body.packageNames as string[],
+      onlyPkgManager,
     ));
   } catch (error) {
     return c.json({ error: String(error instanceof Error ? error.message : error) }, 400);
   }
 
   const jobId = startJob([id], async () => {
-    const result = await updateService.applyUpgradePackages(id, normalizedPackageNames);
+    const result = await updateService.applyUpgradePackages(id, normalizedPackageNames, { onlyPkgManager });
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",
       packageCount: normalizedPackageNames.length,

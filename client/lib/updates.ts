@@ -96,16 +96,19 @@ export function useUpgradeAll() {
     mutationFn: async (vars: number | {
       systemId: number;
       defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
+      /** Upgrades only the packages of this manager. */
+      pkgManager?: string;
     }) => {
       const systemId = typeof vars === "number" ? vars : vars.systemId;
       const defaultUpgradeModeOverride =
         typeof vars === "number" ? undefined : vars.defaultUpgradeModeOverride;
+      const pkgManager = typeof vars === "number" ? undefined : vars.pkgManager;
       const { jobId } = await apiFetch<{ status: string; jobId: string }>(
         `/systems/${systemId}/upgrade`,
         {
           method: "POST",
-          body: defaultUpgradeModeOverride
-            ? JSON.stringify({ defaultUpgradeModeOverride })
+          body: defaultUpgradeModeOverride || pkgManager
+            ? JSON.stringify({ defaultUpgradeModeOverride, pkgManager })
             : undefined,
         }
       );
@@ -252,6 +255,8 @@ export function useUpgradeAllBatch() {
         systemId: number;
         defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
         excludedPackages?: ExcludedPackage[];
+        /** Upgrades only the packages of this manager. */
+        pkgManager?: string;
       }>;
     }) =>
       apiFetch<{ status: string; batchId: number }>("/systems/upgrade-all", {
@@ -300,15 +305,18 @@ export function useUpgradePackages() {
     mutationFn: async ({
       systemId,
       packageNames,
+      pkgManager,
     }: {
       systemId: number;
       packageNames: string[];
+      /** Upgrades only packages of this manager. */
+      pkgManager?: string;
     }) => {
       const { jobId } = await apiFetch<{ status: string; jobId: string }>(
         `/systems/${systemId}/upgrade-packages`,
         {
           method: "POST",
-          body: JSON.stringify({ packageNames }),
+          body: JSON.stringify({ packageNames, pkgManager }),
         }
       );
       return pollJob<{ status: string; packageCount: number; packages: string[]; output: string }>(jobId, 3000, 300, {

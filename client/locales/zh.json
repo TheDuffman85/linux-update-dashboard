@@ -550,6 +550,7 @@
   "pages.dashboard.systemUpgradePriorityHelp": "在此分组内，数值较小的系统先升级。优先级相同的系统将并行升级。",
   "pages.dashboard.upgradeQueuedForCountSystemlabel": "已将 {count} 个{systemLabel}加入升级队列",
   "pages.dashboard.upgradeSystems": "升级系统",
+  "pages.dashboard.upgradeManagerOnly": "仅升级 {manager}",
   "pages.dashboard.upgradeGroupName": "升级分组：{name}",
   "pages.dashboard.upgradeSystemsInName": "升级 {name} 中的系统",
   "pages.dashboard.selectAllSystemsInName": "选择 {name} 中的所有系统",

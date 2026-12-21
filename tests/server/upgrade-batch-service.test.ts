@@ -143,6 +143,34 @@ describe("upgrade batch service", () => {
     expect(applyUpgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ excludedPackages: excluded("curl") }));
   });
 
+  test("limits an item to one package manager", async () => {
+    const db = getDb();
+    const { id: systemId } = db.insert(systems).values({
+      name: "Alpha", hostname: "alpha.local", username: "root", pkgManager: "apt", detectedPkgManagers: '["apt","snap"]',
+    }).returning({ id: systems.id }).get();
+    db.insert(updateCache).values([["apt", "bash"], ["apt", "curl"], ["snap", "lxd"]].map(([pkgManager, packageName]) => ({
+      systemId, pkgManager, packageName, newVersion: "2",
+    }))).run();
+
+    expect(() => createUpgradeBatch([{ systemId, pkgManager: "dnf" }], { autoRun: false }))
+      .toThrow("Alpha: no dnf updates are left to upgrade");
+    // The rest of the system does not make up for a manager that has nothing left.
+    expect(() => createUpgradeBatch(
+      [{ systemId, pkgManager: "snap", excludedPackages: [{ pkgManager: "snap", packageName: "lxd" }] }],
+      { autoRun: false },
+    )).toThrow("Alpha: no updates are left to upgrade");
+
+    createUpgradeBatch([{ systemId, pkgManager: "apt" }], { autoRun: false });
+    const entry = db.select().from(updateHistory).get();
+    expect(entry).toMatchObject({ pkgManager: "apt", packageCount: 2 });
+    expect(entry?.command).not.toContain("snap");
+
+    const applyUpgradeAll = vi.spyOn(updateService, "applyUpgradeAll")
+      .mockResolvedValue({ success: true, warning: false, cancelled: false, output: "" });
+    await runUpgradeBatches();
+    expect(applyUpgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ onlyPkgManager: "apt" }));
+  });
+
   test("advances system priorities independently inside equal-priority groups", async () => {
     const db = getDb();
     const groups = db.insert(dashboardGroups).values([

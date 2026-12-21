@@ -501,6 +501,8 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   defaultUpgradeModeOverride: text("default_upgrade_mode_override"),
   /** JSON `[{ pkgManager, packageName }]`: the updates an "upgrade" leaves out, or null for none. */
   excludedPackages: text("excluded_packages"),
+  /** The one package manager an "upgrade" is limited to, or null for all of them. */
+  onlyPkgManager: text("only_pkg_manager"),
   status: text("status").notNull().default("queued"),
   command: text("command"),
   pkgManager: text("pkg_manager").notNull().default("system"),

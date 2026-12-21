@@ -78,6 +78,7 @@ vi.mock("../../client/lib/systems", () => ({
   useDismissGroupPostUpgradePending: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateDashboardGroupScripts: () => ({ mutate: vi.fn(), isPending: false }),
   useSystems: () => ({ data: [] }),
+  useAvailableUpdates: () => new Map(),
   useFetchSystem: () => vi.fn(),
   useCreateSystem: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateSystem: () => ({ mutate: vi.fn(), isPending: false }),
@@ -130,6 +131,7 @@ import Dashboard, {
   isPreselectedForUpgradeAll,
   isSystemInUpgradeScope,
   isUpgradeAllSubmitDisabled,
+  sumUpdateCountsByManager,
   isUpgradePresetSelected,
   selectDashboardSystems,
 } from "../../client/pages/Dashboard";
@@ -1138,6 +1140,17 @@ describe("Dashboard", () => {
       false,
     );
     expect(html).not.toContain("Upgrading...");
+  });
+
+  test("counts the updates of all systems in the upgrade dialog by package manager", () => {
+    const systems: Array<Pick<System, "id" | "updateCountsByManager">> = [
+      { id: 1, updateCountsByManager: { apt: 3, docker: 2 } },
+      { id: 2, updateCountsByManager: { dnf: 4 } },
+      { id: 3 },
+    ];
+    expect(sumUpdateCountsByManager([...systems, { updateCountsByManager: { apt: 1 } }])).toEqual({ apt: 4, docker: 2, dnf: 4 });
+    // A custom package manager can be named like something that objects inherit.
+    expect(sumUpdateCountsByManager([{ updateCountsByManager: { constructor: 1 } } as never])).toEqual({ constructor: 1 });
   });
 
   test("disables the modal Upgrade All submit without a selection or during submission", () => {

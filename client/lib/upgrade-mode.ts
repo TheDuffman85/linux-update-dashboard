@@ -55,8 +55,9 @@ function getActiveManagers(system: UpgradeModeSystem): string[] {
 }
 
 /** Whether a system has a default upgrade mode to change, which only APT and DNF do. */
-export function supportsDefaultUpgradeModeOverride(system: UpgradeModeSystem): boolean {
-  const managers = getActiveManagers(system);
+/** Whether a full upgrade can be chosen for an upgrade, limited to one package manager or not. */
+export function supportsDefaultUpgradeModeOverride(system: UpgradeModeSystem, manager: string | null = null): boolean {
+  const managers = getActiveManagers(system).filter((name) => manager === null || name === manager);
   return managers.includes("apt") || managers.includes("dnf");
 }
 

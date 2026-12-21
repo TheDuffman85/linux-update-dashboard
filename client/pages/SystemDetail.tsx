@@ -18,7 +18,7 @@ import {
   getServiceRestartPanelSeverity,
   getServiceRestartPanelSignature,
 } from "../components/systems/ServiceRestartPanel";
-import { filterByManager, ManagerFilter, resolveManagerFilter } from "../components/systems/ManagerFilter";
+import { countByManager, filterByManager, ManagerFilter, resolveManagerFilter } from "../components/systems/ManagerFilter";
 import { PackageInfoModal } from "../components/systems/PackageInfoModal";
 import { isContainerEngine } from "../../shared/containers";
 import { isServiceRestartScanProblem, type NeedrestartReboot, type ServiceRestartScanProblem } from "../../shared/service-restart";
@@ -464,9 +464,10 @@ export function AvailableUpdatesSection({
   const { t } = useI18n();
   const searchedUpdates = filterAvailableUpdates(updates, search, t, tableProps.packageSummaries);
   const matchingUpdates = filterByManager(searchedUpdates, manager);
+  // The manager limits the upgrade as well, while the search only limits the list.
   const selectedCount = getPackageSelectionState(
     tableProps.selectedPackageNames,
-    updates,
+    filterByManager(updates, manager),
   ).selectedCount;
   const matchingSelectedCount = getPackageSelectionState(
     tableProps.selectedPackageNames,
@@ -513,7 +514,7 @@ export function AvailableUpdatesSection({
           />
           <ManagerFilter
             managers={managers}
-            matchingItems={searchedUpdates}
+            counts={countByManager(searchedUpdates)}
             value={manager}
             onChange={onManagerChange}
           />
@@ -693,7 +694,7 @@ export function InstalledPackagesSection({
             )}
             <ManagerFilter
               managers={managers}
-              matchingItems={searchedPackages}
+              counts={countByManager(searchedPackages)}
               value={manager}
               onChange={setSelectedManager}
             />
@@ -2814,21 +2815,26 @@ function SystemDetailPage() {
   const { system, updates, hiddenUpdates, packageIssues, history } = data;
   const visiblePackageIssues = getVisiblePackageIssuesForCurrentCheck(packageIssues, system.lastCheck);
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
-  const preselectedPackageNames = getPreselectedPackageNames(updates, system.pkgManagerConfigs?.apt?.defaultUpgradeMode === "full-upgrade");
+  // The chosen package manager limits what is upgraded, not only what is listed.
+  const updateManager = selectedUpdateManager;
+  const updatesInRun = filterByManager(updates, updateManager);
+  const preselectsFullUpgrade = system.pkgManagerConfigs?.apt?.defaultUpgradeMode === "full-upgrade";
+  const preselectedPackageNames = getPreselectedPackageNames(updatesInRun, preselectsFullUpgrade);
   const packageSelectionState = getPackageSelectionState(
-    applyPackageChoices(preselectedPackageNames, updates, packageChoices),
-    updates,
+    applyPackageChoices(preselectedPackageNames, updatesInRun, packageChoices),
+    updatesInRun,
     selectionBusy,
   );
   const selectedAvailablePackageNames = packageSelectionState.selectedPackageNames;
   const detectedManagers = system.detectedPkgManagers ?? (system.pkgManager ? [system.pkgManager] : []);
   const activeManagers = Array.from(new Set(detectedManagers))
     .filter((manager) => !system.disabledPkgManagers?.includes(manager));
-  const updateManager = resolveManagerFilter(activeManagers, selectedUpdateManager);
-  const matchingUpdates = filterByManager(
-    filterAvailableUpdates(updates, updateSearch, t, packageSummaries),
-    updateManager,
-  );
+  // The chosen manager stays listed when it is no longer active: the upgrade must not extend
+  // to the other managers by itself.
+  const updateManagers = updateManager === null || activeManagers.includes(updateManager)
+    ? activeManagers
+    : [...activeManagers, updateManager];
+  const matchingUpdates = filterAvailableUpdates(updatesInRun, updateSearch, t, packageSummaries);
   const selectedOutsideSearch = packageSelectionState.selectedCount - getPackageSelectionState(selectedAvailablePackageNames, matchingUpdates).selectedCount;
   const updatesPanelState = translateUpdatesPanelState(getUpdatesPanelState(system, updates.length), updates.length, t);
   const latestEntry = getLatestOperationNoticeEntry(history);
@@ -2851,11 +2857,11 @@ function SystemDetailPage() {
   const updateState = deriveSystemUpdateState(system, { upgrading, checking: checking || repairingPackageIssue });
   const dotColor = getSystemStatusDotClass(updateState);
   const hasSelectedPackages = packageSelectionState.selectedCount > 0;
-  const canSetUpgradeMode = supportsDefaultUpgradeModeOverride(system);
+  const canSetUpgradeMode = supportsDefaultUpgradeModeOverride(system, updateManager);
   const fullUpgradeEnabled = updateUpgradeMode.isPending
     ? updateUpgradeMode.variables.fullUpgrade
     : isDefaultFullUpgradeEnabled(system);
-  const upgradeBehaviorNotes = getUpgradeBehaviorNotes(activeManagers, system.pkgManagerConfigs, t);
+  const upgradeBehaviorNotes = getUpgradeBehaviorNotes(updateManager === null ? activeManagers : [updateManager], system.pkgManagerConfigs, t);
   // Any other selection is upgraded by name, which some managers handle differently.
   const isDefaultSelection = isSamePackageSelection(selectedAvailablePackageNames, preselectedPackageNames);
   const upgradeConfirmMessage = [
@@ -2913,7 +2919,7 @@ function SystemDetailPage() {
 
   const handleUpgradeAll = () => {
     setShowUpgradeConfirm(false);
-    upgradeAll(systemId, {
+    upgradeAll(systemId, { pkgManager: updateManager ?? undefined }, {
       onSuccess: (d: any) =>
         addToast(
           d.status === "success" ? t("pages.systemDetail.toast.upgradeComplete")
@@ -2928,9 +2934,14 @@ function SystemDetailPage() {
 
   const handleToggleFullUpgrade = async () => {
     const fullUpgrade = !fullUpgradeEnabled;
-    // The new mode preselects other packages, so what is checked now is kept as the user's choice.
+    // The new mode preselects other packages, so what is checked now is kept as the user's choice,
+    // also for the package managers that this upgrade does not cover.
     setPackageChoices((current) =>
-      addPackageChoices(current, getPreselectedPackageNames(updates, fullUpgrade), selectedAvailablePackageNames));
+      addPackageChoices(
+        current,
+        getPreselectedPackageNames(updates, fullUpgrade),
+        applyPackageChoices(getPreselectedPackageNames(updates, preselectsFullUpgrade), updates, current),
+      ));
     const failures = await updateUpgradeMode.mutateAsync({ systemIds: [systemId], fullUpgrade });
     for (const { message } of failures) addToast(message, "danger");
   };
@@ -2968,7 +2979,7 @@ function SystemDetailPage() {
           d.status === "failed" ? "danger" : d.status === "warning" || d.status === "cancelled" ? "info" : "success"
         ),
       onError: (err: Error) => addToast(err.message, "danger"),
-    });
+    }, { pkgManager: updateManager ?? undefined });
   };
 
   const handleReboot = () => {
@@ -3555,7 +3566,7 @@ function SystemDetailPage() {
         updates={updates}
         search={updateSearch}
         onSearchChange={setUpdateSearch}
-        managers={activeManagers}
+        managers={updateManagers}
         manager={updateManager}
         onManagerChange={setSelectedUpdateManager}
         onTogglePackage={handleTogglePackageSelection}
@@ -3631,7 +3642,9 @@ function SystemDetailPage() {
         onConfirm={isDefaultSelection ? handleUpgradeAll : handleUpgradeSelected}
         title={t("pages.systemDetail.upgradePackages")}
         message={upgradeConfirmMessage}
-        confirmLabel={t("pages.systemDetail.upgrade")}
+        confirmLabel={updateManager === null
+          ? t("pages.systemDetail.upgrade")
+          : t("pages.dashboard.upgradeManagerOnly", { manager: updateManager })}
         confirmDisabled={!hasSelectedPackages || updateUpgradeMode.isPending}
         loading={upgrading}
       >

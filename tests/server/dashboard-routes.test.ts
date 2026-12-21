@@ -296,6 +296,7 @@ describe("dashboard routes", () => {
     expect(systemsBody.systems[0].updateCount).toBe(2);
     expect(systemsBody.systems[0].securityCount).toBe(1);
     expect(systemsBody.systems[0].keptBackCount).toBe(1);
+    expect(systemsBody.systems[0].updateCountsByManager).toEqual({ apt: 2 });
   });
 
   test("includes host key status, jump host chain and package issue count in dashboard systems", async () => {
@@ -394,6 +395,7 @@ describe("dashboard routes", () => {
     expect(systemsBody.systems[0].updateCount).toBe(1);
     expect(systemsBody.systems[0].securityCount).toBe(0);
     expect(systemsBody.systems[0].keptBackCount).toBe(0);
+    expect(systemsBody.systems[0].updateCountsByManager).toEqual({ apt: 1 });
   });
 
   test("exposes lastCheck and counts failed checks separately from up to date", async () => {

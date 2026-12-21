@@ -261,7 +261,10 @@ describe("AvailableUpdatesSection", () => {
     expect(dnf).toMatch(/aria-pressed="true"[^>]*>dnf<span[^>]*>1</);
     expect(dnf).toContain('aria-label="Select bash"');
     expect(dnf).not.toContain('aria-label="Select curl"');
-    expect(dnf).toContain("Selected packages outside the current results: 1");
+    // The manager limits the upgrade too, so nothing selected is left out of view.
+    expect(dnf).not.toContain("Selected packages outside the current results");
+    expect(renderSection("missing", ["curl"], updates, false, "apt"))
+      .toContain("Selected packages outside the current results: 1");
 
     // Search and manager combine; managers without a match stay available.
     const combined = renderSection("curl", [], updates, false, "dnf");

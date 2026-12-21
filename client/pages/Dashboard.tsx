@@ -11,7 +11,9 @@ import { GroupScriptsDialog } from "../components/dashboard/GroupScriptsModal";
 import { MaintenanceModal, type MaintenanceKind } from "../components/dashboard/MaintenanceModal";
 import { getGroupSelectionState, SystemGroupHeading, type DialogSystemGroup } from "../components/dashboard/SystemGroupHeading";
 import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
-import { UpgradeSystemRow, type UpgradeSelection } from "../components/dashboard/UpgradeSystemRow";
+import { ManagerFilter } from "../components/systems/ManagerFilter";
+import { addToManagerCount, getManagerCount, type ManagerCounts } from "../../shared/manager-counts";
+import { countAvailableUpdates, countUpdatesInRun, getExcludedInRun, selectAllInRun, UpgradeSystemRow, type UpgradeSelection } from "../components/dashboard/UpgradeSystemRow";
 import { FullUpgradeToggle } from "../components/FullUpgradeToggle";
 import { RefreshButton } from "../components/RefreshButton";
 import { UpgradeMenuButton } from "../components/UpgradeMenuButton";
@@ -30,6 +32,7 @@ import {
   type MaintenanceTarget,
 } from "../lib/updates";
 import {
+  useAvailableUpdates,
   useCreateDashboardGroup,
   useDashboardGroups,
   useDeleteDashboardGroup,
@@ -176,6 +179,18 @@ export function canToggleUpgradePreset(
   system: Pick<System, "updateCount">,
 ): boolean {
   return system.updateCount > 0;
+}
+
+export function sumUpdateCountsByManager(
+  systems: Array<Pick<System, "updateCountsByManager">>,
+): ManagerCounts {
+  const totals: ManagerCounts = {};
+  for (const { updateCountsByManager = {} } of systems) {
+    for (const [manager, count] of Object.entries(updateCountsByManager)) {
+      addToManagerCount(totals, manager, count);
+    }
+  }
+  return totals;
 }
 
 export function isUpgradeAllSubmitDisabled(selectedSystemsCount: number, busy: boolean): boolean {
@@ -419,6 +434,9 @@ export default function Dashboard() {
   const [excludedPackages, setExcludedPackages] = useState<Record<number, ExcludedPackage[]>>({});
   // Systems whose updates the upgrade dialog shows. Every system is collapsed when it opens.
   const [expandedUpgradeSystemIds, setExpandedUpgradeSystemIds] = useState<number[]>([]);
+  // Limits the next run to one package manager, on every system or on single ones.
+  const [upgradeManager, setUpgradeManager] = useState<string | null>(null);
+  const [systemUpgradeManagers, setSystemUpgradeManagers] = useState<Record<number, string | null>>({});
   const [fullUpgradeSelections, setFullUpgradeSelections] = useState<Record<number, boolean>>({});
   const [upgradeModalSystems, setUpgradeModalSystems] = useState<System[]>([]);
   const [upgradeScope, setUpgradeScope] = useState<UpgradeScope | null>(null);
@@ -589,13 +607,32 @@ export default function Dashboard() {
   const defaultSelectedSystemIds = orderedModalCandidateSystems
     .filter(isPreselectedForUpgradeAll)
     .map((s) => s.id);
-  const selectedSystems = modalSystems.filter(
-    (s) => selectedSystemIds.includes(s.id) && s.updateCount > 0,
+  const getSystemUpgradeManager = (systemId: number): string | null =>
+    upgradeManager ?? systemUpgradeManagers[systemId] ?? null;
+  const getUpgradeSelection = (system: System): UpgradeSelection => ({
+    isSelected: isUpgradePresetSelected(system, selectedSystemIds),
+    excluded: excludedPackages[system.id] ?? [],
+  });
+  const availableUpdates = useAvailableUpdates(
+    modalSystems.filter((system) => excludedPackages[system.id]?.length).map((system) => system.id),
   );
-  const selectedUpdateCount = selectedSystems.reduce(
-    (sum, s) => sum + Math.max(0, s.updateCount - (excludedPackages[s.id]?.length ?? 0)),
-    0,
-  );
+  const countSystemUpdatesInRun = (system: System): number =>
+    countUpdatesInRun(
+      system,
+      getUpgradeSelection(system),
+      getSystemUpgradeManager(system.id),
+      fullUpgradeSelections[system.id] ?? false,
+      availableUpdates.get(system.id),
+    );
+  const selectedSystems = modalSystems.filter((system) => countSystemUpdatesInRun(system) > 0);
+  const selectedUpdateCount = selectedSystems.reduce((sum, system) => sum + countSystemUpdatesInRun(system), 0);
+  const upgradeCountsByManager = sumUpdateCountsByManager(modalSystems);
+  // The chosen manager stays, also when its last update is gone: the run must not
+  // extend to the other managers by itself.
+  const upgradeManagers = [...new Set([...Object.keys(upgradeCountsByManager), ...(upgradeManager ? [upgradeManager] : [])])];
+  const listedModalSystems = upgradeManager === null
+    ? modalSystems
+    : modalSystems.filter((system) => getManagerCount(system.updateCountsByManager, upgradeManager) > 0);
   const knownGroupIds = new Set(dashboardGroups.map((group) => group.id));
 
   /** Groups systems for a dialog, in the order their priorities give. */
@@ -648,7 +685,7 @@ export default function Dashboard() {
       )
       .filter((group) => group.systems.length > 0);
   };
-  const orderedGroupsForModal = showUpgradeConfirm ? groupSystemsForDialog(modalSystems) : [];
+  const orderedGroupsForModal = showUpgradeConfirm ? groupSystemsForDialog(listedModalSystems) : [];
 
   const openUpgradeConfirm = (scope: UpgradeScope | null = null) => {
     const candidates = orderedModalCandidateSystems.filter((system) =>
@@ -659,6 +696,8 @@ export default function Dashboard() {
     setSelectedSystemIds(defaultSelectedSystemIds.filter((id) => candidateIds.has(id)));
     setExcludedPackages({});
     setExpandedUpgradeSystemIds([]);
+    setUpgradeManager(null);
+    setSystemUpgradeManagers({});
     setUpgradeModalSystems(candidates);
     setFullUpgradeSelections(Object.fromEntries(
       candidates.map((s) => [s.id, isDefaultFullUpgradeEnabled(s)])
@@ -672,6 +711,8 @@ export default function Dashboard() {
     setSelectedSystemIds([]);
     setExcludedPackages({});
     setExpandedUpgradeSystemIds([]);
+    setUpgradeManager(null);
+    setSystemUpgradeManagers({});
     setUpgradeModalSystems([]);
     setFullUpgradeSelections({});
   };
@@ -684,7 +725,7 @@ export default function Dashboard() {
     setExcludedPackages((current) => ({ ...current, [systemId]: excluded }));
   };
 
-  const allUpgradeSystemsExpanded = modalSystems.every((system) => expandedUpgradeSystemIds.includes(system.id));
+  const allUpgradeSystemsExpanded = listedModalSystems.every((system) => expandedUpgradeSystemIds.includes(system.id));
 
   const toggleUpgradeSystemExpanded = (systemId: number) => {
     setExpandedUpgradeSystemIds((current) =>
@@ -694,12 +735,28 @@ export default function Dashboard() {
     );
   };
 
-  const toggleGroupSelection = (systemIds: number[]) => {
-    const isSelected = getGroupSelectionState(systemIds, selectedSystemIds, excludedPackages) !== "all";
-    for (const id of systemIds) changeSystemSelection(id, { isSelected, excluded: [] });
+  const getUpgradeGroupState = (groupSystems: System[]) =>
+    getGroupSelectionState(
+      groupSystems.map((system) => system.id),
+      selectedSystems.map((system) => system.id),
+      Object.fromEntries(groupSystems
+        .filter((system) =>
+          countSystemUpdatesInRun(system) < countAvailableUpdates(system, getSystemUpgradeManager(system.id)))
+        .map(({ id }) => [id, excludedPackages[id] ?? []])),
+    );
+
+  const toggleGroupSelection = (groupSystems: System[]) => {
+    const isSelected = getUpgradeGroupState(groupSystems) !== "all";
+    for (const system of groupSystems) {
+      changeSystemSelection(system.id, isSelected
+        ? selectAllInRun(getUpgradeSelection(system), getSystemUpgradeManager(system.id))
+        : { isSelected: false, excluded: [] });
+    }
   };
 
-  const fullUpgradeSystemIds = modalSystems.filter(supportsDefaultUpgradeModeOverride).map((system) => system.id);
+  const fullUpgradeSystemIds = listedModalSystems
+    .filter((system) => supportsDefaultUpgradeModeOverride(system, getSystemUpgradeManager(system.id)))
+   .map((system) => system.id);
   const allFullUpgradeState = getFullUpgradeState(fullUpgradeSystemIds, fullUpgradeSelections);
 
   /** Shows the new mode at once, and takes it back for the systems it could not be saved for. */
@@ -807,17 +864,10 @@ export default function Dashboard() {
   };
 
   const handleUpgradeAll = () => {
-    const systemsToUpgrade = modalSystems
-      .map((system) => latestSystemsById.get(system.id) ?? system)
-      .filter((system) =>
-        selectedSystemIds.includes(system.id) &&
-        system.updateCount > 0 &&
-        isUpgradeAllEligible(system, isUpgrading(system.id))
-      );
+    const systemsToUpgrade = selectedSystems;
     if (systemsToUpgrade.length === 0) return;
 
     const fullUpgradeBySystemId = fullUpgradeSelections;
-    const excludedBySystemId = excludedPackages;
     closeUpgradeConfirm();
     const items = systemsToUpgrade.map((s) => {
       const canOverrideMode = supportsDefaultUpgradeModeOverride(s);
@@ -826,10 +876,13 @@ export default function Dashboard() {
         : fullUpgradeBySystemId[s.id]
           ? "aggressive" as const
           : "standard" as const;
+      const pkgManager = getSystemUpgradeManager(s.id);
+      const excluded = getExcludedInRun(excludedPackages[s.id] ?? [], pkgManager);
       return {
         systemId: s.id,
         defaultUpgradeModeOverride,
-        ...(excludedBySystemId[s.id]?.length ? { excludedPackages: excludedBySystemId[s.id] } : {}),
+        ...(excluded.length ? { excludedPackages: excluded } : {}),
+        ...(pkgManager ? { pkgManager } : {}),
       };
     });
     upgradeAllBatch.mutate({ items }, {
@@ -1139,11 +1192,11 @@ export default function Dashboard() {
                 onToggle={() => void saveFullUpgrade(fullUpgradeSystemIds, allFullUpgradeState !== true)}
               />
             )}
-            {modalSystems.length > 1 && (
+            {listedModalSystems.length > 1 && (
               <button
                 type="button"
                 onClick={() =>
-                  setExpandedUpgradeSystemIds(allUpgradeSystemsExpanded ? [] : modalSystems.map((system) => system.id))
+                  setExpandedUpgradeSystemIds(allUpgradeSystemsExpanded ? [] : listedModalSystems.map((system) => system.id))
                 }
                 className="dashboard-tool shrink-0"
               >
@@ -1160,6 +1213,16 @@ export default function Dashboard() {
             )}
           </div>
         </div>
+        {upgradeManagers.length > 1 && (
+          <div className="mb-4">
+            <ManagerFilter
+              managers={upgradeManagers}
+              counts={upgradeCountsByManager}
+              value={upgradeManager}
+              onChange={setUpgradeManager}
+            />
+          </div>
+        )}
         {modalSystems.length > 0 ? (
           <div className="mb-4">
             {orderedGroupsForModal.length === 0 ? (
@@ -1177,28 +1240,24 @@ export default function Dashboard() {
                       name={group.name}
                       systemCount={group.systems.length}
                       priority={{ value: group.updatePriority, help: t("pages.dashboard.upgradePriorityHelp") }}
-                      selectionState={getGroupSelectionState(
-                        group.systems.map((system) => system.id),
-                        selectedSystemIds,
-                        excludedPackages,
-                      )}
-                      onToggleSelection={() =>
-                        toggleGroupSelection(group.systems.map((system) => system.id))
-                      }
+                      selectionState={getUpgradeGroupState(group.systems)}
+                      onToggleSelection={() => toggleGroupSelection(group.systems)}
                     />
                     <ul className="min-h-6 space-y-2">
                       {group.systems.map((s) => (
                         <UpgradeSystemRow
                           key={s.id}
                           system={s}
+                          manager={getSystemUpgradeManager(s.id)}
+                          onManagerChange={upgradeManager === null
+                            ? (manager) => setSystemUpgradeManagers((current) => ({ ...current, [s.id]: manager }))
+                            : undefined}
                           expanded={expandedUpgradeSystemIds.includes(s.id)}
                           onToggleExpanded={() => toggleUpgradeSystemExpanded(s.id)}
-                          selection={{
-                            isSelected: isUpgradePresetSelected(s, selectedSystemIds),
-                            excluded: excludedPackages[s.id] ?? [],
-                          }}
+                          selection={getUpgradeSelection(s)}
+                          updatesInRun={countSystemUpdatesInRun(s)}
                           onSelectionChange={(selection) => changeSystemSelection(s.id, selection)}
-                          canOverrideMode={supportsDefaultUpgradeModeOverride(s)}
+                          canOverrideMode={supportsDefaultUpgradeModeOverride(s, getSystemUpgradeManager(s.id))}
                           fullUpgradeEnabled={fullUpgradeSelections[s.id] ?? false}
                           fullUpgradeSaving={
                             updateSystemUpgradeMode.isPending &&
@@ -1235,7 +1294,9 @@ export default function Dashboard() {
             disabled={isUpgradeAllSubmitDisabled(selectedSystems.length, upgradeAllBatch.isPending)}
             className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm text-white transition-colors hover:bg-blue-700 disabled:opacity-50 sm:w-auto"
           >
-            {t("pages.systemDetail.upgrade")}
+            {upgradeManager === null
+              ? t("pages.systemDetail.upgrade")
+              : t("pages.dashboard.upgradeManagerOnly", { manager: upgradeManager })}
           </button>
         </div>
       </Modal>

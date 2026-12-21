@@ -25,6 +25,8 @@ interface UpgradeCallbacks {
 }
 
 interface UpgradeAllOptions {
+  /** Upgrades only the packages of this manager. */
+  pkgManager?: string;
   defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
 }
 
@@ -43,7 +45,8 @@ interface UpgradeContextType {
   upgradePackages: (
     systemId: number,
     packageNames: string[],
-    callbacks?: UpgradeCallbacks
+    callbacks?: UpgradeCallbacks,
+    options?: Pick<UpgradeAllOptions, "pkgManager">
   ) => void;
   isUpgrading: (systemId: number) => boolean;
   removeUpgrading: (systemId: number) => void;
@@ -97,6 +100,7 @@ export function UpgradeProvider({ children }: { children: ReactNode }) {
         const data = await upgradeAllMutation.mutateAsync({
           systemId,
           defaultUpgradeModeOverride: options?.defaultUpgradeModeOverride,
+          pkgManager: options?.pkgManager,
         });
         removeUpgrading(systemId);
         resolvedCallbacks?.onSuccess?.(data);
@@ -134,7 +138,12 @@ export function UpgradeProvider({ children }: { children: ReactNode }) {
   );
 
   const upgradePackages = useCallback(
-    (systemId: number, packageNames: string[], callbacks?: UpgradeCallbacks) => {
+    (
+      systemId: number,
+      packageNames: string[],
+      callbacks?: UpgradeCallbacks,
+      options?: Pick<UpgradeAllOptions, "pkgManager">
+    ) => {
       const normalizedPackageNames = Array.from(new Set(packageNames));
       addUpgrading(systemId, {
         type: "package",
@@ -143,7 +152,7 @@ export function UpgradeProvider({ children }: { children: ReactNode }) {
         addedAt: Date.now(),
       });
       upgradePackagesMutation.mutate(
-        { systemId, packageNames: normalizedPackageNames },
+        { systemId, packageNames: normalizedPackageNames, pkgManager: options?.pkgManager },
         {
           onSuccess: (data) => {
             removeUpgrading(systemId);

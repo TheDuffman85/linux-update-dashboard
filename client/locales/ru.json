@@ -550,6 +550,7 @@
   "pages.dashboard.systemUpgradePriorityHelp": "Внутри этой группы сначала обновляются системы с меньшими номерами. Системы с одинаковым приоритетом обновляются параллельно.",
   "pages.dashboard.upgradeQueuedForCountSystemlabel": "Обновление поставлено в очередь для {count} {systemLabel}",
   "pages.dashboard.upgradeSystems": "Обновить системы",
+  "pages.dashboard.upgradeManagerOnly": "Обновить только {manager}",
   "pages.dashboard.upgradeGroupName": "Обновить группу: {name}",
   "pages.dashboard.upgradeSystemsInName": "Обновить системы в {name}",
   "pages.dashboard.selectAllSystemsInName": "Выбрать все системы в {name}",

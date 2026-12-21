@@ -550,6 +550,7 @@
   "pages.dashboard.systemUpgradePriorityHelp": "इस समूह में कम संख्या वाले सिस्टम पहले अपग्रेड होते हैं। समान प्राथमिकता वाले सिस्टम समानांतर में अपग्रेड होते हैं।",
   "pages.dashboard.upgradeQueuedForCountSystemlabel": "{count} {systemLabel} के लिए अपग्रेड कतार में डाला गया",
   "pages.dashboard.upgradeSystems": "सिस्टम अपग्रेड करें",
+  "pages.dashboard.upgradeManagerOnly": "केवल {manager} अपग्रेड करें",
   "pages.dashboard.upgradeGroupName": "समूह अपग्रेड करें: {name}",
   "pages.dashboard.upgradeSystemsInName": "{name} में सिस्टम अपग्रेड करें",
   "pages.dashboard.selectAllSystemsInName": "{name} में सभी सिस्टम चुनें",

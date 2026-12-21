@@ -2575,12 +2575,14 @@ export function listSystemsWithUpdateCounts() {
       updateCount: 0,
       securityCount: 0,
       keptBackCount: 0,
+      updateCountsByManager: {},
     };
     return {
       ...s,
       updateCount: result.updateCount,
       securityCount: result.securityCount,
       keptBackCount: result.keptBackCount,
+      updateCountsByManager: result.updateCountsByManager,
     };
   });
 }
@@ -2596,12 +2598,14 @@ export function listVisibleSystemsWithUpdateCounts() {
       updateCount: 0,
       securityCount: 0,
       keptBackCount: 0,
+      updateCountsByManager: {},
     };
     return {
       ...s,
       updateCount: result.updateCount,
       securityCount: result.securityCount,
       keptBackCount: result.keptBackCount,
+      updateCountsByManager: result.updateCountsByManager,
     };
   });
 }

@@ -550,6 +550,7 @@
   "pages.dashboard.systemUpgradePriorityHelp": "このグループ内では数値が小さいシステムから先にアップグレードします。同じ優先度のシステムは並列にアップグレードします。",
   "pages.dashboard.upgradeQueuedForCountSystemlabel": "{count} 件の {systemLabel} のアップグレードをキューに追加しました",
   "pages.dashboard.upgradeSystems": "システムをアップグレード",
+  "pages.dashboard.upgradeManagerOnly": "{manager} のみアップグレード",
   "pages.dashboard.upgradeGroupName": "グループをアップグレード: {name}",
   "pages.dashboard.upgradeSystemsInName": "{name} のシステムをアップグレード",
   "pages.dashboard.selectAllSystemsInName": "{name} のすべてのシステムを選択",

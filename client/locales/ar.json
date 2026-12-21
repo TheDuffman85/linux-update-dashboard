@@ -550,6 +550,7 @@
   "pages.dashboard.systemUpgradePriorityHelp": "تتم ترقية الأنظمة ذات الأرقام الأقل أولاً داخل هذه المجموعة. تتم ترقية الأنظمة ذات الأولوية نفسها بالتوازي.",
   "pages.dashboard.upgradeQueuedForCountSystemlabel": "تمت جدولة الترقية لـ {count} {systemLabel}",
   "pages.dashboard.upgradeSystems": "ترقية الأنظمة",
+  "pages.dashboard.upgradeManagerOnly": "ترقية {manager} فقط",
   "pages.dashboard.upgradeGroupName": "ترقية المجموعة: {name}",
   "pages.dashboard.upgradeSystemsInName": "ترقية الأنظمة في {name}",
   "pages.dashboard.selectAllSystemsInName": "تحديد جميع الأنظمة في {name}",
