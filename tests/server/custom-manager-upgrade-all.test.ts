@@ -10,12 +10,13 @@ import {
   credentials, hiddenUpdates, systems, updateCache, updateHistory, upgradeBatches, upgradeBatchItems,
 } from "../../server/db/schema";
 import { getEncryptor, initEncryptor } from "../../server/security";
-import { EXIT_MONITORING_LOST, getSSHManager, initSSHManager } from "../../server/ssh/connection";
+import { EXIT_FILES_GONE, EXIT_MONITORING_LOST, getSSHManager, initSSHManager } from "../../server/ssh/connection";
 import { OperationCancelledError } from "../../server/services/active-operation-store";
 import { importCustomPackageManagerBundle } from "../../server/services/script-service";
 import { createSystem } from "../../server/services/system-service";
 import { applyFullUpgradeAll, applyUpgradeAll, applyUpgradePackages, getUpgradeAllCommandSnapshot } from "../../server/services/update-service";
 import { createUpgradeBatch, getUpgradeBatchResults, runUpgradeBatches, waitForUpgradeBatch } from "../../server/services/upgrade-batch-service";
+import { SYSTEM_INFO_OUTPUT } from "../helpers/script-harness";
 
 const COMMANDS = {
   check_updates: "dockcheck list",
@@ -27,12 +28,12 @@ function importDockcheck(...operations: Array<keyof typeof COMMANDS>) {
   importDockcheckScripts(operations.map((operation) => ({ operation, commands: [COMMANDS[operation]] })));
 }
 
-function importDockcheckScripts(scripts: Array<{ operation: string; commands: string[]; outputRules?: OutputRule[] }>) {
+function importDockcheckScripts(scripts: Array<{ operation: string; commands: string[]; outputRules?: OutputRule[]; updateRegex?: string }>) {
   importCustomPackageManagerBundle({
     format: "ludash.custom-package-manager.v1",
     exportedAt: "2026-12-21T00:00:00.000Z",
     packageManager: { name: "dockcheck", label: "Dockcheck", parserConfig: null, configEntries: [] },
-    scripts: scripts.map(({ operation, commands, outputRules }) => ({
+    scripts: scripts.map(({ operation, commands, outputRules, updateRegex }) => ({
       name: `Dockcheck ${operation}`,
       description: "",
       type: "package_manager",
@@ -41,10 +42,29 @@ function importDockcheckScripts(scripts: Array<{ operation: string; commands: st
       isDefault: true,
       steps: commands.map((command) => ({ label: operation, command })),
       ...(outputRules ? { outputRules } : {}),
-      parserConfig: null,
+      parserConfig: updateRegex ? { updateRegex } : null,
       systemInfoConfig: null,
       sourceScriptId: null,
     })),
+  });
+}
+
+/** Its check for updates succeeds with `available`. The scan for services to restart fails if it is on. */
+function importCheckableDockcheck(available: string) {
+  importDockcheckScripts([
+    {
+      operation: "check_updates",
+      commands: [COMMANDS.check_updates],
+      updateRegex: "^(?<packageName>\\S+) (?<currentVersion>\\S+) (?<newVersion>\\S+)$",
+    },
+    { operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] },
+  ]);
+  (getSSHManager() as any).runCommand = async (_conn: unknown, command: string) => ({
+    stdout: command.includes(COMMANDS.check_updates)
+      ? available
+      : command.includes("===RESTART_SERVICES===") ? "" : SYSTEM_INFO_OUTPUT,
+    stderr: "",
+    exitCode: 0,
   });
 }
 
@@ -391,6 +411,21 @@ describe("upgrading everything with a custom package manager", () => {
       ]);
     });
 
+    test.each([
+      ["everything", applyAll],
+      ["selected packages", applySelected],
+    ])("upgrading %s checks for updates when reconnecting did not", async (_label, apply) => {
+      importCheckableDockcheck("");
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["radarr", "sonarr"]);
+      respond = (command) => command.includes("sonarr") ? lost : { exitCode: 0 };
+
+      await runWithTimers(apply(systemId), 60_000);
+
+      expect(commands).toHaveLength(2);
+      expect(getDb().select().from(updateCache).all()).toEqual([]);
+    });
+
     test("a failure of the interrupted command still fails the upgrade", async () => {
       importDockcheck("upgrade_selected");
       const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
@@ -459,40 +494,56 @@ describe("upgrading everything with a custom package manager", () => {
   });
 
   describe("after a dashboard restart", () => {
-    /** Runs a batch, then restarts from how the database was while the matching command ran. */
-    async function restartDuring(systemId: number, isCurrent: (command: string) => boolean): Promise<number> {
-      const { batchId } = createUpgradeBatch([{ systemId }], { autoRun: false });
-      const respondBefore = respond;
-      let state: { items: BatchItem[]; history: HistoryRow[]; updates: Array<typeof updateCache.$inferSelect> } | undefined;
-      respond = (command) => {
-        if (!state && isCurrent(command)) {
-          state = {
-            items: getDb().select().from(upgradeBatchItems).all(),
-            history: getDb().select().from(updateHistory).all(),
-            updates: getDb().select().from(updateCache).all(),
-          };
-        }
-        return respondBefore(command);
-      };
-      await waitForUpgradeBatch(batchId);
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
 
+    const takeSnapshot = () => ({
+      items: getDb().select().from(upgradeBatchItems).all(),
+      history: getDb().select().from(updateHistory).all(),
+      updates: getDb().select().from(updateCache).all(),
+    });
+
+    /** Restarts the dashboard from how the database was, and runs the batch to its end. */
+    async function restartFrom(batchId: number, state: ReturnType<typeof takeSnapshot>): Promise<void> {
       const db = getDb();
       db.delete(upgradeBatchItems).run();
       db.delete(updateHistory).run();
       db.delete(updateCache).run();
-      db.insert(updateCache).values(state!.updates).run();
-      db.insert(updateHistory).values(state!.history).run();
-      db.insert(upgradeBatchItems).values(state!.items).run();
+      if (state.updates.length) db.insert(updateCache).values(state.updates).run();
+      db.insert(updateHistory).values(state.history).run();
+      db.insert(upgradeBatchItems).values(state.items).run();
       db.update(upgradeBatches).set({ status: "running", completedAt: null }).where(eq(upgradeBatches.id, batchId)).run();
       closeDatabase();
       initDatabase(join(tempDir, "dashboard.db"));
-      respond = respondBefore;
       commands = [];
 
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const running = runUpgradeBatches();
       await vi.advanceTimersByTimeAsync(60_000);
       await running;
+    }
+
+    /** Runs a batch, then restarts from how the database was while the matching command ran. */
+    async function restartDuring(
+      systemId: number,
+      isCurrent: (command: string) => boolean,
+      edit?: (state: ReturnType<typeof takeSnapshot>) => void,
+    ): Promise<number> {
+      const { batchId } = createUpgradeBatch([{ systemId }], { autoRun: false });
+      const respondBefore = respond;
+      let state: ReturnType<typeof takeSnapshot> | undefined;
+      respond = (command) => {
+        const response = respondBefore(command);
+        if (!state && isCurrent(command)) state = takeSnapshot();
+        return response;
+      };
+      const running = waitForUpgradeBatch(batchId);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await running;
+
+      respond = respondBefore;
+      edit?.(state!);
+      await restartFrom(batchId, state!);
       return batchId;
     }
 
@@ -543,6 +594,92 @@ describe("upgrading everything with a custom package manager", () => {
       expect(entries[0]).toMatchObject({ status: "failed", error: expect.stringContaining("bazarr: ") });
       expect(entries[0].command).toContain("bazarr, radarr, sonarr");
       expect(getPackageSteps(entries[0])).toEqual([["bazarr", "failed"], ["radarr", "success"], ["sonarr", "success"]]);
+    });
+
+    test("a second restart still follows the command that was running", async () => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["bazarr", "radarr", "sonarr"]);
+      const resumed: unknown[] = [];
+      let state: ReturnType<typeof takeSnapshot> | undefined;
+      (getSSHManager() as any).resumePersistentCommand = async (_conn: unknown, info: unknown) => {
+        resumed.push(info);
+        state ??= takeSnapshot();
+        return { stdout: "updated", stderr: "", exitCode: 0 };
+      };
+      const batchId = await restartDuring(systemId, (command) => command.includes("radarr"));
+
+      await restartFrom(batchId, state!);
+
+      expect(resumed).toEqual([PERSISTENT_INFO, PERSISTENT_INFO]);
+      expect(commands).toEqual(["dockcheck upgrade sonarr"]);
+      const entries = getUpgradeHistory(systemId);
+      expect(entries).toHaveLength(1);
+      expect(getPackageSteps(entries[0])).toEqual([["bazarr", "success"], ["radarr", "success"], ["sonarr", "success"]]);
+    });
+
+    test("follows the interrupted manager and then only those after it, whatever the cache lists now", async () => {
+      importDockcheck("upgrade_all");
+      const systemId = addSystem("Docker host", "127.0.0.1", ["snap", "dockcheck", "flatpak"]);
+      addUpdates(systemId, ["core22"], "snap");
+      addUpdates(systemId, ["radarr"]);
+      addUpdates(systemId, ["org.example.App"], "flatpak");
+      const order: string[] = [];
+      respond = (command) => {
+        order.push(["snap", "dockcheck", "flatpak"].find((manager) => command.includes(manager))!);
+        return { exitCode: 0 };
+      };
+      let resumes = 0;
+      (getSSHManager() as any).resumePersistentCommand = async () => {
+        resumes++;
+        return { stdout: "updated", stderr: "", exitCode: 0 };
+      };
+
+      // A check after a reconnection found nothing left for the manager that runs.
+      let finished: string[] = [];
+      const batchId = await restartDuring(systemId, (command) => command.includes("dockcheck"), (state) => {
+        finished = order.slice(0, order.indexOf("dockcheck"));
+        order.length = 0;
+        state.updates = state.updates.filter((update) => update.pkgManager !== "dockcheck");
+      });
+
+      expect(resumes).toBe(1);
+      expect([...finished, "dockcheck", ...order].sort()).toEqual(["dockcheck", "flatpak", "snap"]);
+      expect(getUpgradeHistory(systemId).map((entry) => [entry.pkgManager, entry.status]).sort()).toEqual([
+        ["dockcheck", "success"], ["flatpak", "success"], ["snap", "success"],
+      ]);
+      expect(getUpgradeBatchResults(batchId)).toMatchObject([{ systemId, status: "success" }]);
+    });
+
+    test("a failed scan of the check after a reconnection does not count as a failed upgrade", async () => {
+      importCheckableDockcheck("radarr 1.0 1.1\nsonarr 1.0 1.1\n");
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      getDb().update(systems).set({ serviceRestartEnabled: 1 }).where(eq(systems.id, systemId)).run();
+      addUpdates(systemId, ["bazarr", "radarr", "sonarr"]);
+      const countsBefore: Array<number | null | undefined> = [];
+      respond = (command) => {
+        if (command.includes("bazarr")) return { exitCode: EXIT_MONITORING_LOST, persistentInfo: PERSISTENT_INFO };
+        if (command.includes("sonarr")) countsBefore.push(getDb().select().from(upgradeBatchItems).get()?.preUpgradeUpdateCount);
+        return { exitCode: 0 };
+      };
+      let resumes = 0;
+      (getSSHManager() as any).resumePersistentCommand = async () => resumes++ === 0
+        ? { stdout: "", stderr: "", exitCode: EXIT_FILES_GONE }
+        : { stdout: "updated", stderr: "", exitCode: 0 };
+
+      const batchId = await restartDuring(systemId, (command) => command.includes("radarr"));
+
+      expect(commands).toEqual(["dockcheck upgrade sonarr"]);
+      const [entry] = getUpgradeHistory(systemId);
+      const steps = JSON.parse(entry.steps!) as Array<{ label: string | null; status: string }>;
+      // The entry still shows the scan.
+      expect(steps).toContainEqual(expect.objectContaining({ label: "Find services that need a restart", status: "failed" }));
+      expect(entry.status).toBe("warning");
+      expect(entry.error ?? "").not.toContain("RESTART_SERVICES");
+      expect(getPackageSteps(entry)).toEqual([["bazarr", "warning"], ["radarr", "success"], ["sonarr", "success"]]);
+      expect(getUpgradeBatchResults(batchId)).toMatchObject([{ systemId, status: "warning" }]);
+      // Of the two updates the check left, only radarr was upgraded since. Without and with the restart.
+      expect(countsBefore).toEqual([1, 1]);
     });
   });
 

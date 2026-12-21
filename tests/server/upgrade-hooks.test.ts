@@ -513,7 +513,7 @@ describe("pre- and post-upgrade scripts", () => {
     const result = await running;
 
     expect(result).toMatchObject({ success: true, warning: true });
-    expect(harness.events).toEqual(["pre", "upgrade:apt", "post"]);
+    expect(harness.events).toEqual(["pre", "upgrade:apt", "post", "recheck"]);
     expect(isPending(systemId)).toBe(false);
   });
 
@@ -650,7 +650,7 @@ describe("pre- and post-upgrade scripts", () => {
     const result = await running;
 
     expect(result).toMatchObject({ success: true, warning: true });
-    expect(harness.events).toEqual(["pre", "upgrade:apt", "resume:1", "resume:2", "post"]);
+    expect(harness.events).toEqual(["pre", "upgrade:apt", "resume:1", "resume:2", "post", "recheck"]);
     expect(isPending(systemId)).toBe(false);
   });
 

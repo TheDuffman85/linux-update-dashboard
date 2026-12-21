@@ -113,6 +113,24 @@ export interface UpgradeProgress {
   outputs: string[];
   /** For a script that runs once for each package: the current one and those after it. */
   packages?: string[];
+  /** How the current manager's commands before this one went. */
+  finishedRuns?: FinishedRuns;
+  /** The managers after the current one. A check after a reconnection can change what the update cache lists. */
+  remainingManagers?: string[];
+}
+
+/**
+ * Kept apart from the activity steps, which also show what a check after a reconnection
+ * ran, such as the scan for services to restart. Those say nothing about the upgrade.
+ */
+interface FinishedRuns {
+  failed: boolean;
+  warning: boolean;
+  errors: string[];
+  outputs: string[];
+  stdouts: string[];
+  /** How many upgrades the update cache does not reflect yet. */
+  upgradedSinceCheck: number;
 }
 
 /** An available update that an upgrade of everything leaves out. */
@@ -374,6 +392,8 @@ interface ReconnectionResult {
   persistentInfo?: PersistentCommandInfo;
   /** What the check that inferred the result after a reboot ran to prepare, such as system info. */
   recheckSteps?: ActivityStep[];
+  /** That check succeeded, so the update cache reflects the upgrade. */
+  rechecked?: boolean;
 }
 
 export type ActivityStepStatus = "success" | "warning" | "failed" | "started" | "cancelled";
@@ -1214,6 +1234,7 @@ async function attemptReconnection(
           stderr: success ? "" : message,
           serverRebooted: true,
           recheckSteps,
+          rechecked: true,
         };
       }
 
@@ -3118,8 +3139,8 @@ interface ManagerUpgradeResult {
   success: boolean;
   /** An output rule asked for attention, or the connection was lost for a while. */
   warning: boolean;
-  /** The last command's result came from reconnecting, which checks for updates itself if needed. */
-  reconnected: boolean;
+  /** Reconnecting checked for updates after the last command, so no other check is needed. */
+  rechecked: boolean;
   /** The last command may still be running on the host, so nothing else may be started. */
   stateUnknown: boolean;
   output: string;
@@ -3149,7 +3170,8 @@ async function runManagerUpgrade(args: {
   closeConnection: () => void;
   /** The first command is already running on the host. */
   resume?: QueuedUpgradeResumeState;
-  onRunStarted?: (index: number, preUpgradeUpdateCount: number) => void;
+  /** Not called for a resumed command: what is stored about it still holds, and finds it after another restart. */
+  onRunStarted?: (index: number, preUpgradeUpdateCount: number, finishedRuns: FinishedRuns) => void;
   onPersistentInfo?: (run: UpgradeRun, info: PersistentCommandInfo) => void;
 }): Promise<ManagerUpgradeResult> {
   const { systemId, pkgManager, runs, historyId, packageInfo, hooks, secretInput } = args;
@@ -3159,16 +3181,17 @@ async function runManagerUpgrade(args: {
     ? parseJsonArray(getDb().select({ steps: updateHistory.steps }).from(updateHistory)
         .where(eq(updateHistory.id, historyId)).get()?.steps ?? null) as ActivityStep[]
     : [];
-  const describeError = (step: ActivityStep) => step.label ? `${step.label}: ${step.error}` : step.error;
-  const outputs = steps.filter((step) => step.error).map((step) => `[${pkgManager}] ${describeError(step)}`);
-  const stdouts = steps.map((step) => step.output ?? "");
-  const errors = steps.filter((step) => step.error).map(describeError);
-  let failed = steps.some((step) => step.status === "failed");
-  let entryWarning = steps.some((step) => step.status === "warning");
+  const finished = args.resume?.progress?.finishedRuns;
+  const outputs = [...(finished?.outputs ?? [])];
+  const stdouts = [...(finished?.stdouts ?? [])];
+  const errors = [...(finished?.errors ?? [])];
+  let failed = !!finished?.failed;
+  let entryWarning = !!finished?.warning;
   let reconnected = false;
+  let rechecked = false;
   let stateUnknown = false;
   // The cache still lists what was upgraded since the last check.
-  let upgradedSinceCheck = steps.filter((step) => step.status !== "failed").length;
+  let upgradedSinceCheck = finished?.upgradedSinceCheck ?? 0;
 
   for (const [index, run] of runs.entries()) {
     const resume = index === 0 ? args.resume : undefined;
@@ -3178,7 +3201,20 @@ async function runManagerUpgrade(args: {
     const { command } = run;
     const startedAt = getCurrentTimestamp();
     const preUpgradeUpdateCount = resume?.preUpgradeUpdateCount ?? getCachedUpdateCount(systemId) - upgradedSinceCheck;
-    args.onRunStarted?.(index, preUpgradeUpdateCount);
+    if (!resume) {
+      const clip = (texts: string[], separator: string) => {
+        const text = clipForHistory(systemId, texts.filter(Boolean).join(separator), STEP_OUTPUT_LIMIT);
+        return text ? [text] : [];
+      };
+      args.onRunStarted?.(index, preUpgradeUpdateCount, {
+        failed,
+        warning: entryWarning,
+        errors: clip(errors, "\n"),
+        outputs: clip(outputs, "\n\n"),
+        stdouts: clip(stdouts, "\n"),
+        upgradedSinceCheck,
+      });
+    }
     outputStream.publish(systemId, { type: "started", command, pkgManager, startedAt });
     if (run.packageName) outputStream.publish(systemId, { type: "phase", phase: run.packageName });
     const capture = captureCommandOutput(systemId);
@@ -3200,6 +3236,7 @@ async function runManagerUpgrade(args: {
     let recheckSteps = resume ? (result as ReconnectionResult).recheckSteps ?? [] : [];
     stateUnknown = "timedOut" in result && !!result.timedOut;
     reconnected = false;
+    rechecked = "rechecked" in result && !!result.rechecked;
 
     if (exitCode === EXIT_MONITORING_LOST && result.persistentInfo) {
       // Connection lost — attempt reconnection
@@ -3217,6 +3254,7 @@ async function runManagerUpgrade(args: {
       exitCode = reconnection.exitCode;
       inferred = reconnection.serverRebooted;
       recheckSteps = reconnection.recheckSteps ?? [];
+      rechecked = !!reconnection.rechecked;
       reconnected = true;
     }
     if (stateUnknown) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
@@ -3251,7 +3289,7 @@ async function runManagerUpgrade(args: {
       return {
         success: false,
         warning: false,
-        reconnected,
+        rechecked,
         stateUnknown,
         output: message,
         cancelled: { success: false, output: message, cancelled: !unconfirmed },
@@ -3276,7 +3314,7 @@ async function runManagerUpgrade(args: {
     if (outcome.stepError) errors.push(run.packageName ? `${run.packageName}: ${outcome.stepError}` : outcome.stepError);
     const prefix = `[${pkgManager}] `;
     outputs.push(run.packageName ? `${prefix}${run.packageName}: ${outcome.output.slice(prefix.length)}` : outcome.output);
-    if (inferred) upgradedSinceCheck = 0;
+    if (rechecked) upgradedSinceCheck = 0;
     else if (outcome.success) upgradedSinceCheck += 1;
 
     const left = runs.slice(index + 1);
@@ -3302,7 +3340,7 @@ async function runManagerUpgrade(args: {
       .run();
   }
 
-  return { success: !failed, warning: entryWarning, reconnected, stateUnknown, output: outputs.join("\n\n") };
+  return { success: !failed, warning: entryWarning, rechecked, stateUnknown, output: outputs.join("\n\n") };
 }
 
 async function runUpgradeAll(
@@ -3346,11 +3384,21 @@ async function runUpgradeAll(
 
     const db = getDb();
     const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
-    const candidates = getUpgradeAllPkgManagers(systemId, system).filter(manager =>
-      manager === options?.resume?.pkgManager || remaining.get(manager)?.length !== 0
+    // A resumed upgrade follows the interrupted manager first, whatever the cache lists now.
+    const resumedManager = options?.resume?.pkgManager;
+    const cachedManagers = getUpgradeAllPkgManagers(systemId, system);
+    const managers = resumedManager
+      ? [
+          resumedManager,
+          ...(options?.resume?.progress?.remainingManagers
+            ?? cachedManagers.slice(cachedManagers.indexOf(resumedManager) + 1)),
+        ]
+      : cachedManagers;
+    const candidates = managers.filter(manager =>
+      manager === resumedManager || remaining.get(manager)?.length !== 0
     );
     const pkgManagers = candidates.filter(manager =>
-      !isContainerEngine(manager) || manager === options?.resume?.pkgManager ||
+      !isContainerEngine(manager) || manager === resumedManager ||
       (systemService.getActivePkgManagers(system).includes(manager) && resolveUpgradeAllRuns(
         systemId, operation, manager, getManagerConfig(pkgManagerConfigs, manager),
       ).length > 0)
@@ -3370,7 +3418,7 @@ async function runUpgradeAll(
     // A resumed upgrade keeps how the managers before the current one went.
     const allOutputs: string[] = [...(options?.resume?.progress?.outputs ?? [])];
     let overallSuccess = !options?.resume?.progress?.failed;
-    let reconnected = false;
+    let recheck = true;
     let managerWarning = !!options?.resume?.progress?.warning;
     // The queued entry goes to the first manager that is upgraded or skipped.
     let queuedHistoryId = options?.queuedHistoryId;
@@ -3408,14 +3456,9 @@ async function runUpgradeAll(
         throwIfActiveOperationCancelled(systemId);
       }
 
-      const resumeIndex = options?.resume
-        ? pkgManagers.findIndex((pmName) => pmName === options.resume?.pkgManager)
-        : -1;
-      const startIndex = resumeIndex >= 0 ? resumeIndex : 0;
-
-      for (const pmName of pkgManagers.slice(startIndex)) {
+      for (const pmName of pkgManagers) {
         throwIfActiveOperationCancelled(systemId);
-        const isResumeStep = options?.resume?.pkgManager === pmName;
+        const isResumeStep = resumedManager === pmName;
         if (!isResumeStep && !conn) {
           conn = await sshManager.connect(system as Record<string, unknown>, {
             systemId,
@@ -3455,7 +3498,8 @@ async function runUpgradeAll(
           }
           // The command that runs is the one that was started, whatever the script is now.
           const current = runs[0] ?? { packageName: resumedPackages?.[0] ?? null, steps: [] };
-          runs = [{ ...current, command: options!.resume!.command }, ...runs.slice(1)];
+          // Only a script that runs once for each package has more commands after it.
+          runs = [{ ...current, command: options!.resume!.command }, ...(resumedPackages ? runs.slice(1) : [])];
         }
         const cmd = describeUpgradeRuns(runs);
         if (!cmd) {
@@ -3477,7 +3521,7 @@ async function runUpgradeAll(
         const stepStartedAt = getCurrentTimestamp();
         const histId =
           isResumeStep
-            ? options.resume!.historyId
+            ? options!.resume!.historyId
             : queuedHistoryId ?? insertStartedEntry(systemId, operation, pmName, cmd, stepStartedAt);
         unfinishedHistoryId = histId;
         hooks.lastHistoryId = histId;
@@ -3499,7 +3543,7 @@ async function runUpgradeAll(
           getConnection: async () => conn ??= await sshManager.connect(system as Record<string, unknown>, { systemId }),
           closeConnection,
           resume: isResumeStep ? options!.resume : undefined,
-          onRunStarted: (index, preUpgradeUpdateCount) => options?.onStepStarted?.({
+          onRunStarted: (index, preUpgradeUpdateCount, finishedRuns) => options?.onStepStarted?.({
             historyId: histId,
             pkgManager: pmName,
             command: runs[index].command,
@@ -3509,6 +3553,8 @@ async function runUpgradeAll(
               warning: managerWarning,
               outputs: allOutputs.map((output) => clipForHistory(systemId, output, STEP_OUTPUT_LIMIT)),
               ...(runs[index].packageName ? { packages: runs.slice(index).map((run) => run.packageName!) } : {}),
+              ...(index > 0 ? { finishedRuns } : {}),
+              remainingManagers: pkgManagers.slice(pkgManagers.indexOf(pmName) + 1),
             },
           }),
           onPersistentInfo: (run, info) => options?.onPersistentInfo?.({
@@ -3524,7 +3570,8 @@ async function runUpgradeAll(
         }
         if (!result.success) overallSuccess = false;
         if (result.warning) managerWarning = true;
-        reconnected = result.reconnected;
+        // A command that may still be running could not be checked reliably.
+        recheck = !result.rechecked && !result.stateUnknown;
         allOutputs.push(result.output);
         unfinishedHistoryId = undefined;
 
@@ -3552,7 +3599,7 @@ async function runUpgradeAll(
         return await finalizeUpgrade(hooks, { success: false, output: error });
       }
 
-      // Re-check after upgrade (skip if reconnection already ran one)
+      // Re-check after upgrade (skip if reconnection already ran one, or it may still be running)
       if (conn) {
         sshManager.disconnect(conn);
         conn = undefined;
@@ -3560,7 +3607,7 @@ async function runUpgradeAll(
       return await finalizeUpgrade(
         hooks,
         { success: overallSuccess, output: allOutputs.join("\n\n"), warning: managerWarning && overallSuccess },
-        { recheck: !reconnected },
+        { recheck },
       );
     } catch (e) {
       if (conn) {
@@ -3917,7 +3964,7 @@ export async function applyUpgradePackages(
       const allCommands: string[] = [];
       const allOutputs: string[] = [];
       let overallSuccess = true;
-      let reconnected = false;
+      let recheck = true;
       let managerWarning = false;
       let unfinishedHistoryId: number | undefined;
       let conn: import("ssh2").Client | undefined;
@@ -3979,7 +4026,7 @@ export async function applyUpgradePackages(
           if (result.cancelled) return await finalizeUpgrade(hooks, result.cancelled);
           if (!result.success) overallSuccess = false;
           if (result.warning) managerWarning = true;
-          reconnected = result.reconnected;
+          recheck = !result.rechecked && !result.stateUnknown;
           allOutputs.push(result.output);
 
           if (result.stateUnknown) {
@@ -4013,7 +4060,7 @@ export async function applyUpgradePackages(
             output: allOutputs.join("\n\n"),
             warning: managerWarning && overallSuccess,
           },
-          { recheck: !reconnected },
+          { recheck },
         );
       } catch (e) {
         if (conn) {
