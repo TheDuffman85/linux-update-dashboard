@@ -1180,7 +1180,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "Die Ausgabe wird live gestreamt, im Verlauf gespeichert und von einer neuen Prüfung gefolgt.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "Beim Upgrade ausgewählter Pakete wird keine Parserkonfiguration verwendet.",
   "pages.scripts.runtime.upgrade_selected.purpose": "Aktualisiert die vom Benutzer ausgewählten Pakete.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Platzhalter für ausgewählte Pakete werden direkt vor der SSH-Ausführung aufgelöst.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Platzhalter für ausgewählte Pakete werden direkt vor der SSH-Ausführung aufgelöst. Ein Skript, das nur {{package}} oder {{quotedPackage}} verwendet, läuft für jedes ausgewählte Paket einmal.",
   "pages.scripts.savedParserStepNoLongerExists": "Der gespeicherte Parser-Schritt existiert nicht mehr. Wähle vor dem Speichern dieses Skripts einen vorhandenen Schritt.",
   "pages.scripts.savedParserStepOutsideCurrentList": "Der gespeicherte Parser-Schritt liegt außerhalb der aktuellen Schrittliste.",
   "pages.scripts.scriptLower": "Skript",

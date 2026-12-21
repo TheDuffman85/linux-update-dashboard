@@ -518,7 +518,7 @@ During a bulk reboot, the next priority starts once the systems before it are ba
 
 Autoremove ignores priorities. Neither Autoremove nor Reboot runs group scripts.
 
-Use the **Preselect** switch in dashboard **Edit mode** to choose whether a system is checked by default in these dialogs. In the **Upgrade Systems** dialog, the system, group, and update checkboxes apply only to that run. Click a system to show its available updates, and uncheck the ones to leave out. For systems with APT or DNF enabled, the **Full upgrade** button saves the system's default upgrade mode immediately, even if you later cancel the dialog. **Full upgrade all** turns it on for every such system in the dialog, or off if it is already on for all of them. The **Upgrade** dialog on a system page has the same **Full upgrade** button, which does not change the selected packages. These upgrades run the system's **Upgrade all** script in the chosen mode; a separate **Full upgrade** script only runs through the API and Telegram.
+Use the **Preselect** switch in dashboard **Edit mode** to choose whether a system is checked by default in these dialogs. In the **Upgrade Systems** dialog, the system, group, and update checkboxes apply only to that run. Click a system to show its available updates, and uncheck the ones to leave out. For systems with APT or DNF enabled, the **Full upgrade** button saves the system's default upgrade mode immediately, even if you later cancel the dialog. **Full upgrade all** turns it on for every such system in the dialog, or off if it is already on for all of them. The **Upgrade** dialog on a system page has the same **Full upgrade** button, which does not change the selected packages. These upgrades run the system's **Upgrade all** script in the chosen mode; a separate **Full upgrade** script only runs through the API and Telegram. Custom package managers without an **Upgrade all** script [upgrade by name](SCRIPTS.md#custom-package-managers) instead.
 
 When you leave out an update, its package manager upgrades the remaining packages by name, using the same command as upgrading selected packages on the system page. The host's sudoers rules must allow that command. A package you left out can still be upgraded if one of the others depends on the new version.
 
@@ -695,7 +695,7 @@ Uncomment only the files you want to edit. Write access to repository sources is
 
 ## SSH-Safe Maintenance
 
-Upgrades, autoremove, and individual steps of upgrade scripts and custom actions run detached on the host. An **SSH-safe** badge identifies them in activity history. If the connection drops or the dashboard restarts, the remote command may still be running. Check the host before retrying. Update checks and reboots are not detached.
+Upgrades, autoremove, and individual steps of upgrade scripts and custom actions run detached on the host. An **SSH-safe** badge identifies them in activity history. If the connection drops or the dashboard restarts, the remote command may still be running. Check the host before retrying. After reconnecting, an upgrade continues with the remaining package managers. If the dashboard cannot tell whether the interrupted command has ended, it starts nothing else and reports them as failed. Update checks and reboots are not detached.
 
 The dashboard sends sudo passwords over live SSH stdin and never writes them to files or environment variables.
 

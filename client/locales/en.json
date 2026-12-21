@@ -1151,7 +1151,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "Output is streamed live, stored in history, and followed by a recheck.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "No parser configuration is used while upgrading selected packages.",
   "pages.scripts.runtime.upgrade_selected.purpose": "Upgrades the packages selected by the user.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Selected package placeholders are resolved immediately before SSH execution.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Selected package placeholders are resolved immediately before SSH execution. A script that only uses {{package}} or {{quotedPackage}} runs once for each selected package.",
   "pages.scripts.save": "Save",
   "pages.scripts.savedParserStepNoLongerExists": "The saved parser step no longer exists. Choose an existing step before saving this script.",
   "pages.scripts.savedParserStepOutsideCurrentList": "The saved parser step is outside the current step list.",

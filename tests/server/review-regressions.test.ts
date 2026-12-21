@@ -754,6 +754,7 @@ describe("a persistent command that loses its connection after starting", () => 
     const manager = initSSHManager(1, 1, 1, getEncryptor());
     vi.spyOn(manager, "runCommand").mockImplementation(async (_conn, command) => {
       if (command.startsWith("cat")) return { stdout: "", stderr: "", exitCode: 1 };
+      if (command.includes("kill -0")) return { stdout: "dead\n", stderr: "", exitCode: 0 };
       return { stdout: `${LAUNCH_LINE}\n`, stderr: "", exitCode: 0 };
     });
 

@@ -515,6 +515,8 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   remoteScriptFile: text("remote_script_file"),
   preUpgradeUpdateCount: integer("pre_upgrade_update_count"),
   hookProgress: text("hook_progress"),
+  /** JSON UpgradeProgress: how the upgrade went before the command that runs now. */
+  upgradeProgress: text("upgrade_progress"),
   hookFailed: integer("hook_failed").notNull().default(0),
   /**
    * 1 when the dashboard lost track of the upgrade before it ended, so it may still

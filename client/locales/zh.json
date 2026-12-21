@@ -1180,7 +1180,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "输出会实时流式传输，保存到历史记录，然后触发新的检查。",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "升级所选包时不使用解析器配置。",
   "pages.scripts.runtime.upgrade_selected.purpose": "升级用户选择的包。",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "所选包占位符会在 SSH 执行前立即解析。",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "所选包占位符会在 SSH 执行前立即解析。仅使用 {{package}} 或 {{quotedPackage}} 的脚本会对每个所选包各运行一次。",
   "pages.scripts.savedParserStepNoLongerExists": "保存的解析器步骤不再存在。保存此脚本前请选择现有步骤。",
   "pages.scripts.savedParserStepOutsideCurrentList": "保存的解析器步骤超出当前步骤列表。",
   "pages.scripts.scriptLower": "脚本",

@@ -1180,7 +1180,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "La sortie est diffusée en direct, enregistrée dans l'historique, puis suivie d'une nouvelle vérification.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "Aucune configuration d'analyse n'est utilisée lors de la mise à niveau des paquets sélectionnés.",
   "pages.scripts.runtime.upgrade_selected.purpose": "Met à niveau les paquets sélectionnés par l'utilisateur.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Les espaces réservés des paquets sélectionnés sont résolus juste avant l'exécution SSH.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Les espaces réservés des paquets sélectionnés sont résolus juste avant l'exécution SSH. Un script qui n'utilise que {{package}} ou {{quotedPackage}} s'exécute une fois pour chaque paquet sélectionné.",
   "pages.scripts.savedParserStepNoLongerExists": "L'étape d'analyse enregistrée n'existe plus. Choisissez une étape existante avant d'enregistrer ce script.",
   "pages.scripts.savedParserStepOutsideCurrentList": "L'étape d'analyse enregistrée est hors de la liste d'étapes actuelle.",
   "pages.scripts.scriptLower": "script",

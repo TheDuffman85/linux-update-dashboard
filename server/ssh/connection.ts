@@ -166,15 +166,15 @@ function processAlive(pid: string): string {
 // A sudo child can outlive the session leader and be invisible to kill -0.
 // BusyBox lacks pgrep -g. Read both columns in one snapshot, and require a
 // successful listing with numeric rows before declaring the group empty.
-// OpenWrt's ps has no -o, so read /proc there, and only there: elsewhere a
-// failed ps must stay a failure. The name in a stat line is in parentheses and
-// may hold spaces.
+// OpenWrt's ps has no -o, and minimal containers have no ps at all, so read /proc
+// there, and only there: elsewhere a failed ps must stay a failure. The name in a
+// stat line is in parentheses and may hold spaces.
 const PROCESS_GROUP_STATE = `if kill -0 "$PID" 2>/dev/null; then
   echo alive
 else
   case "$(uname -s)" in
     FreeBSD) rows=$(ps -axo pid,pgid) || exit 1 ;;
-    *) if [ -x /sbin/procd ]; then
+    *) if [ -x /sbin/procd ] || ! command -v ps >/dev/null 2>&1; then
         rows=$(cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\\([0-9]*\\) (.*) [^ ]* [0-9]* \\([0-9]*\\) .*/\\1 \\2/p')
       else
         rows=$(ps -eo pid,pgid) || exit 1
@@ -191,6 +191,26 @@ else
       print leader ? "alive" : group ? "survivors" : "dead"
     }'
 fi`;
+
+/**
+ * The state of a persistent command's process group. After a reboot its PID can belong
+ * to another process. A PID is not reused while its group still has members, so a leader
+ * that is known to run something else means the whole group has ended. A leader whose
+ * command line cannot be read, or that is a zombie, still counts as alive.
+ */
+function buildPersistentStateCommand(info: PersistentCommandInfo): string {
+  return [
+    `PID=${shellQuote(String(info.pid))}`,
+    `BASE=${shellQuote(info.logFile.replace(/log$/, ""))}`,
+    `state=$(${PROCESS_GROUP_STATE}) || exit 1`,
+    'if [ "$state" = alive ]; then',
+    `  args=$(tr '\\000' ' ' 2>/dev/null < "/proc/$PID/cmdline")`,
+    '  [ -n "$args" ] || args=$(ps -ww -o args= -p "$PID" 2>/dev/null)',
+    '  case "$args" in ""|*"$BASE"*|*defunct*) ;; *) state=dead ;; esac',
+    'fi',
+    'echo "$state"',
+  ].join("\n");
+}
 
 export function buildTailMonitorCommand(logFile: string, pid: number, outputOffset = 0): string {
   const offset = Number.isSafeInteger(outputOffset) && outputOffset > 0 ? outputOffset : 0;
@@ -1154,12 +1174,12 @@ export class SSHConnectionManager {
     }
 
     // Phase 3: Read exit code from the exit file
-    const exitCode = await this.readExitCode(conn, info);
+    const exitCode = await this.readFinalExitCode(conn, info);
     if (exitCode === null) {
       return {
         stdout: tailResult.stdout,
         stderr:
-          "SSH connection lost before the command's result could be read.",
+          "The command's result could not be read. It may still be running.",
         exitCode: EXIT_MONITORING_LOST,
         persistentInfo: info,
       };
@@ -1202,6 +1222,34 @@ export class SSHConnectionManager {
     if (!result || result.exitCode === -1) return null;
     const exitCode = parseInt(result.stdout.trim(), 10);
     return isNaN(exitCode) ? -1 : exitCode;
+  }
+
+  /** Null when that cannot be told, such as after a failed connection. */
+  private async getRemoteFileState(conn: Client, path: string): Promise<"exists" | "gone" | null> {
+    const result = await this.runCommand(conn, `test -f "${path}" && echo "exists" || echo "gone"`, 10);
+    const state = result.stdout.trim();
+    return result.exitCode === 0 && (state === "exists" || state === "gone") ? state : null;
+  }
+
+  /** "survivors" are children that outlived the command itself. Null when the state cannot be told. */
+  private async getPersistentState(
+    conn: Client,
+    info: PersistentCommandInfo,
+  ): Promise<"alive" | "survivors" | "dead" | null> {
+    const result = await this.runCommand(conn, buildPersistentStateCommand(info), 10).catch(() => null);
+    const state = result?.stdout.trim();
+    return result?.exitCode === 0 && (state === "alive" || state === "survivors" || state === "dead") ? state : null;
+  }
+
+  /**
+   * The exit code of a command that is no longer running. One that was killed leaves
+   * none, but its children may go on, so -1 is only returned once they have ended too.
+   * Until then, and when the connection failed, this returns null.
+   */
+  private async readFinalExitCode(conn: Client, info: PersistentCommandInfo): Promise<number | null> {
+    const exitCode = await this.readExitCode(conn, info);
+    if (exitCode !== -1) return exitCode;
+    return await this.getPersistentState(conn, info) === "dead" ? -1 : null;
   }
 
   private parseNohupOutput(stdout: string): PersistentCommandInfo | null {
@@ -1408,35 +1456,30 @@ export class SSHConnectionManager {
       persistentInfo: info,
     });
 
-    const checkLog = await this.runCommand(
-      conn,
-      `test -f "${info.logFile}" && echo "exists" || echo "gone"`,
-      10
-    );
-    const logState = checkLog.stdout.trim();
-    if (checkLog.exitCode !== 0 || !["exists", "gone"].includes(logState)) return monitoringLost();
-    const checkExit = logState === "exists" ? await this.runCommand(
-      conn,
-      `test -f "${info.exitFile}" && echo "exists" || echo "gone"`,
-      10
-    ) : null;
-    const exitState = checkExit?.stdout.trim() ?? "gone";
-    if ((checkExit && checkExit.exitCode !== 0) || !["exists", "gone"].includes(exitState)) return monitoringLost();
+    const logState = await this.getRemoteFileState(conn, info.logFile);
+    if (!logState) return monitoringLost();
+    let exitState = await this.getRemoteFileState(conn, info.exitFile);
+    if (!exitState) return monitoringLost();
 
     // A cancelled wrapper may have exited or written its result while a root
-    // child is still working. Do not infer a reboot or discard its files.
+    // child is still working. Do not infer a reboot or discard its files. A
+    // missing log proves nothing either: something else may have cleaned /tmp.
     let leaderAlive = false;
-    if (options?.signal?.aborted || (logState === "exists" && exitState === "gone")) {
-      const probe = await this.runCommand(conn, `PID=${shellQuote(String(info.pid))}; ${PROCESS_GROUP_STATE}`, 10);
-      const state = probe.stdout.trim();
-      if (probe.exitCode !== 0 || (state !== "alive" && state !== "dead")) {
+    if (options?.signal?.aborted || exitState === "gone") {
+      const state = await this.getPersistentState(conn, info);
+      if (state !== "alive" && state !== "dead") {
         return monitoringLost("Could not confirm that the remote process group stopped. The operation may still be running.");
       }
       leaderAlive = state === "alive";
-      if (leaderAlive && (logState === "gone" || exitState === "exists")) return monitoringLost();
+      if (leaderAlive && exitState === "exists") return monitoringLost();
+      if (!leaderAlive && exitState === "gone") {
+        // It may have written its result and ended between the two checks.
+        exitState = await this.getRemoteFileState(conn, info.exitFile);
+        if (!exitState) return monitoringLost();
+      }
     }
 
-    if (logState === "gone") {
+    if (logState === "gone" && exitState === "gone" && !leaderAlive) {
       return {
         stdout: "",
         stderr: "Remote temp files no longer exist (server likely rebooted).",
@@ -1446,8 +1489,19 @@ export class SSHConnectionManager {
 
     if (exitState === "exists") {
       // Process finished — read exit code and remaining output
-      const exitCode = await this.readExitCode(conn, info);
+      const exitCode = await this.readFinalExitCode(conn, info);
       if (exitCode === null) return monitoringLost();
+
+      if (logState === "gone") {
+        // The result still counts. Of the output, only what was read before is left.
+        this.persistentOutput.delete(info);
+        this.runCommand(conn, `rm -f "${info.exitFile}"`, 10).catch(() => {});
+        return {
+          stdout: previousOutput.text + this.releasePending(previousOutput.pending ?? "", onData),
+          stderr: "",
+          exitCode,
+        };
+      }
 
       const logResult = await this.runCommand(
         conn,
@@ -1481,7 +1535,7 @@ export class SSHConnectionManager {
     }
 
     if (leaderAlive) {
-      // Re-attach tail monitor
+      // Re-attach tail monitor. Without a log it only waits for the command to end.
       const tailResult = await this.runTailMonitor(
         conn,
         info.logFile,
@@ -1514,7 +1568,7 @@ export class SSHConnectionManager {
       }
 
       // Process finished — read exit code
-      const exitCode = await this.readExitCode(conn, info);
+      const exitCode = await this.readFinalExitCode(conn, info);
       if (exitCode === null) {
         return {
           stdout: combinedOutput,

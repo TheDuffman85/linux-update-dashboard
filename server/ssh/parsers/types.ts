@@ -56,16 +56,20 @@ export function findCommandResult(
   return commandResults?.find((result) => result.command.includes(pattern));
 }
 
+const VALID_PKG_NAME = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._+:~-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._+:~-]*$/;
+
+export function isValidPackageName(pkg: string): boolean {
+  return !!pkg && VALID_PKG_NAME.test(pkg);
+}
+
 /**
  * Validate a package name to prevent shell injection.
  * Allows standard package names plus npm scoped package names like
  * @scope/package. Shell metacharacters and arbitrary paths remain rejected.
  * Throws if the name contains shell metacharacters or is empty.
  */
-const VALID_PKG_NAME = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._+:~-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._+:~-]*$/;
-
 export function validatePackageName(pkg: string): string {
-  if (!pkg || !VALID_PKG_NAME.test(pkg)) {
+  if (!isValidPackageName(pkg)) {
     throw new Error(`Invalid package name: ${pkg.slice(0, 80)}`);
   }
   return pkg;

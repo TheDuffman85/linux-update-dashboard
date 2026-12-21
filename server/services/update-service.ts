@@ -14,7 +14,7 @@ import { isContainerEngine } from "../../shared/containers";
 import { watchtowerCleanup, watchtowerEnabled } from "../ssh/parsers/containers";
 import { getParser, type ParsedUpdate } from "../ssh/parsers";
 import type { CheckCommandResult } from "../ssh/parsers/types";
-import { sudo, validatePackageName } from "../ssh/parsers/types";
+import { isValidPackageName, sudo, validatePackageName } from "../ssh/parsers/types";
 import { MAX_SERVICES_PER_RESTART, isValidServiceName } from "../../shared/service-restart";
 import { getDnfLikeEulaPromptMessage, hasDnfLikeEulaPrompt } from "../ssh/parsers/dnf";
 import * as cacheService from "./cache-service";
@@ -68,6 +68,7 @@ import {
   requiresWatchtower,
   resolveRuntimeSteps,
   resolveScript,
+  takesOnePackage,
   hasCustomRestartScript,
   type RuntimeScriptStep,
 } from "./script-service";
@@ -102,6 +103,34 @@ interface QueuedUpgradeResumeState {
   command: string;
   persistentInfo: PersistentCommandInfo;
   preUpgradeUpdateCount: number;
+  progress?: UpgradeProgress;
+}
+
+/** How an upgrade of everything went before the command that runs now, for a resumed one. */
+export interface UpgradeProgress {
+  failed: boolean;
+  warning: boolean;
+  outputs: string[];
+  /** For a script that runs once for each package: the current one and those after it. */
+  packages?: string[];
+  /** How the current manager's commands before this one went. */
+  finishedRuns?: FinishedRuns;
+  /** The managers after the current one. A check after a reconnection can change what the update cache lists. */
+  remainingManagers?: string[];
+}
+
+/**
+ * Kept apart from the activity steps, which also show what a check after a reconnection
+ * ran, such as the scan for services to restart. Those say nothing about the upgrade.
+ */
+interface FinishedRuns {
+  failed: boolean;
+  warning: boolean;
+  errors: string[];
+  outputs: string[];
+  stdouts: string[];
+  /** How many upgrades the update cache does not reflect yet. */
+  upgradedSinceCheck: number;
 }
 
 /** An available update that an upgrade of everything leaves out. */
@@ -120,6 +149,7 @@ interface UpgradeAllExecutionOptions {
     pkgManager: string;
     command: string;
     preUpgradeUpdateCount: number;
+    progress: UpgradeProgress;
   }) => void;
   onPersistentInfo?: (input: {
     historyId: number;
@@ -362,6 +392,8 @@ interface ReconnectionResult {
   persistentInfo?: PersistentCommandInfo;
   /** What the check that inferred the result after a reboot ran to prepare, such as system info. */
   recheckSteps?: ActivityStep[];
+  /** That check succeeded, so the update cache reflects the upgrade. */
+  rechecked?: boolean;
 }
 
 export type ActivityStepStatus = "success" | "warning" | "failed" | "started" | "cancelled";
@@ -845,14 +877,13 @@ export function getUpgradeAllCommandSnapshot(
     .filter((pmName) => remaining.get(pmName)?.length !== 0);
   const commands = pkgManagers.flatMap((pmName) => {
     const updates = remaining.get(pmName);
-    const steps = resolveUpgradeAllSteps(
+    const command = describeUpgradeRuns(resolveUpgradeAllRuns(
       systemId,
       operation,
       pmName,
       getManagerConfig(pkgManagerConfigs, pmName),
       updates && uniquePackageNames(updates),
-    );
-    const command = buildMaintenanceCommand(steps);
+    ));
     return command ? [{ pkgManager: pmName, command }] : [];
   });
   return {
@@ -875,9 +906,15 @@ export function validateExcludedPackages(
   if (pkgManagers.length === 0) {
     throw new Error(`${name}: no updates are left to upgrade`);
   }
+  // A package name that cannot be used only fails that manager's upgrade once it runs.
+  const hasInvalidName = (pmName: string) =>
+    !!resolveScript(systemId, "upgrade_selected", pmName) &&
+    getVisiblePackageNames(systemId, pmName).some((name) => !isValidPackageName(name) &&
+      !options.excludedPackages!.some((entry) => entry.pkgManager === pmName && entry.packageName === name));
   const unsupported = pkgManagers.find((pmName) =>
     options.excludedPackages!.some((entry) => entry.pkgManager === pmName) &&
-    !commands.some((entry) => entry.pkgManager === pmName));
+    !commands.some((entry) => entry.pkgManager === pmName) &&
+    !hasInvalidName(pmName));
   if (unsupported) {
     throw new Error(`${name}: ${unsupported} cannot leave out single updates, as it has no command to upgrade selected packages`);
   }
@@ -1197,6 +1234,7 @@ async function attemptReconnection(
           stderr: success ? "" : message,
           serverRebooted: true,
           recheckSteps,
+          rechecked: true,
         };
       }
 
@@ -1410,7 +1448,8 @@ function finishEntry(
       status,
       packageCount: opts?.packageCount ?? null,
       packages: opts?.packages ?? null,
-      steps: serializeActivitySteps(opts?.steps, mask),
+      // Without steps, the ones stored while the entry was running stay.
+      ...(opts?.steps ? { steps: serializeActivitySteps(opts.steps, mask) } : {}),
       output: opts?.output ? mask(opts.output) : null,
       error: opts?.error ? mask(opts.error) : null,
       completedAt: now,
@@ -2962,24 +3001,120 @@ async function stopWatchtower(
   }
 }
 
+function getVisiblePackageNames(systemId: number, pkgManager: string): string[] {
+  return uniquePackageNames(
+    hiddenUpdateService.getVisibleCachedUpdates(systemId).filter((update) => update.pkgManager === pkgManager),
+  );
+}
+
+/** One command of a manager's upgrade. */
+interface UpgradeRun {
+  /** The package, when the script runs once for each. */
+  packageName: string | null;
+  steps: RuntimeScriptStep[];
+  command: string;
+}
+
+function createUpgradeRuns(steps: RuntimeScriptStep[], packageName: string | null = null): UpgradeRun[] {
+  const command = buildMaintenanceCommand(steps);
+  return command ? [{ packageName, steps, command }] : [];
+}
+
 /**
- * The steps of an upgrade of everything for one manager. Managers without a
- * full upgrade (most but APT and DNF) use their normal upgrade instead. With
- * `packages`, only those are upgraded.
+ * The commands that upgrade packages by name. A script that takes only one package runs
+ * once for each, as commands of their own: output rules then judge every package, and
+ * many packages cannot make a command too long for the host.
  */
-function resolveUpgradeAllSteps(
+function resolveUpgradeByNameRuns(
+  systemId: number,
+  pkgManager: string,
+  pkgManagerConfig: ReturnType<typeof getManagerConfig>,
+  packages: string[],
+  options?: { separately?: boolean },
+): UpgradeRun[] {
+  const script = resolveScript(systemId, "upgrade_selected", pkgManager);
+  const names = Array.from(new Set(packages));
+  const resolve = (selected: string[]) =>
+    resolveRuntimeSteps({ systemId, operation: "upgrade_selected", pkgManager, pkgManagerConfig, packages: selected });
+  return options?.separately || (script && names.length > 1 && takesOnePackage(script))
+    ? names.flatMap((name) => createUpgradeRuns(resolve([name]), name))
+    : createUpgradeRuns(resolve(packages));
+}
+
+/** The command shown for a manager's upgrade. Its activity steps have each one in full. */
+function describeUpgradeRuns(runs: UpgradeRun[]): string | null {
+  if (runs.length === 0) return null;
+  if (runs.length === 1) return runs[0].command;
+  return `# Runs once for each package: ${runs.map((run) => run.packageName).join(", ")}\n${runs[0].command}`;
+}
+
+/**
+ * The commands of an upgrade of everything for one manager. Managers without a
+ * full upgrade (most but APT and DNF) use their normal upgrade instead, and custom
+ * managers without that one upgrade all their visible updates by name. With
+ * `packages`, only those are upgraded.
+ *
+ * Custom parsers can report names that no command accepts. Throwing for them would refuse
+ * a whole Upgrade All batch, so the manager gets no command and its upgrade reports why.
+ */
+function resolveUpgradeAllRuns(
   systemId: number,
   operation: UpgradeAllOperation,
   pkgManager: string,
   pkgManagerConfig: ReturnType<typeof getManagerConfig>,
   packages?: string[],
-) {
-  if (packages) {
-    return resolveRuntimeSteps({ systemId, operation: "upgrade_selected", pkgManager, pkgManagerConfig, packages });
+): UpgradeRun[] {
+  const resolveByName = (names: string[]) => names.every(isValidPackageName)
+    ? resolveUpgradeByNameRuns(systemId, pkgManager, pkgManagerConfig, names)
+    : [];
+  if (packages) return resolveByName(packages);
+  let steps = resolveRuntimeSteps({ systemId, operation, pkgManager, pkgManagerConfig });
+  if (!steps.length && operation !== "upgrade_all") {
+    steps = resolveRuntimeSteps({ systemId, operation: "upgrade_all", pkgManager, pkgManagerConfig });
   }
-  const steps = resolveRuntimeSteps({ systemId, operation, pkgManager, pkgManagerConfig });
-  if (steps.length || operation === "upgrade_all") return steps;
-  return resolveRuntimeSteps({ systemId, operation: "upgrade_all", pkgManager, pkgManagerConfig });
+  if (steps.length || !isCustomPackageManager(pkgManager)) return createUpgradeRuns(steps);
+  const names = getVisiblePackageNames(systemId, pkgManager);
+  return names.length ? resolveByName(names) : [];
+}
+
+/**
+ * Why resolveUpgradeAllRuns found no command for a manager, or null when the manager has
+ * nothing to upgrade.
+ */
+function explainMissingUpgradeCommand(
+  systemId: number,
+  pkgManager: string,
+  packages?: string[],
+): { status: "failed" | "warning"; message: string } | null {
+  const names = packages ?? getVisiblePackageNames(systemId, pkgManager);
+  if (!names.length) return null;
+  const invalidNames = names.filter((name) => !isValidPackageName(name));
+  if (invalidNames.length && resolveScript(systemId, "upgrade_selected", pkgManager)) {
+    return {
+      status: "failed",
+      message: `Not upgraded, as these package names are invalid: ${invalidNames.map((name) => name.slice(0, 80)).join(", ")}`,
+    };
+  }
+  if (packages) return { status: "failed", message: "No selected-package upgrade script" };
+  return { status: "warning", message: "Not upgraded, as no upgrade script is assigned" };
+}
+
+/** Records a manager without a command in the queued entry, if there is one, or in a new one. */
+function recordSkippedManager(
+  systemId: number,
+  operation: UpgradeAllOperation,
+  pkgManager: string,
+  { status, message }: { status: "failed" | "warning"; message: string },
+  queuedHistoryId?: number,
+): number {
+  if (!queuedHistoryId) return logHistory(systemId, operation, pkgManager, status, { error: message });
+  // The entry was queued with the commands of all managers.
+  getDb().update(updateHistory)
+    .set({ pkgManager, command: null, startedAt: getCurrentTimestamp() })
+    .where(eq(updateHistory.id, queuedHistoryId))
+    .run();
+  finishEntry(queuedHistoryId, status, { error: message });
+  return queuedHistoryId;
 }
 
 /**
@@ -2994,6 +3129,218 @@ async function withoutHeldAptPackages(
   // Packages of a foreign architecture are listed as name:arch.
   const held = new Set(stdout.split("\n").map((line) => line.trim().split(":")[0]));
   return updates.filter((update) => !held.has(update.packageName));
+}
+
+function getCachedUpdateCount(systemId: number): number {
+  return getDb().select().from(updateCache).where(eq(updateCache.systemId, systemId)).all().length;
+}
+
+interface ManagerUpgradeResult {
+  success: boolean;
+  /** An output rule asked for attention, or the connection was lost for a while. */
+  warning: boolean;
+  /** Reconnecting checked for updates after the last command, so no other check is needed. */
+  rechecked: boolean;
+  /** The last command may still be running on the host, so nothing else may be started. */
+  stateUnknown: boolean;
+  output: string;
+  /** Set when the upgrade was cancelled, with the result of the whole operation. */
+  cancelled?: OperationResult;
+}
+
+function describeNotStarted(names?: string[]): string {
+  return `Not upgraded, as the SSH connection was lost and the upgrade before may still be running${names ? `: ${names.join(", ")}` : ""}`;
+}
+
+/**
+ * Runs the commands of one manager's upgrade and records them in its activity entry, with
+ * a step for each. One that fails does not keep the others from running, and neither does
+ * a lost connection once the command it interrupted has ended.
+ */
+async function runManagerUpgrade(args: {
+  systemId: number;
+  pkgManager: string;
+  runs: UpgradeRun[];
+  historyId: number;
+  packageInfo?: { packageCount: number; packages: string };
+  hooks: UpgradeHookSession;
+  sudoPassword?: string;
+  secretInput: SecretInput | null;
+  getConnection: () => Promise<import("ssh2").Client>;
+  closeConnection: () => void;
+  /** The first command is already running on the host. */
+  resume?: QueuedUpgradeResumeState;
+  /** Not called for a resumed command: what is stored about it still holds, and finds it after another restart. */
+  onRunStarted?: (index: number, preUpgradeUpdateCount: number, finishedRuns: FinishedRuns) => void;
+  onPersistentInfo?: (run: UpgradeRun, info: PersistentCommandInfo) => void;
+}): Promise<ManagerUpgradeResult> {
+  const { systemId, pkgManager, runs, historyId, packageInfo, hooks, secretInput } = args;
+  const signal = getCancellationSignal(systemId);
+  // What ran before a restart, stored below after each command.
+  const steps = args.resume
+    ? parseJsonArray(getDb().select({ steps: updateHistory.steps }).from(updateHistory)
+        .where(eq(updateHistory.id, historyId)).get()?.steps ?? null) as ActivityStep[]
+    : [];
+  const finished = args.resume?.progress?.finishedRuns;
+  const outputs = [...(finished?.outputs ?? [])];
+  const stdouts = [...(finished?.stdouts ?? [])];
+  const errors = [...(finished?.errors ?? [])];
+  let failed = !!finished?.failed;
+  let entryWarning = !!finished?.warning;
+  let reconnected = false;
+  let rechecked = false;
+  let stateUnknown = false;
+  // The cache still lists what was upgraded since the last check.
+  let upgradedSinceCheck = finished?.upgradedSinceCheck ?? 0;
+
+  for (const [index, run] of runs.entries()) {
+    const resume = index === 0 ? args.resume : undefined;
+    if (index > 0) throwIfActiveOperationCancelled(systemId);
+    const conn = resume ? undefined : await args.getConnection();
+    if (index > 0) throwIfActiveOperationCancelled(systemId);
+    const { command } = run;
+    const startedAt = getCurrentTimestamp();
+    const preUpgradeUpdateCount = resume?.preUpgradeUpdateCount ?? getCachedUpdateCount(systemId) - upgradedSinceCheck;
+    if (!resume) {
+      const clip = (texts: string[], separator: string) => {
+        const text = clipForHistory(systemId, texts.filter(Boolean).join(separator), STEP_OUTPUT_LIMIT);
+        return text ? [text] : [];
+      };
+      args.onRunStarted?.(index, preUpgradeUpdateCount, {
+        failed,
+        warning: entryWarning,
+        errors: clip(errors, "\n"),
+        outputs: clip(outputs, "\n\n"),
+        stdouts: clip(stdouts, "\n"),
+        upgradedSinceCheck,
+      });
+    }
+    outputStream.publish(systemId, { type: "started", command, pkgManager, startedAt });
+    if (run.packageName) outputStream.publish(systemId, { type: "phase", phase: run.packageName });
+    const capture = captureCommandOutput(systemId);
+
+    const result = resume
+      ? await attemptReconnection(systemId, resume.persistentInfo, preUpgradeUpdateCount, capture.onData, secretInput)
+      : await getSSHManager().runPersistentCommand(conn!, command, 3600, args.sudoPassword, capture.onData, {
+          signal,
+          secretInput,
+          onPersistentInfo: (info) => {
+            setActiveOperationPersistentInfo(systemId, info);
+            args.onPersistentInfo?.(run, info);
+          },
+        });
+
+    let { stdout, stderr, exitCode } = result;
+    let inferred = "serverRebooted" in result && result.serverRebooted === true;
+    // A resumed upgrade's result comes from reconnecting, which may have rechecked.
+    let recheckSteps = resume ? (result as ReconnectionResult).recheckSteps ?? [] : [];
+    stateUnknown = "timedOut" in result && !!result.timedOut;
+    reconnected = false;
+    rechecked = "rechecked" in result && !!result.rechecked;
+
+    if (exitCode === EXIT_MONITORING_LOST && result.persistentInfo) {
+      // Connection lost — attempt reconnection
+      args.closeConnection();
+      const reconnection = await attemptReconnection(
+        systemId,
+        result.persistentInfo,
+        preUpgradeUpdateCount,
+        capture.onData,
+        secretInput,
+      );
+      if (reconnection.timedOut) stateUnknown = true;
+      stdout = reconnection.stdout || stdout;
+      stderr = reconnection.stderr;
+      exitCode = reconnection.exitCode;
+      inferred = reconnection.serverRebooted;
+      recheckSteps = reconnection.recheckSteps ?? [];
+      rechecked = !!reconnection.rechecked;
+      reconnected = true;
+    }
+    if (stateUnknown) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
+
+    const combinedOutput = capture.forDisplay(stdout || stderr);
+    const recordStep = (status: ActivityStepStatus, error: string | null) => {
+      steps.push(createActivityStep({
+        label: run.packageName,
+        pkgManager,
+        command,
+        output: combinedOutput,
+        error,
+        status,
+        startedAt,
+        completedAt: getCurrentTimestamp(),
+      }), ...recheckSteps);
+      stdouts.push(stdout);
+    };
+    const getStoredOutput = () => clipForHistory(systemId, stdouts.filter(Boolean).join("\n"), STEP_OUTPUT_LIMIT);
+
+    if (isCancelledResult(exitCode)) {
+      const cleanup = watchtowerCleanup(pkgManager, command);
+      const unconfirmed = cleanup && !await stopWatchtower(systemId, reconnected ? undefined : conn, cleanup);
+      if (unconfirmed) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
+      const message = unconfirmed ? WATCHTOWER_STOP_UNCONFIRMED : hooks.postBlockedReason ? stderr : "Operation cancelled";
+      const status = unconfirmed ? "failed" : "cancelled";
+      // With what a check after a reboot ran before it was cancelled.
+      recordStep(status, message);
+      finishEntry(historyId, status, { ...packageInfo, steps, output: getStoredOutput(), error: message });
+      outputStream.publish(systemId, { type: "warning", message });
+      args.closeConnection();
+      return {
+        success: false,
+        warning: false,
+        rechecked,
+        stateUnknown,
+        output: message,
+        cancelled: { success: false, output: message, cancelled: !unconfirmed },
+      };
+    }
+
+    const outcome = classifyMaintenanceCommand({
+      systemId,
+      pmName: pkgManager,
+      steps: run.steps,
+      stdout,
+      stderr,
+      exitCode,
+      combinedOutput,
+      ruleOutput: capture.raw || combinedOutput,
+      inferred,
+      reconnectionUsed: reconnected,
+    });
+    recordStep(outcome.status, outcome.stepError);
+    if (!outcome.success) failed = true;
+    if (outcome.status === "warning") entryWarning = true;
+    if (outcome.stepError) errors.push(run.packageName ? `${run.packageName}: ${outcome.stepError}` : outcome.stepError);
+    const prefix = `[${pkgManager}] `;
+    outputs.push(run.packageName ? `${prefix}${run.packageName}: ${outcome.output.slice(prefix.length)}` : outcome.output);
+    if (rechecked) upgradedSinceCheck = 0;
+    else if (outcome.success) upgradedSinceCheck += 1;
+
+    const left = runs.slice(index + 1);
+    if (left.length && stateUnknown) {
+      const message = describeNotStarted(left.map((entry) => entry.packageName!));
+      failed = true;
+      errors.push(message);
+      outputs.push(prefix + message);
+      outputStream.publish(systemId, { type: "warning", message: prefix + message });
+    }
+    if (!left.length || stateUnknown) {
+      finishEntry(historyId, failed ? "failed" : entryWarning ? "warning" : "success", {
+        ...packageInfo,
+        steps,
+        output: getStoredOutput(),
+        error: clipErrorForHistory(systemId, errors.length ? errors.join("\n") : null),
+      });
+      break;
+    }
+    getDb().update(updateHistory)
+      .set({ steps: serializeActivitySteps(steps, systemOutputCleaner(systemId)) })
+      .where(eq(updateHistory.id, historyId))
+      .run();
+  }
+
+  return { success: !failed, warning: entryWarning, rechecked, stateUnknown, output: outputs.join("\n\n") };
 }
 
 async function runUpgradeAll(
@@ -3037,12 +3384,22 @@ async function runUpgradeAll(
 
     const db = getDb();
     const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
-    const candidates = getUpgradeAllPkgManagers(systemId, system).filter(manager =>
-      manager === options?.resume?.pkgManager || remaining.get(manager)?.length !== 0
+    // A resumed upgrade follows the interrupted manager first, whatever the cache lists now.
+    const resumedManager = options?.resume?.pkgManager;
+    const cachedManagers = getUpgradeAllPkgManagers(systemId, system);
+    const managers = resumedManager
+      ? [
+          resumedManager,
+          ...(options?.resume?.progress?.remainingManagers
+            ?? cachedManagers.slice(cachedManagers.indexOf(resumedManager) + 1)),
+        ]
+      : cachedManagers;
+    const candidates = managers.filter(manager =>
+      manager === resumedManager || remaining.get(manager)?.length !== 0
     );
     const pkgManagers = candidates.filter(manager =>
-      !isContainerEngine(manager) || manager === options?.resume?.pkgManager ||
-      (systemService.getActivePkgManagers(system).includes(manager) && resolveUpgradeAllSteps(
+      !isContainerEngine(manager) || manager === resumedManager ||
+      (systemService.getActivePkgManagers(system).includes(manager) && resolveUpgradeAllRuns(
         systemId, operation, manager, getManagerConfig(pkgManagerConfigs, manager),
       ).length > 0)
     );
@@ -3058,15 +3415,22 @@ async function runUpgradeAll(
     }
 
     const allCommands: string[] = [];
-    const allOutputs: string[] = [];
-    let overallSuccess = true;
-    let reconnectionUsed = false;
-    let ruleWarning = false;
+    // A resumed upgrade keeps how the managers before the current one went.
+    const allOutputs: string[] = [...(options?.resume?.progress?.outputs ?? [])];
+    let overallSuccess = !options?.resume?.progress?.failed;
+    let recheck = true;
+    let managerWarning = !!options?.resume?.progress?.warning;
+    // The queued entry goes to the first manager that is upgraded or skipped.
+    let queuedHistoryId = options?.queuedHistoryId;
+    const skippedEntries: Array<{ historyId: number; error: string }> = [];
 
     const sshManager = getSSHManager();
-    const signal = getCancellationSignal(systemId);
     const sudoPassword = systemService.getSudoPassword(system as Record<string, unknown>);
-    let conn;
+    let conn: import("ssh2").Client | undefined;
+    const closeConnection = () => {
+      if (conn) try { sshManager.disconnect(conn); } catch {}
+      conn = undefined;
+    };
     const hooks = createUpgradeHookSession(systemId, operation, options);
     try {
       throwIfActiveOperationCancelled(systemId);
@@ -3092,14 +3456,9 @@ async function runUpgradeAll(
         throwIfActiveOperationCancelled(systemId);
       }
 
-      const resumeIndex = options?.resume
-        ? pkgManagers.findIndex((pmName) => pmName === options.resume?.pkgManager)
-        : -1;
-      const startIndex = resumeIndex >= 0 ? resumeIndex : 0;
-
-      for (const pmName of pkgManagers.slice(startIndex)) {
+      for (const pmName of pkgManagers) {
         throwIfActiveOperationCancelled(systemId);
-        const isResumeStep = options?.resume?.pkgManager === pmName;
+        const isResumeStep = resumedManager === pmName;
         if (!isResumeStep && !conn) {
           conn = await sshManager.connect(system as Record<string, unknown>, {
             systemId,
@@ -3114,27 +3473,47 @@ async function runUpgradeAll(
             continue;
           }
         }
-        const steps = resolveUpgradeAllSteps(
-          systemId,
-          operation,
-          pmName,
-          getManagerConfig(pkgManagerConfigs, pmName),
-          updates?.length ? uniquePackageNames(updates) : undefined,
-        );
-        const usesWatchtower = steps.some(step => step.usesWatchtower);
-        // A resumed process already has its environment; the secrets are only
-        // needed to keep redacting its output.
-        const secretInput = isResumeStep
+        const managerConfig = getManagerConfig(pkgManagerConfigs, pmName);
+        const resumedPackages = isResumeStep ? options?.resume?.progress?.packages : undefined;
+        let runs = resumedPackages
+          ? resolveUpgradeByNameRuns(systemId, pmName, managerConfig, resumedPackages, { separately: true })
+          : resolveUpgradeAllRuns(
+              systemId,
+              operation,
+              pmName,
+              managerConfig,
+              updates?.length ? uniquePackageNames(updates) : undefined,
+            );
+        const usesWatchtower = runs.some((run) => run.steps.some((step) => step.usesWatchtower));
+        // A resumed process already has its environment; the secrets are only needed to
+        // keep redacting its output, unless more packages follow.
+        const secretInput = isResumeStep && (resumedPackages?.length ?? 1) === 1
           ? resolveSecretInputForRedaction(system, pmName, usesWatchtower)
           : resolveSecretInput(system, pmName, usesWatchtower);
-        const maintenanceCommand = buildMaintenanceCommand(steps);
-        const cmd = isResumeStep
-          ? options!.resume!.command
-          : maintenanceCommand && withSecretEnvNote(maintenanceCommand, secretInput);
-        if (!cmd) {
-          if (updates) {
+        runs = runs.map((run) => ({ ...run, command: withSecretEnvNote(run.command, secretInput) }));
+        if (isResumeStep) {
+          if (resumedPackages && runs.length < resumedPackages.length) {
             overallSuccess = false;
             allOutputs.push(`[${pmName}] No selected-package upgrade script`);
+          }
+          // The command that runs is the one that was started, whatever the script is now.
+          const current = runs[0] ?? { packageName: resumedPackages?.[0] ?? null, steps: [] };
+          // Only a script that runs once for each package has more commands after it.
+          runs = [{ ...current, command: options!.resume!.command }, ...(resumedPackages ? runs.slice(1) : [])];
+        }
+        const cmd = describeUpgradeRuns(runs);
+        if (!cmd) {
+          const skipped = explainMissingUpgradeCommand(systemId, pmName, updates && uniquePackageNames(updates));
+          if (skipped) {
+            if (skipped.status === "failed") overallSuccess = false;
+            else managerWarning = true;
+            allOutputs.push(`[${pmName}] ${skipped.message}`);
+            outputStream.publish(systemId, { type: "warning", message: `[${pmName}] ${skipped.message}` });
+            // Recorded right away, as a later manager can fail or be cancelled.
+            const historyId = recordSkippedManager(systemId, operation, pmName, skipped, queuedHistoryId);
+            skippedEntries.push({ historyId, error: skipped.message });
+            if (queuedHistoryId) unfinishedHistoryId = undefined;
+            queuedHistoryId = undefined;
           }
           continue;
         }
@@ -3142,165 +3521,77 @@ async function runUpgradeAll(
         const stepStartedAt = getCurrentTimestamp();
         const histId =
           isResumeStep
-            ? options.resume!.historyId
-            : options?.queuedHistoryId && allCommands.length === 1 && startIndex === 0
-              ? options.queuedHistoryId
-              : insertStartedEntry(systemId, operation, pmName, cmd, stepStartedAt);
+            ? options!.resume!.historyId
+            : queuedHistoryId ?? insertStartedEntry(systemId, operation, pmName, cmd, stepStartedAt);
         unfinishedHistoryId = histId;
         hooks.lastHistoryId = histId;
-        if (isResumeStep || histId === options?.queuedHistoryId) {
-          markEntryStarted(histId, pmName, cmd, stepStartedAt);
+        if (isResumeStep || histId === queuedHistoryId) {
+          const shownCommand = resumedPackages
+            ? db.select({ command: updateHistory.command }).from(updateHistory).where(eq(updateHistory.id, histId)).get()?.command
+            : null;
+          markEntryStarted(histId, pmName, shownCommand ?? cmd, stepStartedAt);
         }
-        const preCount = db
-          .select()
-          .from(updateCache)
-          .where(eq(updateCache.systemId, systemId))
-          .all().length;
-        options?.onStepStarted?.({
-          historyId: histId,
-          pkgManager: pmName,
-          command: cmd,
-          preUpgradeUpdateCount: preCount,
-        });
-        outputStream.publish(systemId, { type: "started", command: cmd, pkgManager: pmName, startedAt: stepStartedAt });
-        const capture = captureCommandOutput(systemId);
-
-        const onDataCb = capture.onData;
-
-        const result = isResumeStep
-          ? await attemptReconnection(
-              systemId,
-              options!.resume!.persistentInfo,
-              options!.resume!.preUpgradeUpdateCount,
-              onDataCb,
-              secretInput,
-            )
-          : await sshManager.runPersistentCommand(
-              conn!,
-              cmd,
-              3600,
-              sudoPassword,
-              onDataCb,
-              {
-                signal,
-                secretInput,
-                onPersistentInfo: (info) => {
-                  setActiveOperationPersistentInfo(systemId, info);
-                  options?.onPersistentInfo?.({
-                    historyId: histId,
-                    pkgManager: pmName,
-                    command: cmd,
-                    info,
-                  });
-                },
-              },
-            );
-
-        let { stdout, stderr, exitCode } = result;
-        let inferred = "serverRebooted" in result && result.serverRebooted === true;
-        // A resumed upgrade's result comes from reconnecting, which may have rechecked.
-        let reconnectionRecheckSteps = isResumeStep ? (result as ReconnectionResult).recheckSteps ?? [] : [];
-        if ("timedOut" in result && result.timedOut) {
-          hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
-        }
-
-        if (exitCode === EXIT_MONITORING_LOST && result.persistentInfo) {
-          // Connection lost — attempt reconnection
-          try { sshManager.disconnect(conn!); } catch {}
-          conn = undefined;
-
-          const reconResult = await attemptReconnection(
-            systemId,
-            result.persistentInfo,
-            preCount,
-            onDataCb,
-            secretInput,
-          );
-          if (reconResult.timedOut) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
-
-          stdout = reconResult.stdout || stdout;
-          stderr = reconResult.stderr;
-          exitCode = reconResult.exitCode;
-          inferred = reconResult.serverRebooted;
-          reconnectionRecheckSteps = reconResult.recheckSteps ?? [];
-          reconnectionUsed = true;
-        }
-
-        if (isCancelledResult(exitCode)) {
-          const cleanup = watchtowerCleanup(pmName, cmd);
-          const unconfirmed = cleanup && !await stopWatchtower(systemId, conn, cleanup);
-          if (unconfirmed) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
-          const message = unconfirmed ? WATCHTOWER_STOP_UNCONFIRMED : hooks.postBlockedReason ? stderr : "Operation cancelled";
-          const status = unconfirmed ? "failed" : "cancelled";
-          const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = capture.forDisplay(stdout || stderr);
-          finishEntry(histId, status, {
-            // With what a check after a reboot ran before it was cancelled.
-            steps: [...createSingleStepHistory({
-              label: null,
-              pkgManager: pmName,
-              command: cmd,
-              output: combinedOutput,
-              error: message,
-              status,
-              startedAt: stepStartedAt,
-              completedAt: stepCompletedAt,
-            }), ...reconnectionRecheckSteps],
-            output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
-            error: message,
-          });
-          outputStream.publish(systemId, { type: "warning", message });
-          if (conn) {
-            sshManager.disconnect(conn);
-            conn = undefined;
-          }
-          return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: !unconfirmed });
-        }
-
-        const stepCompletedAt = getCurrentTimestamp();
-        const combinedOutput = capture.forDisplay(stdout || stderr);
-        const outcome = classifyMaintenanceCommand({
+        queuedHistoryId = undefined;
+        const result = await runManagerUpgrade({
           systemId,
-          pmName,
-          steps,
-          stdout,
-          stderr,
-          exitCode,
-          combinedOutput,
-          ruleOutput: capture.raw || combinedOutput,
-          inferred,
-          reconnectionUsed,
+          pkgManager: pmName,
+          runs,
+          historyId: histId,
+          hooks,
+          sudoPassword,
+          secretInput,
+          getConnection: async () => conn ??= await sshManager.connect(system as Record<string, unknown>, { systemId }),
+          closeConnection,
+          resume: isResumeStep ? options!.resume : undefined,
+          onRunStarted: (index, preUpgradeUpdateCount, finishedRuns) => options?.onStepStarted?.({
+            historyId: histId,
+            pkgManager: pmName,
+            command: runs[index].command,
+            preUpgradeUpdateCount,
+            progress: {
+              failed: !overallSuccess,
+              warning: managerWarning,
+              outputs: allOutputs.map((output) => clipForHistory(systemId, output, STEP_OUTPUT_LIMIT)),
+              ...(runs[index].packageName ? { packages: runs.slice(index).map((run) => run.packageName!) } : {}),
+              ...(index > 0 ? { finishedRuns } : {}),
+              remainingManagers: pkgManagers.slice(pkgManagers.indexOf(pmName) + 1),
+            },
+          }),
+          onPersistentInfo: (run, info) => options?.onPersistentInfo?.({
+            historyId: histId,
+            pkgManager: pmName,
+            command: run.command,
+            info,
+          }),
         });
-        if (!outcome.success) overallSuccess = false;
-        if (outcome.status === "warning" && !reconnectionUsed) ruleWarning = true;
-        allOutputs.push(outcome.output);
-
-        finishEntry(histId, outcome.status, {
-          steps: [
-            ...createSingleStepHistory({
-              label: null,
-              pkgManager: pmName,
-              command: cmd,
-              output: combinedOutput,
-              error: outcome.stepError,
-              status: outcome.status,
-              startedAt: stepStartedAt,
-              completedAt: stepCompletedAt,
-            }),
-            ...reconnectionRecheckSteps,
-          ],
-          output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
-          error: clipErrorForHistory(systemId, outcome.stepError),
-        });
+        if (result.cancelled) {
+          unfinishedHistoryId = undefined;
+          return await finalizeUpgrade(hooks, result.cancelled);
+        }
+        if (!result.success) overallSuccess = false;
+        if (result.warning) managerWarning = true;
+        // A command that may still be running could not be checked reliably.
+        recheck = !result.rechecked && !result.stateUnknown;
+        allOutputs.push(result.output);
         unfinishedHistoryId = undefined;
 
-        // If connection was lost, can't continue with remaining package managers
-        if (reconnectionUsed) break;
+        if (result.stateUnknown) {
+          for (const pkgManager of pkgManagers.slice(pkgManagers.indexOf(pmName) + 1)) {
+            const message = describeNotStarted();
+            allOutputs.push(`[${pkgManager}] ${message}`);
+            outputStream.publish(systemId, { type: "warning", message: `[${pkgManager}] ${message}` });
+            logHistory(systemId, operation, pkgManager, "failed", { error: message, startedAt: getCurrentTimestamp() });
+            overallSuccess = false;
+          }
+          break;
+        }
       }
 
-      if (allCommands.length === 0 && options?.queuedHistoryId) {
+      if (allCommands.length === 0 && (queuedHistoryId || skippedEntries.length)) {
         const error = allOutputs.join("\n") || "No upgrade command available";
-        finishEntry(options.queuedHistoryId, "failed", { error });
+        if (queuedHistoryId) finishEntry(queuedHistoryId, "failed", { error });
+        // Nothing was upgraded at all, so a warning is not enough.
+        for (const entry of skippedEntries) finishEntry(entry.historyId, "failed", { error: entry.error });
         if (conn) {
           sshManager.disconnect(conn);
           conn = undefined;
@@ -3308,15 +3599,15 @@ async function runUpgradeAll(
         return await finalizeUpgrade(hooks, { success: false, output: error });
       }
 
-      // Re-check after upgrade (skip if reconnection already ran one)
+      // Re-check after upgrade (skip if reconnection already ran one, or it may still be running)
       if (conn) {
         sshManager.disconnect(conn);
         conn = undefined;
       }
       return await finalizeUpgrade(
         hooks,
-        { success: overallSuccess, output: allOutputs.join("\n\n"), warning: (reconnectionUsed || ruleWarning) && overallSuccess },
-        { recheck: !reconnectionUsed },
+        { success: overallSuccess, output: allOutputs.join("\n\n"), warning: managerWarning && overallSuccess },
+        { recheck },
       );
     } catch (e) {
       if (conn) {
@@ -3325,6 +3616,8 @@ async function runUpgradeAll(
       }
       if (isOperationCancelledError(e)) {
         if (unfinishedHistoryId) finishEntry(unfinishedHistoryId, "cancelled", { error: e.message });
+        // A skipped manager took the queued entry, so nothing else would show the cancellation.
+        else if (skippedEntries.length) logHistory(systemId, operation, pkgManagers.join(","), "cancelled", { error: e.message });
         outputStream.publish(systemId, { type: "warning", message: e.message });
         return await finalizeUpgrade(hooks, { success: false, output: e.message, cancelled: true });
       }
@@ -3666,15 +3959,19 @@ export async function applyUpgradePackages(
       }
 
       const sshManager = getSSHManager();
-      const signal = getCancellationSignal(systemId);
       const sudoPassword = systemService.getSudoPassword(system as Record<string, unknown>);
       const selectedPackagesJson = JSON.stringify(selected.packageNames);
       const allCommands: string[] = [];
       const allOutputs: string[] = [];
       let overallSuccess = true;
-      let reconnectionUsed = false;
-      let ruleWarning = false;
-      let conn;
+      let recheck = true;
+      let managerWarning = false;
+      let unfinishedHistoryId: number | undefined;
+      let conn: import("ssh2").Client | undefined;
+      const closeConnection = () => {
+        if (conn) try { sshManager.disconnect(conn); } catch {}
+        conn = undefined;
+      };
       const hooks = createUpgradeHookSession(systemId, "upgrade_package");
 
       try {
@@ -3693,149 +3990,67 @@ export async function applyUpgradePackages(
 
         for (const [pmName, packagesForManager] of groupedUpdates) {
           throwIfActiveOperationCancelled(systemId);
-          const steps = resolveRuntimeSteps({
+          const resolvedRuns = resolveUpgradeByNameRuns(
             systemId,
-            operation: "upgrade_selected",
-            pkgManager: pmName,
-            pkgManagerConfig: getManagerConfig(pkgManagerConfigs, pmName),
-            packages: packagesForManager,
-          });
-          const maintenanceCommand = buildMaintenanceCommand(steps);
-          if (!maintenanceCommand) {
+            pmName,
+            getManagerConfig(pkgManagerConfigs, pmName),
+            packagesForManager,
+          );
+          const usesWatchtower = resolvedRuns.some((run) => run.steps.some((step) => step.usesWatchtower));
+          const secretInput = resolvedRuns.length ? resolveSecretInput(system, pmName, usesWatchtower) : null;
+          const runs = resolvedRuns.map((run) => ({ ...run, command: withSecretEnvNote(run.command, secretInput) }));
+          const cmd = describeUpgradeRuns(runs);
+          if (!cmd) {
             overallSuccess = false;
             allOutputs.push(`[${pmName}] No selected-package upgrade script`);
             continue;
           }
-          const secretInput = resolveSecretInput(system, pmName, steps.some(step => step.usesWatchtower));
-          const cmd = withSecretEnvNote(maintenanceCommand, secretInput);
           allCommands.push(cmd);
 
-          const stepStartedAt = getCurrentTimestamp();
-          const histId = insertStartedEntry(systemId, "upgrade_package", pmName, cmd, stepStartedAt);
+          const histId = insertStartedEntry(systemId, "upgrade_package", pmName, cmd);
+          unfinishedHistoryId = histId;
           hooks.lastHistoryId = histId;
-          outputStream.publish(systemId, {
-            type: "started",
-            command: cmd,
-            pkgManager: pmName,
-            startedAt: stepStartedAt,
-          });
-
-          const capture = captureCommandOutput(systemId);
-          const onDataCb = capture.onData;
-
-          const result = await sshManager.runPersistentCommand(
-            conn!,
-            cmd,
-            3600,
-            sudoPassword,
-            onDataCb,
-            {
-              signal,
-              secretInput,
-              onPersistentInfo: (info) => setActiveOperationPersistentInfo(systemId, info),
-            },
-          );
-
-          let { stdout, stderr, exitCode } = result;
-          let inferred = false;
-          let reconnectionRecheckSteps: ActivityStep[] = [];
-
-          if (exitCode === EXIT_MONITORING_LOST && result.persistentInfo) {
-            try { sshManager.disconnect(conn!); } catch {}
-            conn = null;
-
-            const reconResult = await attemptReconnection(
-              systemId,
-              result.persistentInfo,
-              selected.packageNames.length,
-              onDataCb,
-              secretInput,
-            );
-            if (reconResult.timedOut) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
-
-            stdout = reconResult.stdout || stdout;
-            stderr = reconResult.stderr;
-            exitCode = reconResult.exitCode;
-            inferred = reconResult.serverRebooted;
-            reconnectionRecheckSteps = reconResult.recheckSteps ?? [];
-            reconnectionUsed = true;
-          }
-
-          if (isCancelledResult(exitCode)) {
-            const cleanup = watchtowerCleanup(pmName, cmd);
-            const unconfirmed = cleanup && !await stopWatchtower(systemId, conn, cleanup);
-            if (unconfirmed) hooks.postBlockedReason = UPGRADE_STATE_UNKNOWN_REASON;
-            const message = unconfirmed ? WATCHTOWER_STOP_UNCONFIRMED : hooks.postBlockedReason ? stderr : "Operation cancelled";
-            const status = unconfirmed ? "failed" : "cancelled";
-            const stepCompletedAt = getCurrentTimestamp();
-            const combinedOutput = capture.forDisplay(stdout || stderr);
-            finishEntry(histId, status, {
-              packageCount: selected.packageNames.length,
-              packages: selectedPackagesJson,
-              steps: [...createSingleStepHistory({
-                label: null,
-                pkgManager: pmName,
-                command: cmd,
-                output: combinedOutput,
-                error: message,
-                status,
-                startedAt: stepStartedAt,
-                completedAt: stepCompletedAt,
-              }), ...reconnectionRecheckSteps],
-              output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
-              error: message,
-            });
-            outputStream.publish(systemId, { type: "warning", message });
-            if (conn) {
-              sshManager.disconnect(conn);
-              conn = null;
-            }
-            return await finalizeUpgrade(hooks, { success: false, output: message, cancelled: !unconfirmed });
-          }
-
-          const stepCompletedAt = getCurrentTimestamp();
-          const combinedOutput = capture.forDisplay(stdout || stderr);
-          const outcome = classifyMaintenanceCommand({
+          const result = await runManagerUpgrade({
             systemId,
-            pmName,
-            steps,
-            stdout,
-            stderr,
-            exitCode,
-            combinedOutput,
-            ruleOutput: capture.raw || combinedOutput,
-            inferred,
-            reconnectionUsed,
+            pkgManager: pmName,
+            runs,
+            historyId: histId,
+            packageInfo: { packageCount: selected.packageNames.length, packages: selectedPackagesJson },
+            hooks,
+            sudoPassword,
+            secretInput,
+            getConnection: async () => conn ??= await sshManager.connect(system as Record<string, unknown>, { systemId }),
+            closeConnection,
           });
-          if (!outcome.success) overallSuccess = false;
-          if (outcome.status === "warning" && !reconnectionUsed) ruleWarning = true;
-          finishEntry(histId, outcome.status, {
-            packageCount: selected.packageNames.length,
-            packages: selectedPackagesJson,
-            steps: [
-              ...createSingleStepHistory({
-                label: null,
-                pkgManager: pmName,
-                command: cmd,
-                output: combinedOutput,
-                error: outcome.stepError,
-                status: outcome.status,
-                startedAt: stepStartedAt,
-                completedAt: stepCompletedAt,
-              }),
-              ...reconnectionRecheckSteps,
-            ],
-            output: clipForHistory(systemId, stdout, STEP_OUTPUT_LIMIT),
-            error: clipErrorForHistory(systemId, outcome.stepError),
-          });
-          allOutputs.push(outcome.output);
+          unfinishedHistoryId = undefined;
+          if (result.cancelled) return await finalizeUpgrade(hooks, result.cancelled);
+          if (!result.success) overallSuccess = false;
+          if (result.warning) managerWarning = true;
+          recheck = !result.rechecked && !result.stateUnknown;
+          allOutputs.push(result.output);
 
-          if (reconnectionUsed) break;
+          if (result.stateUnknown) {
+            const managers = Array.from(groupedUpdates.keys());
+            for (const pkgManager of managers.slice(managers.indexOf(pmName) + 1)) {
+              const packages = groupedUpdates.get(pkgManager)!;
+              const message = describeNotStarted(packages);
+              allOutputs.push(`[${pkgManager}] ${message}`);
+              outputStream.publish(systemId, { type: "warning", message: `[${pkgManager}] ${message}` });
+              logHistory(systemId, "upgrade_package", pkgManager, "failed", {
+                packageCount: packages.length,
+                packages: JSON.stringify(packages),
+                error: message,
+                startedAt: getCurrentTimestamp(),
+              });
+              overallSuccess = false;
+            }
+            break;
+          }
         }
 
         if (conn) {
           sshManager.disconnect(conn);
-          conn = null;
+          conn = undefined;
         }
 
         return await finalizeUpgrade(
@@ -3843,22 +4058,24 @@ export async function applyUpgradePackages(
           {
             success: overallSuccess,
             output: allOutputs.join("\n\n"),
-            warning: (reconnectionUsed || ruleWarning) && overallSuccess,
+            warning: managerWarning && overallSuccess,
           },
-          { recheck: !reconnectionUsed },
+          { recheck },
         );
       } catch (e) {
         if (conn) {
           sshManager.disconnect(conn);
-          conn = null;
+          conn = undefined;
         }
+        const packageInfo = { packageCount: selected.packageNames.length, packages: selectedPackagesJson };
         if (isOperationCancelledError(e)) {
+          if (unfinishedHistoryId) finishEntry(unfinishedHistoryId, "cancelled", { ...packageInfo, error: e.message });
           outputStream.publish(systemId, { type: "warning", message: e.message });
           return await finalizeUpgrade(hooks, { success: false, output: e.message, cancelled: true });
         }
-        logHistory(systemId, "upgrade_package", Array.from(groupedUpdates.keys()).join(","), "failed", {
-          packageCount: selected.packageNames.length,
-          packages: selectedPackagesJson,
+        if (unfinishedHistoryId) finishEntry(unfinishedHistoryId, "failed", { ...packageInfo, error: String(e) });
+        else logHistory(systemId, "upgrade_package", Array.from(groupedUpdates.keys()).join(","), "failed", {
+          ...packageInfo,
           command: allCommands.join(" && "),
           steps: allCommands.length
             ? createSingleStepHistory({

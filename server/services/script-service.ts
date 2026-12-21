@@ -451,7 +451,7 @@ export const SCRIPT_OPERATION_PROFILES: Record<ScriptOperation, ScriptOperationP
     label: "Upgrade selected",
     allowedTypes: ["package_manager"],
     purpose: "Upgrades the packages selected by the user.",
-    stepBehavior: "Selected package placeholders are resolved immediately before SSH execution.",
+    stepBehavior: "Selected package placeholders are resolved immediately before SSH execution. A script that only uses {{package}} or {{quotedPackage}} runs once for each selected package.",
     outputConsumer: "Output is streamed live, stored in history, and followed by a recheck.",
     parserBehavior: "No parser configuration is used while upgrading selected packages.",
     exitCodeBehavior: "A non-zero exit code marks the selected-package upgrade as failed.",
@@ -3136,6 +3136,16 @@ const watchtowerPlaceholder = /\{\{config\.watchtower(Check|All|Selected)\}\}/;
 
 export function requiresWatchtower(script: ScriptDefinition | null): boolean {
   return !!script?.steps.some(step => watchtowerPlaceholder.test(step.command));
+}
+
+/**
+ * True when a script can only be given one package at a time, so it has to run once for
+ * each. The Watchtower placeholder takes all packages, as do the plural ones.
+ */
+export function takesOnePackage(script: ScriptDefinition): boolean {
+  const uses = (pattern: RegExp) => script.steps.some((step) => pattern.test(step.command));
+  return uses(/\{\{(package|quotedPackage)\}\}/)
+    && !uses(/\{\{(packages|quotedPackages|config\.watchtowerSelected)\}\}/);
 }
 
 export function resolveRuntimeSteps(args: {

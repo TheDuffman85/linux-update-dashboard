@@ -1137,7 +1137,7 @@
   "pages.scripts.runtime.full_upgrade_all.parserBehavior": "No se usa configuración de analizador al actualizar.",
   "pages.scripts.runtime.full_upgrade_all.exitCodeBehavior": "Un código no cero marca la actualización completa como fallida.",
   "pages.scripts.runtime.upgrade_selected.purpose": "Actualiza los paquetes seleccionados por el usuario.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Los marcadores de paquetes seleccionados se resuelven justo antes de ejecutar por SSH.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Los marcadores de paquetes seleccionados se resuelven justo antes de ejecutar por SSH. Un script que solo usa {{package}} o {{quotedPackage}} se ejecuta una vez por cada paquete seleccionado.",
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "La salida se transmite en vivo, se guarda en el historial y va seguida de una nueva comprobación.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "No se usa configuración de analizador al actualizar paquetes seleccionados.",
   "pages.scripts.runtime.upgrade_selected.exitCodeBehavior": "Un código no cero marca la actualización seleccionada como fallida.",

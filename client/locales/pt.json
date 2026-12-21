@@ -1151,7 +1151,7 @@
   "pages.scripts.runtime.upgrade_selected.outputConsumer": "A saída é transmitida ao vivo, armazenada no histórico e seguida por uma nova verificação.",
   "pages.scripts.runtime.upgrade_selected.parserBehavior": "Nenhuma configuração de analisador é usada durante a atualização dos pacotes selecionados.",
   "pages.scripts.runtime.upgrade_selected.purpose": "Atualiza os pacotes selecionados pelo usuário.",
-  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Placeholders de pacotes selecionados são resolvidos imediatamente antes da execução SSH.",
+  "pages.scripts.runtime.upgrade_selected.stepBehavior": "Placeholders de pacotes selecionados são resolvidos imediatamente antes da execução SSH. Um script que usa apenas {{package}} ou {{quotedPackage}} é executado uma vez para cada pacote selecionado.",
   "pages.scripts.save": "Salvar",
   "pages.scripts.savedParserStepNoLongerExists": "A etapa de analisador salva não existe mais. Escolha uma etapa existente antes de salvar este script.",
   "pages.scripts.savedParserStepOutsideCurrentList": "A etapa de analisador salva está fora da lista de etapas atual.",
