@@ -1,10 +1,11 @@
 import { useId } from "react";
 import { isContainerEngine } from "../../../shared/containers";
-import { getManagerCount } from "../../../shared/manager-counts";
+import { getManagerCount, type ManagerCounts } from "../../../shared/manager-counts";
 import { isPinnedUpdate, isSkippedByUpgradeAll } from "../../../shared/pinned-updates";
 import { useI18n } from "../../lib/i18n";
 import { useSystem, type CachedUpdate, type System } from "../../lib/systems";
 import type { ExcludedPackage } from "../../lib/updates";
+import { getActiveManagers } from "../../lib/upgrade-mode";
 import { Badge } from "../Badge";
 import { FullUpgradeToggle } from "../FullUpgradeToggle";
 import { countByManager, filterByManager, ManagerFilter } from "../systems/ManagerFilter";
@@ -14,6 +15,19 @@ export interface UpgradeSelection {
   isSelected: boolean;
   /** One entry per update. Always empty while the system is not selected. */
   excluded: ExcludedPackage[];
+}
+
+/**
+ * The package managers a run can be limited to: the active ones, also without updates, and any
+ * other that still has some. The chosen one stays listed when it is neither, as the run must
+ * not extend to the other managers by itself.
+ */
+export function getRunManagers(
+  activeManagers: readonly string[],
+  counts: Readonly<ManagerCounts>,
+  chosen: string | null,
+): string[] {
+  return [...new Set([...activeManagers, ...Object.keys(counts), ...(chosen === null ? [] : [chosen])])];
 }
 
 /** The updates left out of a run, of those that it covers when limited to one package manager. */
@@ -102,6 +116,7 @@ export function UpgradeSystemUpdates({
   name,
   selection,
   fullUpgrade,
+  activeManagers,
   manager,
   onManagerChange,
   onSelectionChange,
@@ -110,6 +125,8 @@ export function UpgradeSystemUpdates({
   name: string;
   selection: UpgradeSelection;
   fullUpgrade: boolean;
+  /** The system's package managers, which the filter offers even without updates. */
+  activeManagers: readonly string[];
   /** The package manager the run is limited to on this system, or null for all. */
   manager: string | null;
   /** Left out while the whole dialog is limited to one package manager. */
@@ -149,8 +166,8 @@ export function UpgradeSystemUpdates({
   }
 
   const updateCounts = countByManager(data.updates);
-  // The chosen manager stays listed when its last update is gone, so the limit stays visible.
-  const managers = [...new Set([...Object.keys(updateCounts), ...(manager ? [manager] : [])])];
+  const managers = getRunManagers(activeManagers, updateCounts, manager);
+  const listedUpdates = filterByManager(data.updates, manager);
 
   return (
     <>
@@ -159,66 +176,72 @@ export function UpgradeSystemUpdates({
           <ManagerFilter managers={managers} counts={updateCounts} value={manager} onChange={onManagerChange} />
         </div>
       )}
-      {/* Focusable, so the keyboard can scroll a long list. */}
-      <div
-        role="region"
-        aria-label={`${name}: ${t("pages.systemDetail.availableUpdates")}`}
-        tabIndex={0}
-        className="max-h-64 overflow-y-auto"
-      >
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="border-b border-border text-start text-slate-500 dark:text-slate-400">
-              <th scope="col" className="px-3 py-1.5 text-start font-medium">{t("pages.systemDetail.package")}</th>
-              <th scope="col" className="hidden px-3 py-1.5 text-start font-medium sm:table-cell">{t("pages.systemDetail.current")}</th>
-              <th scope="col" className="px-3 py-1.5 text-start font-medium">{t("pages.systemDetail.available")}</th>
-              <th scope="col" className="hidden px-3 py-1.5 text-start font-medium sm:table-cell">{t("pages.systemDetail.manager")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filterByManager(data.updates, manager).map((update) => (
-              <tr key={update.id} className="border-b border-border align-top last:border-0">
-                <td className="px-3 py-1.5">
-                  <label
-                    className="flex flex-wrap items-center gap-x-1.5 gap-y-1"
-                    title={
-                      isPinnedUpdate(update)
-                        ? t("pages.systemDetail.pinnedUpgradeBlocked")
-                        : isSkippedByUpgradeAll(update, fullUpgrade)
-                          ? t("pages.dashboard.keptBackNeedsFullUpgrade")
-                          : undefined
-                    }
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isUpdateSelected(update, selection, fullUpgrade)}
-                      disabled={isSkippedByUpgradeAll(update, fullUpgrade)}
-                      onChange={() => onSelectionChange(toggleUpdateSelection(data.updates, update, selection, fullUpgrade))}
-                      className="mr-1 shrink-0 rounded disabled:opacity-50 rtl:ml-1 rtl:mr-0"
-                    />
-                    <span className="min-w-0 break-all">{update.packageName}</span>
-                    {update.isSecurity ? (
-                      <Badge variant="danger" small>{t("pages.systemDetail.security")}</Badge>
-                    ) : null}
-                    {update.isKeptBack ? (
-                      <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
-                    ) : null}
-                  </label>
-                  {/* The versions of containers are image IDs, so show the image as well. */}
-                  {isContainerEngine(update.pkgManager) && update.repository ? (
-                    <div className="break-all text-slate-500 dark:text-slate-400">{update.repository}</div>
-                  ) : null}
-                </td>
-                <td className="hidden break-all px-3 py-1.5 font-mono text-slate-500 dark:text-slate-400 sm:table-cell">
-                  {update.currentVersion || "-"}
-                </td>
-                <td className="break-all px-3 py-1.5 font-mono font-medium">{update.newVersion || "-"}</td>
-                <td className="hidden px-3 py-1.5 text-slate-500 dark:text-slate-400 sm:table-cell">{update.pkgManager}</td>
+      {listedUpdates.length === 0 ? (
+        <p className="p-3 text-xs text-slate-500 dark:text-slate-400">
+          {t("pages.systemDetail.noUpdatesAvailable")}
+        </p>
+      ) : (
+        // Focusable, so the keyboard can scroll a long list.
+        <div
+          role="region"
+          aria-label={`${name}: ${t("pages.systemDetail.availableUpdates")}`}
+          tabIndex={0}
+          className="max-h-64 overflow-y-auto"
+        >
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-border text-start text-slate-500 dark:text-slate-400">
+                <th scope="col" className="px-3 py-1.5 text-start font-medium">{t("pages.systemDetail.package")}</th>
+                <th scope="col" className="hidden px-3 py-1.5 text-start font-medium sm:table-cell">{t("pages.systemDetail.current")}</th>
+                <th scope="col" className="px-3 py-1.5 text-start font-medium">{t("pages.systemDetail.available")}</th>
+                <th scope="col" className="hidden px-3 py-1.5 text-start font-medium sm:table-cell">{t("pages.systemDetail.manager")}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {listedUpdates.map((update) => (
+                <tr key={update.id} className="border-b border-border align-top last:border-0">
+                  <td className="px-3 py-1.5">
+                    <label
+                      className="flex flex-wrap items-center gap-x-1.5 gap-y-1"
+                      title={
+                        isPinnedUpdate(update)
+                          ? t("pages.systemDetail.pinnedUpgradeBlocked")
+                          : isSkippedByUpgradeAll(update, fullUpgrade)
+                            ? t("pages.dashboard.keptBackNeedsFullUpgrade")
+                            : undefined
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isUpdateSelected(update, selection, fullUpgrade)}
+                        disabled={isSkippedByUpgradeAll(update, fullUpgrade)}
+                        onChange={() => onSelectionChange(toggleUpdateSelection(data.updates, update, selection, fullUpgrade))}
+                        className="mr-1 shrink-0 rounded disabled:opacity-50 rtl:ml-1 rtl:mr-0"
+                      />
+                      <span className="min-w-0 break-all">{update.packageName}</span>
+                      {update.isSecurity ? (
+                        <Badge variant="danger" small>{t("pages.systemDetail.security")}</Badge>
+                      ) : null}
+                      {update.isKeptBack ? (
+                        <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
+                      ) : null}
+                    </label>
+                    {/* The versions of containers are image IDs, so show the image as well. */}
+                    {isContainerEngine(update.pkgManager) && update.repository ? (
+                      <div className="break-all text-slate-500 dark:text-slate-400">{update.repository}</div>
+                    ) : null}
+                  </td>
+                  <td className="hidden break-all px-3 py-1.5 font-mono text-slate-500 dark:text-slate-400 sm:table-cell">
+                    {update.currentVersion || "-"}
+                  </td>
+                  <td className="break-all px-3 py-1.5 font-mono font-medium">{update.newVersion || "-"}</td>
+                  <td className="hidden px-3 py-1.5 text-slate-500 dark:text-slate-400 sm:table-cell">{update.pkgManager}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </>
   );
 }
@@ -349,6 +372,7 @@ export function UpgradeSystemRow({
             name={system.name}
             selection={selection}
             fullUpgrade={fullUpgradeEnabled}
+            activeManagers={getActiveManagers(system)}
             manager={manager}
             onManagerChange={onManagerChange}
             onSelectionChange={onSelectionChange}

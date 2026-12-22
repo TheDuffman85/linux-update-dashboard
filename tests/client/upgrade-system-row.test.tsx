@@ -7,6 +7,7 @@ vi.mock("../../client/lib/systems", () => ({ useSystem: mockUseSystem }));
 
 import {
   countUpdatesInRun,
+  getRunManagers,
   selectAllInRun,
   toggleUpdateSelection,
   UpgradeSystemRow,
@@ -31,7 +32,7 @@ const update = {
 
 const all: UpgradeSelection = { isSelected: true, excluded: [] };
 
-function renderUpdates(query: Record<string, unknown>, selection = all, fullUpgrade = false, manager: string | null = null, onManagerChange: (() => void) | undefined = vi.fn()): string {
+function renderUpdates(query: Record<string, unknown>, selection = all, fullUpgrade = false, manager: string | null = null, activeManagers = ["apt"]): string {
   mockUseSystem.mockReturnValue({ data: undefined, isError: false, isFetching: false, refetch: vi.fn(), ...query });
   return renderToStaticMarkup(
     <UpgradeSystemUpdates
@@ -39,8 +40,9 @@ function renderUpdates(query: Record<string, unknown>, selection = all, fullUpgr
       name="Agent"
       selection={selection}
       fullUpgrade={fullUpgrade}
+      activeManagers={activeManagers}
       manager={manager}
-      onManagerChange={onManagerChange}
+      onManagerChange={vi.fn()}
       onSelectionChange={vi.fn()}
     />,
   );
@@ -102,7 +104,7 @@ describe("UpgradeSystemRow", () => {
     expect(html).toContain("nginx:latest");
   });
 
-  test("offers a package manager filter only when several managers have updates", () => {
+  test("offers a package manager filter only when there are several managers", () => {
     const docker = { ...update, id: 2, pkgManager: "docker", packageName: "web" };
     const filtered = renderUpdates({ data: { updates: [docker, update, { ...update, id: 3, packageName: "curl" }] } });
     const buttons = [...filtered.matchAll(/<button[^>]*aria-pressed="(\w+)"[^>]*>(\w+)<span[^>]*>(\d+)</g)]
@@ -110,6 +112,22 @@ describe("UpgradeSystemRow", () => {
     expect(buttons).toEqual([["true", "All", "3"], ["false", "apt", "2"], ["false", "docker", "1"]]);
 
     expect(renderUpdates({ data: { updates: [update] } })).not.toContain("Filter by package manager");
+  });
+
+  test("offers the active package managers that have no updates as well", () => {
+    const html = renderUpdates({ data: { updates: [update] } }, all, false, null, ["apt", "docker"]);
+    expect(html).toMatch(/>docker<span[^>]*>0</);
+
+    const empty = renderUpdates({ data: { updates: [update] } }, all, false, "docker", ["apt", "docker"]);
+    expect(empty).toContain("Filter by package manager");
+    expect(empty).toContain("No updates available");
+    expect(empty).not.toContain("<table");
+  });
+
+  test("lists the managers that a run can be limited to", () => {
+    expect(getRunManagers(["apt", "docker", "apt"], { docker: 2 }, null)).toEqual(["apt", "docker"]);
+    // Neither remaining updates nor the chosen limit may disappear from the filter.
+    expect(getRunManagers(["apt"], { snap: 1 }, "docker")).toEqual(["apt", "snap", "docker"]);
   });
 
   test("lists only the updates of the manager that the run is limited to", () => {

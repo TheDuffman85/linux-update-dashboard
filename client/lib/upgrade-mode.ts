@@ -3,7 +3,8 @@ import type { System } from "./systems";
 /** Whether some of the systems default to a full upgrade, all of them, or none. */
 export type FullUpgradeState = boolean | "mixed";
 
-type UpgradeModeSystem = Pick<System, "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers" | "pkgManagerConfigs">;
+type ManagedSystem = Pick<System, "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers">;
+type UpgradeModeSystem = ManagedSystem & Pick<System, "pkgManagerConfigs">;
 
 function parseManagerList(value: unknown): string[] {
   if (Array.isArray(value)) {
@@ -42,7 +43,8 @@ function getConfigEntry(configs: Record<string, unknown>, manager: string): Reco
     : {};
 }
 
-function getActiveManagers(system: UpgradeModeSystem): string[] {
+/** The package managers found on a system that are not turned off. */
+export function getActiveManagers(system: ManagedSystem): string[] {
   const detectedManagers = parseManagerList(system.detectedPkgManagers);
   const disabledManagers = parseManagerList(system.disabledPkgManagers);
   const detected = detectedManagers.length

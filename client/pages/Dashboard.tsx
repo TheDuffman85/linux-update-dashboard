@@ -13,7 +13,7 @@ import { getGroupSelectionState, SystemGroupHeading, type DialogSystemGroup } fr
 import { UpgradeBatchBanner } from "../components/dashboard/UpgradeBatchBanner";
 import { ManagerFilter } from "../components/systems/ManagerFilter";
 import { addToManagerCount, getManagerCount, type ManagerCounts } from "../../shared/manager-counts";
-import { countAvailableUpdates, countUpdatesInRun, getExcludedInRun, selectAllInRun, UpgradeSystemRow, type UpgradeSelection } from "../components/dashboard/UpgradeSystemRow";
+import { countAvailableUpdates, countUpdatesInRun, getExcludedInRun, getRunManagers, selectAllInRun, UpgradeSystemRow, type UpgradeSelection } from "../components/dashboard/UpgradeSystemRow";
 import { FullUpgradeToggle } from "../components/FullUpgradeToggle";
 import { RefreshButton } from "../components/RefreshButton";
 import { UpgradeMenuButton } from "../components/UpgradeMenuButton";
@@ -53,7 +53,7 @@ import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
 import { useUpgrade } from "../context/UpgradeContext";
 import { useI18n } from "../lib/i18n";
-import { getFullUpgradeState, isDefaultFullUpgradeEnabled, supportsDefaultUpgradeModeOverride } from "../lib/upgrade-mode";
+import { getActiveManagers, getFullUpgradeState, isDefaultFullUpgradeEnabled, supportsDefaultUpgradeModeOverride } from "../lib/upgrade-mode";
 import {
   dashboardSearchIncludesHidden,
   filterDashboardSystems,
@@ -627,9 +627,7 @@ export default function Dashboard() {
   const selectedSystems = modalSystems.filter((system) => countSystemUpdatesInRun(system) > 0);
   const selectedUpdateCount = selectedSystems.reduce((sum, system) => sum + countSystemUpdatesInRun(system), 0);
   const upgradeCountsByManager = sumUpdateCountsByManager(modalSystems);
-  // The chosen manager stays, also when its last update is gone: the run must not
-  // extend to the other managers by itself.
-  const upgradeManagers = [...new Set([...Object.keys(upgradeCountsByManager), ...(upgradeManager ? [upgradeManager] : [])])];
+  const upgradeManagers = getRunManagers(modalSystems.flatMap(getActiveManagers), upgradeCountsByManager, upgradeManager);
   const listedModalSystems = upgradeManager === null
     ? modalSystems
     : modalSystems.filter((system) => getManagerCount(system.updateCountsByManager, upgradeManager) > 0);
@@ -1226,8 +1224,9 @@ export default function Dashboard() {
         {modalSystems.length > 0 ? (
           <div className="mb-4">
             {orderedGroupsForModal.length === 0 ? (
+              // Only the chosen package manager has none.
               <div className="rounded-lg border border-dashed border-border p-4 text-sm text-slate-500 dark:text-slate-400">
-                {t("pages.dashboard.noSystemsHaveUpdates")}
+                {t("pages.systemDetail.noUpdatesAvailable")}
               </div>
             ) : (
               <div className="space-y-3">
