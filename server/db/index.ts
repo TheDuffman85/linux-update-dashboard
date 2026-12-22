@@ -390,6 +390,8 @@ export function initDatabase(
     package_name TEXT NOT NULL,
     current_version TEXT,
     new_version TEXT NOT NULL,
+    current_version_label TEXT,
+    new_version_label TEXT,
     architecture TEXT,
     repository TEXT,
     is_security INTEGER NOT NULL DEFAULT 0,
@@ -397,6 +399,8 @@ export function initDatabase(
     cached_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, pkg_manager, package_name)
   )`);
+  addColumnIfMissing("update_cache", "current_version_label", "TEXT");
+  addColumnIfMissing("update_cache", "new_version_label", "TEXT");
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS installed_package_cache (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -419,6 +423,8 @@ export function initDatabase(
     package_name TEXT NOT NULL,
     current_version TEXT,
     new_version TEXT NOT NULL,
+    current_version_label TEXT,
+    new_version_label TEXT,
     architecture TEXT,
     repository TEXT,
     is_security INTEGER NOT NULL DEFAULT 0,
@@ -431,6 +437,8 @@ export function initDatabase(
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, pkg_manager, package_name, new_version)
   )`);
+  addColumnIfMissing("hidden_updates", "current_version_label", "TEXT");
+  addColumnIfMissing("hidden_updates", "new_version_label", "TEXT");
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS known_pins (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

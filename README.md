@@ -450,6 +450,8 @@ Package upgrades are stored on the router's writable overlay and do not replace 
 
 The dashboard lists all containers, including stopped ones, as the SSH user without sudo. If that user cannot access an engine, detection shows a warning and skips the engine, unless it was detected before. Fix the access, then use **Package managers → Detect again** and save. The generated sudoers file grants no engine access.
 
+The installed version is the one the image names in its `org.opencontainers.image.version` label. The label is only used if the image also names its source, because images inherit labels from their base image. Without a usable label, the list shows the start of the image digest, such as `sha256:7d9160871587`, or of the image ID for images without a digest. This reads the local engine only and pulls nothing. An image you build yourself can still show the version of its base image.
+
 - **Docker:** the SSH user needs access to the daemon socket, usually through the `docker` group. [Membership grants root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/). Reconnect after changing it.
 - **Podman:** rootless containers are separate for each user, so connect as the account that owns them. Otherwise the list can be empty without a warning. If `docker` is an alias for Podman, disable one of the two managers.
 

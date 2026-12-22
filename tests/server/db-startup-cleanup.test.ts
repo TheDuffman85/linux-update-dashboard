@@ -461,6 +461,8 @@ describe("database startup cleanup", () => {
     expect(columns.some((column) => column.name === "update_priority")).toBe(true);
 
     expect(hiddenColumns.some((column) => column.name === "hide_reason")).toBe(true);
+    expect(hiddenColumns.some((column) => column.name === "current_version_label")).toBe(true);
+    expect(hiddenColumns.some((column) => column.name === "new_version_label")).toBe(true);
 
     const restarted = listSystems();
     expect(restarted).toHaveLength(1);

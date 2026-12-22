@@ -1095,6 +1095,8 @@ describe("telegram bot commands", () => {
           updates: [
             { packageName: "bash", currentVersion: "5.2.15", newVersion: "5.2.21" },
             { packageName: "openssl", currentVersion: "3.0.2", newVersion: "3.0.3" },
+            { packageName: "web", currentVersion: "ba9876543210", newVersion: "0123456789ab", currentVersionLabel: "26.12.1", newVersionLabel: "26.12.2" },
+            { packageName: "db", currentVersion: "aaaaaaaaaaaa", newVersion: "bbbbbbbbbbbb", currentVersionLabel: null, newVersionLabel: null },
           ],
           history: [],
         }), { status: 200 });
@@ -1144,10 +1146,12 @@ describe("telegram bot commands", () => {
       },
     });
 
-    const packageMessage = sentBodies.find((body) => body.includes("Package updates for alpha (#1): 2 packages"));
+    const packageMessage = sentBodies.find((body) => body.includes("Package updates for alpha (#1): 4 packages"));
     expect(packageMessage).toBeTruthy();
     const parsedBody = JSON.parse(packageMessage || "{}") as { text?: string; reply_markup?: { inline_keyboard?: Array<Array<{ callback_data?: string }>> } };
     expect(parsedBody.text).toContain("- bash: 5.2.15 -> 5.2.21");
+    expect(parsedBody.text).toContain("- web: 26.12.1 -> 26.12.2");
+    expect(parsedBody.text).toContain("- db: aaaaaaaaaaaa -> bbbbbbbbbbbb");
     expect(parsedBody.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data).toBe("menu:list:pkglist:0");
   });
 

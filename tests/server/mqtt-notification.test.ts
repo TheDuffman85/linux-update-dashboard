@@ -282,7 +282,8 @@ describe("mqtt notifications", () => {
     getDb().insert(updateCache).values([
       { systemId: systemRow.id, pkgManager: "apt", packageName: "bash", newVersion: "1", isSecurity: 0 },
       { systemId: systemRow.id, pkgManager: "apt", packageName: "curl", newVersion: "1", isSecurity: 0, isKeptBack: 1 },
-      { systemId: systemRow.id, pkgManager: "apt", packageName: "openssl", newVersion: "1", isSecurity: 1 },
+      { systemId: systemRow.id, pkgManager: "apt", packageName: "openssl", newVersion: "1", isSecurity: 1,
+        currentVersion: "ba9876543210", currentVersionLabel: "26.12.1", newVersionLabel: "26.12.2" },
     ]).run();
 
     getDb().insert(notifications).values({
@@ -355,6 +356,11 @@ describe("mqtt notifications", () => {
     expect(attributesPayload.packages[0].package_name).toBe("bash");
     expect(attributesPayload.packages[1].is_kept_back).toBe(true);
     expect(attributesPayload.packages[2].is_security).toBe(true);
+    // The labels are extra, so automations can keep comparing the versions themselves.
+    expect(attributesPayload.packages[0]).toMatchObject({ new_version: "1", current_version_label: null, new_version_label: null });
+    expect(attributesPayload.packages[2]).toMatchObject({
+      current_version: "ba9876543210", new_version: "1", current_version_label: "26.12.1", new_version_label: "26.12.2",
+    });
 
     expect(runtimeClient.subscriptions.some((entry) => entry.topics.some((topic) => topic.endsWith("/system_1/command")))).toBe(true);
 

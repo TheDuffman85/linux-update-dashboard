@@ -276,6 +276,8 @@ function buildSafeSystemAttributes(
         package_name: entry.packageName,
         current_version: entry.currentVersion,
         new_version: entry.newVersion,
+        current_version_label: entry.currentVersionLabel,
+        new_version_label: entry.newVersionLabel,
         architecture: entry.architecture,
         repository: entry.repository,
         is_security: entry.isSecurity === 1,

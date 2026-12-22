@@ -41,6 +41,8 @@ import {
   useDismissPackageIssue,
   buildPackageSummaryMap,
   packageSummaryKey,
+  shownCurrentVersion,
+  shownNewVersion,
   useInstalledPackages,
   useUpdateSystemUpgradeMode,
   type CustomActionSummary,
@@ -245,12 +247,19 @@ export function PackageNameCell({
 
 /**
  * The line below the name of an update. Containers have no description and their inventory
- * only knows the state, so show the image, as the versions are image IDs.
+ * only knows the state, so show the image, as the versions can be digests.
  */
 function getUpdateSummary(update: CachedUpdate, packageSummaries?: Map<string, string>): string | null {
   return isContainerEngine(update.pkgManager)
     ? update.repository
     : packageSummaries?.get(packageSummaryKey(update.pkgManager, update.packageName)) ?? null;
+}
+
+/** The line below the name of an installed package. Containers also show their image, as the version does not name it. */
+function getInstalledSummary(pkg: InstalledPackage): string | null {
+  return isContainerEngine(pkg.pkgManager)
+    ? [pkg.repository, pkg.summary].filter(Boolean).join(" · ") || null
+    : pkg.summary;
 }
 
 function UpdatesTable({
@@ -363,11 +372,11 @@ function UpdatesTable({
                   ) : null}
                 </PackageNameCell>
               </td>
-              <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs">
-                {u.currentVersion || "-"}
+              <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs" title={(u.currentVersionLabel && u.currentVersion) || undefined}>
+                {shownCurrentVersion(u) || "-"}
               </td>
-              <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all">
-                {u.newVersion || "-"}
+              <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all" title={(u.newVersionLabel && u.newVersion) || undefined}>
+                {shownNewVersion(u) || "-"}
               </td>
               <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">
                 {u.pkgManager}
@@ -382,7 +391,7 @@ function UpdatesTable({
                     onClick={() => onHide(u)}
                     disabled={selectionDisabled || hideBusy}
                     className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 transition-colors disabled:opacity-50"
-                    title={t("pages.systemDetail.hidePackageVersion", { packageName: u.packageName, version: u.newVersion || "" }).trim()}
+                    title={t("pages.systemDetail.hidePackageVersion", { packageName: u.packageName, version: shownNewVersion(u) }).trim()}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3l18 18" />
@@ -413,7 +422,9 @@ export function filterAvailableUpdates(
     [
       update.packageName,
       update.currentVersion,
+      update.currentVersionLabel,
       update.newVersion,
+      update.newVersionLabel,
       update.pkgManager,
       update.repository,
       update.isSecurity ? t("pages.systemDetail.security") : null,
@@ -596,11 +607,11 @@ function HiddenUpdatesSection({
                     <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
                   ) : null}
                 </td>
-                <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs">
-                  {update.currentVersion || "-"}
+                <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs" title={(update.currentVersionLabel && update.currentVersion) || undefined}>
+                  {shownCurrentVersion(update) || "-"}
                 </td>
-                <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all">
-                  {update.newVersion || "-"}
+                <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all" title={(update.newVersionLabel && update.newVersion) || undefined}>
+                  {shownNewVersion(update) || "-"}
                 </td>
                 <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">
                   {update.pkgManager}
@@ -614,7 +625,7 @@ function HiddenUpdatesSection({
                     onClick={() => onUnhide(update)}
                     disabled={busy}
                     className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 transition-colors disabled:opacity-50"
-                    title={t("pages.systemDetail.unhidePackageVersion", { packageName: update.packageName, version: update.newVersion || "" }).trim()}
+                    title={t("pages.systemDetail.unhidePackageVersion", { packageName: update.packageName, version: shownNewVersion(update) }).trim()}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.522 5 12 5s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S3.732 16.057 2.458 12z" />
@@ -644,7 +655,7 @@ export function filterInstalledPackages(
       pkg.currentVersion,
       pkg.pkgManager,
       pkg.architecture,
-      pkg.summary,
+      getInstalledSummary(pkg),
     ].some((value) => value?.toLowerCase().includes(query))
   );
 }
@@ -724,7 +735,7 @@ export function InstalledPackagesSection({
                       <PackageNameCell
                         packageName={pkg.packageName}
                         pkgManager={pkg.pkgManager}
-                        summary={pkg.summary}
+                        summary={getInstalledSummary(pkg)}
                         packageInfoManagers={packageInfoManagers}
                         onShowPackageInfo={onShowPackageInfo}
                       />
@@ -3100,7 +3111,7 @@ function SystemDetailPage() {
           addToast(
             t("pages.systemDetail.toast.hiddenPackageVersion", {
               packageName: pendingHideUpdate.packageName,
-              version: pendingHideUpdate.newVersion,
+              version: shownNewVersion(pendingHideUpdate),
             }),
             "success",
           );
@@ -3122,7 +3133,7 @@ function SystemDetailPage() {
           addToast(
             t("pages.systemDetail.toast.unhidPackageVersion", {
               packageName: hiddenUpdateRow.packageName,
-              version: hiddenUpdateRow.newVersion || "",
+              version: shownNewVersion(hiddenUpdateRow),
             }).trim(),
             "success",
           ),
@@ -3759,7 +3770,7 @@ function SystemDetailPage() {
           pendingHideUpdate
             ? t("pages.systemDetail.hideUpdateMessage", {
                 packageName: pendingHideUpdate.packageName,
-                version: pendingHideUpdate.newVersion || "",
+                version: shownNewVersion(pendingHideUpdate),
                 systemName: system.name,
               })
             : ""

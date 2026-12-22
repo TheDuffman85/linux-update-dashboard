@@ -1296,6 +1296,8 @@ function storeUpdates(systemId: number, updates: ParsedUpdate[]): void {
         packageName: u.packageName,
         currentVersion: u.currentVersion,
         newVersion: u.newVersion ?? "",
+        currentVersionLabel: u.currentVersionLabel ?? null,
+        newVersionLabel: u.newVersionLabel ?? null,
         architecture: u.architecture,
         repository: u.repository,
         isSecurity: u.isSecurity ? 1 : 0,
@@ -1311,6 +1313,8 @@ function storeUpdates(systemId: number, updates: ParsedUpdate[]): void {
         set: {
           currentVersion: u.currentVersion,
           newVersion: u.newVersion ?? "",
+          currentVersionLabel: u.currentVersionLabel ?? null,
+          newVersionLabel: u.newVersionLabel ?? null,
           architecture: u.architecture,
           repository: u.repository,
           isSecurity: u.isSecurity ? 1 : 0,
@@ -1616,11 +1620,12 @@ async function checkUpdatesUnlocked(
             sudoPassword,
             capture.onData,
             signal,
-            { secretInput, ...(usesWatchtower ? { keepRawStdout: true } : {}) }
+            { secretInput, ...(usesWatchtower ? { keepRawOutput: true } : {}) }
           );
-          // A registry password can match a container name. Parse the report as it was
-          // sent, and mask messages built from it.
+          // A registry password can match a container or repository name. Parse the report
+          // and image details as they were sent, and mask messages built from them.
           const parsedStdout = result.rawStdout ?? result.stdout;
+          const parsedStderr = result.rawStderr ?? result.stderr;
           if (cleanup && result.exitCode < 0 && !await stopWatchtower(systemId, conn, cleanup)) {
             const message = "Could not confirm that the Watchtower check stopped. Check the engine.";
             pub({ type: "warning", message });
@@ -1697,12 +1702,12 @@ async function checkUpdatesUnlocked(
             }
           }
           lastStdout = parsedStdout;
-          lastStderr = result.stderr;
+          lastStderr = parsedStderr;
           lastExitCode = result.exitCode;
           commandResults.push({
             command: commands[i],
             stdout: parsedStdout,
-            stderr: result.stderr,
+            stderr: parsedStderr,
             exitCode: result.exitCode,
           });
           allSteps.push(

@@ -3,7 +3,12 @@ import type { PackageManagerConfigValue } from "../../package-manager-configs";
 export interface ParsedUpdate {
   packageName: string;
   currentVersion: string | null;
+  /** Shown instead of `currentVersion` when that is not readable, such as the ID of a container image. */
+  currentVersionLabel?: string | null;
+  /** Identifies the update, for example to keep it hidden. */
   newVersion: string | null;
+  /** Shown instead of `newVersion`, like `currentVersionLabel`. */
+  newVersionLabel?: string | null;
   architecture: string | null;
   repository: string | null;
   isSecurity: boolean;

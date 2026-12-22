@@ -143,6 +143,8 @@ interface SystemUpdate {
   packageName: string;
   currentVersion?: string | null;
   newVersion?: string | null;
+  currentVersionLabel?: string | null;
+  newVersionLabel?: string | null;
   isKeptBack?: number;
 }
 
@@ -733,12 +735,10 @@ function formatCount(count: number, noun: string): string {
 }
 
 function formatPackageUpdateEntry(update: SystemUpdate): string {
-  const currentVersion = typeof update.currentVersion === "string" && update.currentVersion.length > 0
-    ? update.currentVersion
-    : null;
-  const newVersion = typeof update.newVersion === "string" && update.newVersion.length > 0
-    ? update.newVersion
-    : null;
+  const currentVersion = update.currentVersionLabel
+    || (typeof update.currentVersion === "string" && update.currentVersion.length > 0 ? update.currentVersion : null);
+  const newVersion = update.newVersionLabel
+    || (typeof update.newVersion === "string" && update.newVersion.length > 0 ? update.newVersion : null);
 
   let text = `- ${update.packageName}`;
   if (currentVersion && newVersion) {

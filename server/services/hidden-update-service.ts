@@ -27,6 +27,8 @@ interface UpdateIdentity {
 
 interface UpdateShape extends UpdateIdentity {
   currentVersion?: string | null;
+  currentVersionLabel?: string | null;
+  newVersionLabel?: string | null;
   architecture?: string | null;
   repository?: string | null;
   isSecurity?: boolean | number;
@@ -60,6 +62,8 @@ function toHiddenUpdateValues(
     packageName: update.packageName,
     currentVersion: update.currentVersion ?? null,
     newVersion: update.newVersion ?? "",
+    currentVersionLabel: update.currentVersionLabel ?? null,
+    newVersionLabel: update.newVersionLabel ?? null,
     architecture: update.architecture ?? null,
     repository: update.repository ?? null,
     isSecurity: update.isSecurity ? 1 : 0,
@@ -264,6 +268,8 @@ export function createHiddenUpdate(
       ],
       set: {
         currentVersion: cached.currentVersion,
+        currentVersionLabel: cached.currentVersionLabel,
+        newVersionLabel: cached.newVersionLabel,
         architecture: cached.architecture,
         repository: cached.repository,
         isSecurity: cached.isSecurity,
@@ -435,6 +441,8 @@ export function syncHiddenUpdatesForCheck(
       db.update(hiddenUpdates)
         .set({
           currentVersion: match.currentVersion,
+          currentVersionLabel: match.currentVersionLabel ?? null,
+          newVersionLabel: match.newVersionLabel ?? null,
           architecture: match.architecture,
           repository: match.repository,
           isSecurity: match.isSecurity ? 1 : 0,

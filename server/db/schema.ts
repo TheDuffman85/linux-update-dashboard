@@ -301,6 +301,9 @@ export const updateCache = sqliteTable(
     packageName: text("package_name").notNull(),
     currentVersion: text("current_version"),
     newVersion: text("new_version").notNull(),
+    /** Shown instead of the versions when those are not readable, such as the IDs of container images. */
+    currentVersionLabel: text("current_version_label"),
+    newVersionLabel: text("new_version_label"),
     architecture: text("architecture"),
     repository: text("repository"),
     isSecurity: integer("is_security").notNull().default(0),
@@ -351,6 +354,9 @@ export const hiddenUpdates = sqliteTable(
     packageName: text("package_name").notNull(),
     currentVersion: text("current_version"),
     newVersion: text("new_version").notNull(),
+    /** Shown instead of the versions when those are not readable, such as the IDs of container images. */
+    currentVersionLabel: text("current_version_label"),
+    newVersionLabel: text("new_version_label"),
     architecture: text("architecture"),
     repository: text("repository"),
     isSecurity: integer("is_security").notNull().default(0),

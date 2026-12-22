@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 const { mockUseSystem } = vi.hoisted(() => ({ mockUseSystem: vi.fn() }));
 
-vi.mock("../../client/lib/systems", () => ({ useSystem: mockUseSystem }));
+vi.mock("../../client/lib/systems", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../client/lib/systems")>(), useSystem: mockUseSystem }));
 
 import {
   countUpdatesInRun,
@@ -98,10 +99,11 @@ describe("UpgradeSystemRow", () => {
 
   test("shows the image of a container update", () => {
     const html = renderUpdates({
-      data: { updates: [{ ...update, pkgManager: "docker", packageName: "web", repository: "nginx:latest" }] },
+      data: { updates: [{ ...update, pkgManager: "docker", packageName: "web", repository: "nginx:latest", newVersionLabel: "1.31.11" }] },
     });
 
     expect(html).toContain("nginx:latest");
+    expect(html).toContain(">1.31.11<");
   });
 
   test("offers a package manager filter only when there are several managers", () => {

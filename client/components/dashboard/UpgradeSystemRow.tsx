@@ -3,7 +3,7 @@ import { isContainerEngine } from "../../../shared/containers";
 import { getManagerCount, type ManagerCounts } from "../../../shared/manager-counts";
 import { isPinnedUpdate, isSkippedByUpgradeAll } from "../../../shared/pinned-updates";
 import { useI18n } from "../../lib/i18n";
-import { useSystem, type CachedUpdate, type System } from "../../lib/systems";
+import { shownCurrentVersion, shownNewVersion, useSystem, type CachedUpdate, type System } from "../../lib/systems";
 import type { ExcludedPackage } from "../../lib/updates";
 import { getActiveManagers } from "../../lib/upgrade-mode";
 import { Badge } from "../Badge";
@@ -226,15 +226,15 @@ export function UpgradeSystemUpdates({
                         <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
                       ) : null}
                     </label>
-                    {/* The versions of containers are image IDs, so show the image as well. */}
+                    {/* The versions of containers can be digests, so show the image as well. */}
                     {isContainerEngine(update.pkgManager) && update.repository ? (
                       <div className="break-all text-slate-500 dark:text-slate-400">{update.repository}</div>
                     ) : null}
                   </td>
-                  <td className="hidden break-all px-3 py-1.5 font-mono text-slate-500 dark:text-slate-400 sm:table-cell">
-                    {update.currentVersion || "-"}
+                  <td className="hidden break-all px-3 py-1.5 font-mono text-slate-500 dark:text-slate-400 sm:table-cell" title={(update.currentVersionLabel && update.currentVersion) || undefined}>
+                    {shownCurrentVersion(update) || "-"}
                   </td>
-                  <td className="break-all px-3 py-1.5 font-mono font-medium">{update.newVersion || "-"}</td>
+                  <td className="break-all px-3 py-1.5 font-mono font-medium" title={(update.newVersionLabel && update.newVersion) || undefined}>{shownNewVersion(update) || "-"}</td>
                   <td className="hidden px-3 py-1.5 text-slate-500 dark:text-slate-400 sm:table-cell">{update.pkgManager}</td>
                 </tr>
               ))}

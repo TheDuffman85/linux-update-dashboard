@@ -60,7 +60,10 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         expect(JSON.parse(getSystem(id)!.detectedPkgManagers!)).toEqual(["apt", engine]);
         const inventory = getInstalledPackages(id);
         expect(inventory.map(pkg => pkg.packageName)).toEqual(["archived", "cache", "web-1", "web.1"]);
-        expect(inventory[0]).toMatchObject({ pkgManager: engine, summary: "Exited (0)" });
+        expect(inventory[0]).toMatchObject({ pkgManager: engine, summary: "Exited (0)", repository: "fixture/archived:latest" });
+        expect(inventory.map(pkg => pkg.currentVersion)).toEqual([
+          "sha256:bbbbbbbbbbbb", "sha256:bbbbbbbbbbbb", "sha256:aaaaaaaaaaaa", "1.0.0",
+        ]);
         expect(JSON.stringify(getDb().select().from(updateHistory).all())).not.toContain("watchtower");
 
         const registryId = createCredential({
@@ -74,9 +77,14 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         const updates = await checkUpdates(id);
         expect(updates.map(update => update.packageName).sort()).toEqual(["web-1", "web.1"]);
         expect(updates[0].newVersion).toMatch(/^[ab0-9]{12}$/);
+        expect(updates.find(update => update.packageName === "web.1"))
+          .toMatchObject({ currentVersionLabel: "1.0.0", newVersionLabel: "1.1.0" });
+        expect(updates.find(update => update.packageName === "web-1"))
+          .toMatchObject({ currentVersionLabel: "sha256:aaaaaaaaaaaa", newVersionLabel: "sha256:bbbbbbbbbbbb" });
         const selected = await applyUpgradePackages(id, ["web.1"]);
         expect(selected.success, selected.output).toBe(true);
         expect((await checkUpdates(id)).map(update => update.packageName)).toEqual(["web-1"]);
+        expect(getInstalledPackages(id).find(pkg => pkg.packageName === "web.1")?.currentVersion).toBe("1.1.0");
         const all = await applyUpgradeAll(id);
         expect(all.success, all.output).toBe(true);
         expect(await checkUpdates(id)).toEqual([]);

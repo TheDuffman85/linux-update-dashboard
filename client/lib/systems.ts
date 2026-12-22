@@ -202,6 +202,9 @@ export interface CachedUpdate {
   packageName: string;
   currentVersion: string | null;
   newVersion: string | null;
+  /** Shown instead of the versions, which are image IDs for containers. */
+  currentVersionLabel?: string | null;
+  newVersionLabel?: string | null;
   architecture: string | null;
   repository: string | null;
   isSecurity: number;
@@ -245,6 +248,16 @@ export interface PackageInfo {
   fetchedAt: string;
 }
 
+/** The current version to show. */
+export function shownCurrentVersion(update: Pick<CachedUpdate, "currentVersion" | "currentVersionLabel">): string {
+  return update.currentVersionLabel || update.currentVersion || "";
+}
+
+/** The new version to show. Requests that identify the update need `newVersion` itself. */
+export function shownNewVersion(update: Pick<CachedUpdate, "newVersion" | "newVersionLabel">): string {
+  return update.newVersionLabel || update.newVersion || "";
+}
+
 /** Lookup key for the inventory summary of a package. */
 export function packageSummaryKey(pkgManager: string, packageName: string): string {
   return `${pkgManager}\0${packageName}`;
@@ -268,6 +281,9 @@ export interface HiddenUpdate {
   packageName: string;
   currentVersion: string | null;
   newVersion: string | null;
+  /** Shown instead of the versions, which are image IDs for containers. */
+  currentVersionLabel?: string | null;
+  newVersionLabel?: string | null;
   architecture: string | null;
   repository: string | null;
   isSecurity: number;
