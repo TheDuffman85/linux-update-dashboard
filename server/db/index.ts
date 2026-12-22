@@ -18,6 +18,7 @@ import {
   serializePackageManagerConfigs,
   type CustomPackageManagerConfigDefinition,
 } from "../package-manager-configs";
+import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
 type SqliteClient = BetterSqlite3.Database;
 
@@ -187,6 +188,7 @@ const HIDDEN_UPDATE_HIDE_REASON_MIGRATION_KEY =
   "hidden_update_hide_reason_migrated";
 const BUILTIN_DEB_GET_MIGRATION_KEY = "builtin_deb_get_name_migrated";
 const KNOWN_PINS_MIGRATION_KEY = "known_pins_migrated";
+const KNOWN_BUILTIN_MANAGERS_KEY = "known_builtin_package_managers";
 const OIDC_END_SESSION_DEFAULT_MIGRATION_KEY =
   "oidc_end_session_default_migrated";
 const MAX_SCHEDULE_NAME_LENGTH = 100;
@@ -1030,10 +1032,16 @@ export function initDatabase(
   addColumnIfMissing("systems", "service_restart_warning_dismissed", "TEXT");
   // Read-only systems are only checked: nothing that changes the host runs on them.
   addColumnIfMissing("systems", "read_only", "INTEGER NOT NULL DEFAULT 0");
-  // Set when a detection script changed, so the next check detects package managers again.
+  // Set when a detection script changed or a release added a built-in package manager,
+  // so the next check detects package managers again.
   addColumnIfMissing("systems", "pkg_managers_detection_stale", "INTEGER NOT NULL DEFAULT 0");
 
   addColumnIfMissing("systems", "pkg_managers_detection_version", "TEXT");
+  // Set when the SSH target changed after the managers were found. A detection already
+  // pending when this column arrives may be due to such a change.
+  if (addColumnIfMissing("systems", "pkg_managers_from_old_target", "INTEGER NOT NULL DEFAULT 0")) {
+    _db.run(sql`UPDATE systems SET pkg_managers_from_old_target = 1 WHERE pkg_managers_detection_stale = 1`);
+  }
 
   // Cleanup: if the dashboard restarted mid-operation, SSH-safe maintenance is
   // expected to continue remotely and should show a warning instead of failure.
@@ -1083,6 +1091,7 @@ export function initDatabase(
   migrateCustomManagerName("pkg", "builtin_pkg_name_migrated");
   migrateCustomManagerName("docker", "builtin_docker_name_migrated");
   migrateCustomManagerName("podman", "builtin_podman_name_migrated");
+  redetectForNewBuiltinManagers();
   migrateCustomPackageManagerConfigKeys();
   migrateLegacyAptAutoHideIntoPackageManagerConfigs();
   migrateHiddenUpdateHideReasons();
@@ -1541,6 +1550,39 @@ function migrateCustomManagerName(from: string, migrationKey: string): void {
       );
     }
     markMigrated.run(migrationKey, `Renamed custom ${from} package manager to ${to}`);
+  })();
+}
+
+// Systems with known package managers are not detected again on their own, so they would
+// never get a manager that a new release supports. Runs on every start and compares with
+// the built-in managers of the last one; databases from before this list have none.
+function redetectForNewBuiltinManagers(): void {
+  if (!_sqlite) return;
+  const sqlite = _sqlite;
+  const stored = sqlite
+    .prepare("SELECT value FROM settings WHERE key = ?")
+    .get(KNOWN_BUILTIN_MANAGERS_KEY) as { value: string } | undefined;
+  const current = JSON.stringify(BUILTIN_PACKAGE_MANAGERS);
+  if (stored?.value === current) return;
+
+  let known: unknown = null;
+  try {
+    known = JSON.parse(stored?.value ?? "null");
+  } catch {
+    // An unreadable list counts as none.
+  }
+  const hasNew = BUILTIN_PACKAGE_MANAGERS.some((name) => !Array.isArray(known) || !known.includes(name));
+
+  sqlite.transaction(() => {
+    if (hasNew) {
+      sqlite.exec(`UPDATE systems SET
+        pkg_managers_detection_stale = 1,
+        pkg_managers_detection_version = lower(hex(randomblob(16)))`);
+    }
+    sqlite
+      .prepare(`INSERT INTO settings (key, value, description) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .run(KNOWN_BUILTIN_MANAGERS_KEY, current, "Built-in package managers that systems were checked for");
   })();
 }
 
@@ -2262,6 +2304,7 @@ export function syncSystemCredentialUsernames(
       reboot_dismissed_boot_id = NULL,
       reboot_dismissed_uptime_seconds = NULL,
       reboot_dismissed_at = NULL,
+      pkg_managers_from_old_target = 1,
       pkg_managers_detection_stale = 1,
       pkg_managers_detection_version = lower(hex(randomblob(16)))
     WHERE id IN (SELECT id FROM affected)

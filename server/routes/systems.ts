@@ -459,6 +459,7 @@ function serializeSystem(s: Record<string, unknown>) {
     encryptedSudoPassword,
     trustedHostKey,
     pkgManagersDetectionVersion,
+    pkgManagersFromOldTarget,
     ...safe
   } = s;
   return {
@@ -1659,7 +1660,7 @@ systems.post("/:id/detect-package-managers", async (c) => {
       id,
       sshManager,
       conn,
-      parseJsonArrayField(system.detectedPkgManagers) ?? [],
+      systemService.previouslyDetectedManagers(system),
       configs,
     );
     // Saving an incomplete result would settle the system on it, and a manager whose
@@ -1939,8 +1940,20 @@ systems.post("/test-connection", async (c) => {
       try {
         const detectionSystem = systemId ? systemService.getSystem(systemId) : undefined;
         const detectionRevision = scriptService.currentDetectionRevision(detectionSystem);
+        // Managers known from this same machine count as found before. After a change of
+        // address, login, or host key they may belong to another one.
+        const sameTarget = detectionSystem
+          && !approvedHostKeys.some((approval) => approval.role === "target")
+          && systemService.connectionTargetKey(detectionSystem) === systemService.connectionTargetKey({
+            hostname: parsedConfig.config.hostname,
+            port: parsedConfig.config.port,
+            username: credential.username,
+            proxyJumpSystemId: parsedConfig.config.proxyJumpSystemId,
+            trustedHostKeyFingerprintSha256: detectionSystem.trustedHostKeyFingerprintSha256,
+          });
+        const previous = sameTarget ? systemService.previouslyDetectedManagers(detectionSystem) : [];
         const { detected, unanswered, detectionWarnings } = await scriptService.detectPackageManagersWithScripts(
-          systemId ?? 0, sshManager, conn, [], detectionSystem?.pkgManagerConfigs ?? null,
+          systemId ?? 0, sshManager, conn, previous, detectionSystem?.pkgManagerConfigs ?? null,
         );
         // An incomplete detection is left out like a failed one, so saving the form
         // cannot replace the managers a system has with a partial list.

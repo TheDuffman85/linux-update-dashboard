@@ -2339,9 +2339,16 @@ export function currentDetectionRevision(
   return [sharedDetectionVersion, system?.id ?? 0, system?.pkgManagersDetectionVersion, configHash].join(":");
 }
 
-/** Save a new version alongside the list or settings, invalidating older previews for this host. */
+/**
+ * Save a new version alongside the list or settings, invalidating older previews for this host.
+ * A list that is current was found on the machine the system is now.
+ */
 export function detectionState(stale: boolean) {
-  return { pkgManagersDetectionStale: Number(stale), pkgManagersDetectionVersion: randomUUID() };
+  return {
+    pkgManagersDetectionStale: Number(stale),
+    pkgManagersDetectionVersion: randomUUID(),
+    ...(stale ? {} : { pkgManagersFromOldTarget: 0 }),
+  };
 }
 
 export function markPackageManagerDetectionStale(systemId?: number): void {
@@ -3212,6 +3219,10 @@ export interface PackageManagerDetection {
  * not run or finish (the connection dropped, or it timed out) keeps its answer from
  * `previous`, so a bad moment does not take a manager away from a system, and is
  * listed in `unanswered`, so the caller can tell the result is incomplete.
+ *
+ * A container engine from `previous` whose CLI is there but cannot reach the engine is
+ * kept as well, with its warning. That answer is complete: a stopped daemon does not
+ * mean the engine was removed.
  */
 export async function detectPackageManagersWithScripts(
   systemId: number,
@@ -3267,13 +3278,13 @@ export async function detectPackageManagersWithScripts(
     const warning = containerDetectionWarning(name, result);
     if (warning) detectionWarnings.push(warning);
     if (exitCode === -1) unanswered.push(name);
-    const kept = !found && exitCode === -1 && previous.includes(name);
+    const kept = !found && (exitCode === -1 || warning !== null) && previous.includes(name);
     if (found || kept) {
       detected.push(name);
     }
     const error = exitCode === -1
       ? `Detection could not run or finish; ${kept ? "the manager is kept" : "the manager stays undetected"} until the next check.`
-      : warning ? containerDetectionMessage(warning) : null;
+      : warning ? `${containerDetectionMessage(warning)}${kept ? " It was detected before, so it is kept." : ""}` : null;
     reporter?.finished({
       ...started,
       output: error ? null : found ? "Found" : "Not found",

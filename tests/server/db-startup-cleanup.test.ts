@@ -10,6 +10,7 @@ import {
   customScripts,
   dashboardGroups,
   hiddenUpdates,
+  settings,
   systems,
   updateHistory,
   upgradeBatchItems,
@@ -19,6 +20,7 @@ import {
   getUngroupedDashboardGroupUpdatePriority,
   listSystems,
 } from "../../server/services/system-service";
+import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
 describe("database startup cleanup", () => {
   let tempDir: string;
@@ -49,6 +51,67 @@ describe("database startup cleanup", () => {
     const actual = getDb().select().from(updateHistory).all();
     expect(actual.find(row => row.id === rows[0].id)).toMatchObject({ status: "failed", error: "Queued operation is no longer active" });
     expect(actual.find(row => row.id === rows[1].id)?.status).toBe("queued");
+  });
+
+  test("detects package managers again once after a release adds a built-in one", () => {
+    const KEY = "known_builtin_package_managers";
+    const id = getDb().insert(systems).values({
+      name: "Alma", hostname: "alma.local", username: "root", pkgManager: "dnf", detectedPkgManagers: '["dnf"]',
+    }).returning({ id: systems.id }).get().id;
+    const read = () => getDb().select().from(systems).where(eq(systems.id, id)).get()!;
+    const restart = () => {
+      closeDatabase();
+      initDatabase(dbPath);
+    };
+    const storeKnown = (value: string) =>
+      getDb().update(settings).set({ value }).where(eq(settings.key, KEY)).run();
+    const settle = () => getDb().update(systems).set({ pkgManagersDetectionStale: 0 }).run();
+
+    restart();
+    expect(read().pkgManagersDetectionStale).toBe(0);
+
+    // A database from before the list was kept.
+    getDb().delete(settings).where(eq(settings.key, KEY)).run();
+    restart();
+    const { pkgManagersDetectionStale, pkgManagersDetectionVersion, detectedPkgManagers } = read();
+    expect(pkgManagersDetectionStale).toBe(1);
+    expect(pkgManagersDetectionVersion).toBeTruthy();
+    expect(detectedPkgManagers).toBe('["dnf"]');
+
+    settle();
+    restart();
+    expect(read().pkgManagersDetectionStale).toBe(0);
+
+    storeKnown(JSON.stringify(BUILTIN_PACKAGE_MANAGERS.filter((name) => name !== "docker")));
+    restart();
+    expect(read().pkgManagersDetectionStale).toBe(1);
+
+    // Another order, or a manager that is no longer built in, gives nothing to look for.
+    settle();
+    storeKnown(JSON.stringify(["retired", ...BUILTIN_PACKAGE_MANAGERS].reverse()));
+    restart();
+    expect(read().pkgManagersDetectionStale).toBe(0);
+
+    storeKnown("not json");
+    restart();
+    expect(read().pkgManagersDetectionStale).toBe(1);
+  });
+
+  test("treats a detection pending from before the target mark as one of another machine", () => {
+    const add = (name: string, pkgManagersDetectionStale: number) => getDb().insert(systems).values({
+      name, hostname: `${name}.local`, username: "root", pkgManagersDetectionStale,
+    }).returning({ id: systems.id }).get().id;
+    const pending = add("pending", 1);
+    const settled = add("settled", 0);
+    closeDatabase();
+    const sqlite = new Database(dbPath);
+    sqlite.exec(`ALTER TABLE systems DROP COLUMN pkg_managers_from_old_target;
+      DELETE FROM settings WHERE key = 'known_builtin_package_managers'`);
+    sqlite.close();
+    initDatabase(dbPath);
+    const mark = (id: number) => getDb().select().from(systems).where(eq(systems.id, id)).get()!;
+    expect(mark(pending)).toMatchObject({ pkgManagersFromOldTarget: 1, pkgManagersDetectionStale: 1 });
+    expect(mark(settled)).toMatchObject({ pkgManagersFromOldTarget: 0, pkgManagersDetectionStale: 1 });
   });
 
   test("marks orphaned SSH-safe maintenance rows as warning after restart", () => {

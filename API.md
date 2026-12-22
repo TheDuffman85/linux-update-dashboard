@@ -56,7 +56,7 @@ To add a system with host-key verification:
 2. Compare the challenge's `fingerprintSha256` with the expected fingerprint, then repeat the call with `trustChallengeToken` and the challenges as `approvedHostKeys`. The response contains `validatedConfigToken` and `detectedManagers` with its `detectionRevision`, which are left out when the connection works but detection fails or does not finish for every package manager. Send both with `detectedPkgManagers` when creating or updating the system; a system saved without a current `detectionRevision` detects its package managers again at its next check.
 3. Call `POST /api/systems` with `name`, the same connection fields, and `validatedConfigToken`.
 
-Both `POST /api/systems/test-connection` and `POST /api/systems/:id/detect-package-managers` can return an optional `detectionWarnings` array. Each entry has an `engine` (`docker` or `podman`) and a `reason` (`permission_denied` or `unavailable`). A failed built-in `ps` probe excludes the engine from the detected list without affecting the SSH connection result. A missing CLI produces no warning.
+Both `POST /api/systems/test-connection` and `POST /api/systems/:id/detect-package-managers` can return an optional `detectionWarnings` array. Each entry has an `engine` (`docker` or `podman`) and a `reason` (`permission_denied` or `unavailable`). A failed built-in `ps` probe excludes the engine from the detected list, unless the system already had it and its SSH target is unchanged, without affecting the SSH connection result. A missing CLI produces no warning.
 
 ## Health
 

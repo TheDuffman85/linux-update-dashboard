@@ -430,7 +430,7 @@ Either way, the database is first copied to a `before-restore-<time>` folder nex
 | Docker, Podman | Container inventory with optional [Watchtower updates](#docker-and-podman) |
 | Custom | User-defined scripts and parser rules |
 
-The connection test and first update check detect package managers over SSH. Open **Package managers** on a system to enable or disable managers, change upgrade modes, or choose **Detect again** and **Save**. Changes to detector scripts or manager defaults trigger detection at the next check.
+The connection test and first update check detect package managers over SSH. Open **Package managers** on a system to enable or disable managers, change upgrade modes, or choose **Detect again** and **Save**. Changes to detector scripts, manager defaults, or the SSH target (address, login, host key, or jump host), and dashboard updates that add a built-in manager, trigger detection at the next check. After installing a new package manager on a host, detect again yourself.
 
 Per-system options include APT `upgrade` or `full-upgrade`, DNF `upgrade` or `distro-sync`, metadata refresh settings, and optional handling of DNF/YUM GPG key and EULA prompts.
 
@@ -448,7 +448,7 @@ Package upgrades are stored on the router's writable overlay and do not replace 
 
 ### Docker and Podman
 
-The dashboard lists all containers, including stopped ones, as the SSH user without sudo. If that user cannot access an engine, detection skips it and shows a warning. Fix the access, then use **Package managers → Detect again** and save. The generated sudoers file grants no engine access.
+The dashboard lists all containers, including stopped ones, as the SSH user without sudo. If that user cannot access an engine, detection shows a warning and skips the engine, unless it was detected before. Fix the access, then use **Package managers → Detect again** and save. The generated sudoers file grants no engine access.
 
 - **Docker:** the SSH user needs access to the daemon socket, usually through the `docker` group. [Membership grants root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/). Reconnect after changing it.
 - **Podman:** rootless containers are separate for each user, so connect as the account that owns them. Otherwise the list can be empty without a warning. If `docker` is an alias for Podman, disable one of the two managers.

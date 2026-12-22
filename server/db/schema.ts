@@ -157,6 +157,8 @@ export const systems = sqliteTable("systems", {
   // Set when a detection script changed since the list above was found; the next check detects again.
   pkgManagersDetectionStale: integer("pkg_managers_detection_stale").notNull().default(0),
   pkgManagersDetectionVersion: text("pkg_managers_detection_version"),
+  // Set when the SSH target changed since the list above was found, so it may describe another machine.
+  pkgManagersFromOldTarget: integer("pkg_managers_from_old_target").notNull().default(0),
   disabledPkgManagers: text("disabled_pkg_managers"),
   pkgManagerConfigs: text("pkg_manager_configs"),
   pkgManagerSecretRefs: text("pkg_manager_secret_refs"),

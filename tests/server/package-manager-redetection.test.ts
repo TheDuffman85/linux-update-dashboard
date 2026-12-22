@@ -21,10 +21,14 @@ import {
   updateCustomPackageManager,
   updateScript,
 } from "../../server/services/script-service";
+import { checkUpdates } from "../../server/services/update-service";
+import { updateCredential } from "../../server/services/credential-service";
 import {
   createSystem as createSystemRecord,
+  clearTrustedHostKey,
   detectAndStorePkgManager,
   needsPkgManagerDetection,
+  persistTrustedHostKey,
   updateSystem,
 } from "../../server/services/system-service";
 
@@ -469,6 +473,129 @@ describe("detecting package managers again after detection changed", () => {
     expect(stored(id).pkgManager).toBe("apt");
     expect(JSON.parse(stored(id).detectedPkgManagers!)).toEqual(["apt"]);
     expect(stale(id)).toBe(true);
+  });
+
+  describe("a container engine that cannot be reached", () => {
+    const hostKey = (name: string) => ({
+      systemId: 0, role: "target" as const, host: "h", port: 22,
+      algorithm: "ssh-ed25519", fingerprintSha256: `SHA256:${name}`, rawKey: name,
+    });
+    /** Docker's CLI is there, but its daemon does not answer this login. */
+    const engineDown = (stderr = "permission denied") => {
+      const sshManager = fakeHost(["apt"]);
+      const run = (sshManager as any).runCommand;
+      (sshManager as any).runCommand = async (conn: unknown, command: string) => command.includes("command -v docker ")
+        ? { stdout: "", stderr: `${stderr}\nLUDASH_ENGINE_PROBE_FAILED\n`, exitCode: 1 }
+        : run(conn, command);
+      return sshManager;
+    };
+    /** Runs a normal check, which detects only if the system is marked for it. */
+    const check = async (sshManager = engineDown()) => {
+      const run = (sshManager as any).runCommand;
+      let detections = 0;
+      (sshManager as any).runCommand = async (conn: unknown, command: string) => {
+        if (command.includes("command -v docker ")) detections++;
+        // Everything but detection succeeds without output.
+        return /command -v [\s\S]*found/.test(command) ? run(conn, command) : { stdout: "", stderr: "", exitCode: 0 };
+      };
+      await checkUpdates(id);
+      return { detections, managers: JSON.parse(stored(id).detectedPkgManagers!) };
+    };
+
+    let credentialId: number;
+    let jump: number;
+    let id: number;
+    const target = () => ({ name: "moved", hostname: "moved.local", port: 22, credentialId, proxyJumpSystemId: jump });
+    const jumpTarget = () => ({ name: "jump", hostname: "jump.local", port: 22, credentialId: jumpCredentialId });
+    let jumpCredentialId: number;
+
+    beforeEach(() => {
+      const credential = (name: string) => getDb().insert(credentials).values({
+        name,
+        kind: "usernamePassword",
+        payload: JSON.stringify({ username: name, password: getEncryptor().encrypt("secret") }),
+      }).returning({ id: credentials.id }).get().id;
+      credentialId = credential("ops");
+      jumpCredentialId = credential("jumper");
+      jump = createSystemRecord(jumpTarget());
+      id = createSystemRecord({
+        ...target(), detectedPkgManagers: ["apt", "docker"], detectionRevision: currentDetectionRevision(),
+      });
+      persistTrustedHostKey(id, hostKey("old"));
+      // Settled on the machine as it is now.
+      getDb().update(systems).set({ pkgManagersFromOldTarget: 0, pkgManagersDetectionStale: 0 }).run();
+    });
+
+    test("is kept while the system stays the same machine", async () => {
+      updateSystem(id, { ...target(), name: "renamed" });
+      persistTrustedHostKey(id, hostKey("old"));
+      expect(await check()).toEqual({ detections: 0, managers: ["apt", "docker"] });
+      for (const reason of ["permission denied", "Cannot connect"]) {
+        markPackageManagerDetectionStale(id);
+        expect(await check(engineDown(reason))).toEqual({ detections: 1, managers: ["apt", "docker"] });
+      }
+    });
+
+    test.each<[string, () => void]>([
+      ["another hostname", () => updateSystem(id, { ...target(), hostname: "new.local" })],
+      ["another port", () => updateSystem(id, { ...target(), port: 2222 })],
+      ["another login", () => updateSystem(id, { ...target(), credentialId: jumpCredentialId })],
+      ["no jump host", () => updateSystem(id, { ...target(), proxyJumpSystemId: null })],
+      ["a jump host at another address", () => updateSystem(jump, { ...jumpTarget(), hostname: "new-jump.local" })],
+      ["another host key", () => persistTrustedHostKey(id, hostKey("new"))],
+      ["a revoked host key", () => clearTrustedHostKey(id)],
+      ["a renamed login in its credential", () => updateCredential(credentialId, {
+        name: "ops", payload: { username: "renamed", password: "secret" },
+      })],
+    ])("is dropped after a change to %s", async (_change, change) => {
+      change();
+      // The old list stays until the machine is checked.
+      expect(JSON.parse(stored(id).detectedPkgManagers!)).toEqual(["apt", "docker"]);
+
+      engineDown();
+      const preview = await (await json("POST", `/api/systems/${id}/detect-package-managers`)).json();
+      expect(preview).toMatchObject({ detected: ["apt"], detectionWarnings: [{ engine: "docker" }] });
+
+      expect(await check()).toEqual({ detections: 1, managers: ["apt"] });
+      expect(stored(id)).toMatchObject({ pkgManagersFromOldTarget: 0, pkgManagersDetectionStale: 0 });
+      expect((await check()).detections).toBe(0);
+    });
+
+    test("is kept again once it was found on the new machine", async () => {
+      updateSystem(id, { ...target(), hostname: "new.local" });
+      expect((await check(fakeHost(["apt", "docker"]))).managers).toEqual(["apt", "docker"]);
+      markPackageManagerDetectionStale(id);
+      expect((await check()).managers).toEqual(["apt", "docker"]);
+
+      // A list the form found on the new machine counts as well.
+      updateSystem(id, {
+        ...target(), hostname: "newer.local", detectedPkgManagers: ["apt", "docker"],
+        detectionRevision: currentDetectionRevision(stored(id)),
+      });
+      expect(await check()).toEqual({ detections: 0, managers: ["apt", "docker"] });
+      markPackageManagerDetectionStale(id);
+      expect((await check()).managers).toEqual(["apt", "docker"]);
+    });
+
+    test("is not settled by a detection during which the machine changed again", async () => {
+      updateSystem(id, { ...target(), hostname: "new.local" });
+      const sshManager = fakeHost(["apt", "docker"]);
+      const run = (sshManager as any).runCommand;
+      (sshManager as any).runCommand = async (conn: unknown, command: string) => {
+        if (command.includes("command -v docker ")) persistTrustedHostKey(id, hostKey("new"));
+        return run(conn, command);
+      };
+      expect((await check(sshManager)).managers).toEqual(["apt", "docker"]);
+      expect(stored(id)).toMatchObject({ pkgManagersFromOldTarget: 1, pkgManagersDetectionStale: 1 });
+      expect(await check()).toEqual({ detections: 1, managers: ["apt"] });
+    });
+
+    test("stays unconfirmed when the first detection of the new machine does not finish", async () => {
+      updateSystem(id, { ...target(), hostname: "new.local" });
+      expect((await check(fakeHost(["apt"], ["docker"]))).managers).toEqual(["apt"]);
+      expect(stale(id)).toBe(true);
+      expect(await check(fakeHost(["apt", "docker"]))).toEqual({ detections: 1, managers: ["apt", "docker"] });
+    });
   });
 
   test("detects again after the host changed unless the form brings a new detection", () => {
