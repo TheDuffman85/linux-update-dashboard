@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@reteps/dockerfmt': 1.0.0
+  '@reteps/dockerfmt': '-'
 
 importers:
 
@@ -634,31 +634,6 @@ packages:
 
   '@remix-run/route-pattern@0.22.1':
     resolution: {integrity: sha512-czdGJWh09Lapvcqt7Vb09KlrU2PhRJ8xQaI+AItTuD9aDJ5MAgxnS38lnys6Ll+6RJEqPiaUqTwIQhVLwFvv+w==}
-
-  '@reteps/dockerfmt-darwin-arm64@1.0.0':
-    resolution: {integrity: sha512-XAxswSc15TZd48Kl2B6hJcCQRbS97Bc2Q95moXEHMXVBQ5FzuViETlNOHuii1ZIa/j8ORiyE+4JyZbln2Y5rXQ==}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@reteps/dockerfmt-darwin-x64@1.0.0':
-    resolution: {integrity: sha512-3204ke7VGTGdIey8KcB065VJ/OFn9JR9zuZ33vPxJs8nwepkuAuwfp4xzWxuFcEgCNh+/Ep+QBYPiBxJyh/otw==}
-    cpu: [x64]
-    os: [darwin]
-
-  '@reteps/dockerfmt-linux-arm64@1.0.0':
-    resolution: {integrity: sha512-WIDL38YKm/yhLQA/qPeEyEwaa6r6ApcUNCdXb31KPStrumB9yEWDXIOBtdC5M1lmiVhFX50knCXuFtwEFDeeCA==}
-    cpu: [arm64]
-    os: [linux]
-
-  '@reteps/dockerfmt-linux-x64@1.0.0':
-    resolution: {integrity: sha512-ornHTnUPeoYw38c8R0qc4pHZUUFWb9DAMzJSKEC/7c0arn/To1TIH/Qov5fH1FCtNblSdAWI7uDTIOWvHsGYvQ==}
-    cpu: [x64]
-    os: [linux]
-
-  '@reteps/dockerfmt@1.0.0':
-    resolution: {integrity: sha512-TSVZWOWuNWkd6LWmEARyCDXMUzDMedxkJyRSPsGwusNcYRRWoLMEr2ZK5i2sRk0ebHsvFUzdI1Wc3R2xb4y3kQ==}
-    engines: {node: '>=20'}
-    hasBin: true
 
   '@rolldown/binding-android-arm-eabi@1.4.0':
     resolution: {integrity: sha512-XvouOmCwiV6erLhn4u3gtzT3RE/tXmtG+0HS4r7t1sbUmSLzK4ZUsi8/dexfb/jGEgmjdh+9vWjsOz6pjpHw0Q==}
@@ -2443,25 +2418,6 @@ snapshots:
 
   '@remix-run/route-pattern@0.22.1': {}
 
-  '@reteps/dockerfmt-darwin-arm64@1.0.0':
-    optional: true
-
-  '@reteps/dockerfmt-darwin-x64@1.0.0':
-    optional: true
-
-  '@reteps/dockerfmt-linux-arm64@1.0.0':
-    optional: true
-
-  '@reteps/dockerfmt-linux-x64@1.0.0':
-    optional: true
-
-  '@reteps/dockerfmt@1.0.0':
-    optionalDependencies:
-      '@reteps/dockerfmt-darwin-arm64': 1.0.0
-      '@reteps/dockerfmt-darwin-x64': 1.0.0
-      '@reteps/dockerfmt-linux-arm64': 1.0.0
-      '@reteps/dockerfmt-linux-x64': 1.0.0
-
   '@rolldown/binding-android-arm-eabi@1.4.0':
     optional: true
 
@@ -3239,7 +3195,6 @@ snapshots:
 
   prettier-plugin-sh@0.20.2(prettier@3.10.2):
     dependencies:
-      '@reteps/dockerfmt': 1.0.0
       prettier: 3.10.2
       sh-syntax: 0.7.0
 
