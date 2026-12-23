@@ -68,7 +68,7 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 > [!CAUTION]
 > **Use on trusted networks only.** Do not expose the dashboard directly to the internet. For remote access, use HTTPS, a hardened reverse proxy, authentication, and network restrictions such as a VPN or firewall. Passkeys and clipboard actions require a secure browser context.
 
-Use [Docker](#docker) or run from source with Node.js 24.24.0 and pnpm 12.28.0. You need SSH access to the hosts you want to manage.
+Use [Docker](#docker) or run from source with Node.js 26.15.1 and pnpm 12.30.1. You need SSH access to the hosts you want to manage.
 
 **Generate the encryption key once and store it securely.** Reuse the same `LUDASH_ENCRYPTION_KEY` on every start. Changing it makes stored credentials unreadable.
 
@@ -77,7 +77,7 @@ git clone https://github.com/TheDuffman85/linux-update-dashboard.git
 cd linux-update-dashboard
 
 corepack enable
-corepack prepare pnpm@12.28.0 --activate
+corepack prepare pnpm@12.30.1 --activate
 pnpm install
 
 export LUDASH_ENCRYPTION_KEY=$(openssl rand -base64 32)
