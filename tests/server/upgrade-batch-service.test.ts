@@ -1222,6 +1222,7 @@ describe("upgrade batch service", () => {
           remotePid: 42,
           remoteLogFile: "/tmp/log",
           remoteExitFile: "/tmp/exit",
+          remoteRoute: "route",
         })
         .where(eq(upgradeBatchItems.id, itemOf(nodeIds[1]).id))
         .run();
@@ -1238,7 +1239,7 @@ describe("upgrade batch service", () => {
 
       // db2-master was followed, not abandoned, and its loss is recorded too.
       expect(events).toEqual([`upgrade:${nodeIds[1]}`]);
-      expect(vi.mocked(updateService.applyUpgradeAll).mock.calls[0][1]?.resume).toMatchObject({ persistentInfo: { pid: 42 } });
+      expect(vi.mocked(updateService.applyUpgradeAll).mock.calls[0][1]?.resume).toMatchObject({ persistentInfo: { pid: 42, route: "route" } });
       expect(itemOf(nodeIds[1])).toMatchObject({ status: "cancelled", upgradeStateUnknown: 1, error: "host did not come back" });
       expect(itemsOf(batchId).find((item) => item.kind === "group_post")?.status).toBe("failed");
       // Confirming only db1-master cannot bring the group back.

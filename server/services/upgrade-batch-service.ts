@@ -754,6 +754,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             logFile: item.remoteLogFile,
             exitFile: item.remoteExitFile,
             scriptFile: item.remoteScriptFile ?? undefined,
+            route: item.remoteRoute ?? undefined,
           } satisfies PersistentCommandInfo,
           progress: item.upgradeProgress
             ? (JSON.parse(item.upgradeProgress) as updateService.UpgradeProgress)
@@ -790,6 +791,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             remoteLogFile: null,
             remoteExitFile: null,
             remoteScriptFile: null,
+            remoteRoute: null,
             startedAt,
           })
           .where(eq(upgradeBatchItems.id, itemId))
@@ -802,6 +804,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             remoteLogFile: info.logFile,
             remoteExitFile: info.exitFile,
             remoteScriptFile: info.scriptFile ?? null,
+            remoteRoute: info.route ?? null,
           })
           .where(eq(upgradeBatchItems.id, itemId))
           .run();

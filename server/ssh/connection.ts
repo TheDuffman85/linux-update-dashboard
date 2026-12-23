@@ -263,6 +263,8 @@ export interface PersistentCommandInfo {
   logFile: string;
   exitFile: string;
   scriptFile?: string;
+  /** The addresses of the hops it was started over. Missing if an older version started it. */
+  route?: string;
 }
 
 interface SSHConnectionError extends Error {
@@ -379,7 +381,10 @@ function isSameJson(a: unknown, b: unknown): boolean {
   }
 }
 
-/** The connection was not tried, so this tells nothing about whether the system is reachable. */
+/**
+ * The connection was not tried, or leads to another machine than the one it was meant for.
+ * Either way, this tells nothing about whether that one is reachable.
+ */
 export class ConnectionSettingsChangedError extends Error {
   constructor() {
     super("The connection settings of this system or its jump host changed in the meantime. Try again.");
@@ -395,6 +400,7 @@ export class SSHConnectionManager {
   private defaultCmdTimeout: number;
   private encryptor: CredentialEncryptor;
   private chainedConnections = new WeakMap<Client, Client[]>();
+  private routes = new WeakMap<Client, string>();
   /**
    * What monitoring has read of each persistent command. `pending` is the
    * start of a secret that the redactor still held when monitoring was lost;
@@ -491,6 +497,7 @@ export class SSHConnectionManager {
         throw new Error("SSH connection chain resolved to no hops");
       }
       this.chainedConnections.set(leaf, clients);
+      this.routes.set(leaf, JSON.stringify(chain.map((hop) => [hop.hostname, hop.port])));
       return leaf;
     } catch (error) {
       for (const client of clients.reverse()) {
@@ -1177,6 +1184,7 @@ export class SSHConnectionManager {
       };
     }
 
+    info.route = this.routes.get(conn);
     options?.onPersistentInfo?.(info);
 
     if (setupResult.exitCode !== 0) {
@@ -1513,6 +1521,12 @@ export class SSHConnectionManager {
     if (!logState) return monitoringLost();
     let exitState = await this.getRemoteFileState(conn, info.exitFile);
     if (!exitState) return monitoringLost();
+
+    // Files are only missing for a reason if this is the machine that had them. With one of
+    // them there, it is, whatever its address is now.
+    if (logState === "gone" && exitState === "gone" && info.route && this.routes.get(conn) !== info.route) {
+      throw new ConnectionSettingsChangedError();
+    }
 
     // A cancelled wrapper may have exited or written its result while a root
     // child is still working. Do not infer a reboot or discard its files. A

@@ -523,6 +523,8 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   remoteLogFile: text("remote_log_file"),
   remoteExitFile: text("remote_exit_file"),
   remoteScriptFile: text("remote_script_file"),
+  /** The addresses the command was started over, as in PersistentCommandInfo. */
+  remoteRoute: text("remote_route"),
   preUpgradeUpdateCount: integer("pre_upgrade_update_count"),
   hookProgress: text("hook_progress"),
   /** JSON UpgradeProgress: how the upgrade went before the command that runs now. */
