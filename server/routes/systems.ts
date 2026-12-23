@@ -14,7 +14,7 @@ import * as notificationRuntime from "../services/notification-runtime";
 import * as scriptService from "../services/script-service";
 import { rateLimit } from "../middleware/rate-limit";
 import * as customLinkService from "../services/custom-link-service";
-import { getSSHManager } from "../ssh/connection";
+import { ConnectionSettingsChangedError, getSSHManager } from "../ssh/connection";
 import { validatePackageName } from "../ssh/parsers/types";
 import * as outputStream from "../services/output-stream";
 import { logger } from "../logger";
@@ -585,9 +585,18 @@ function parseConnectionConfig(
       port,
       credentialId,
       proxyJumpSystemId,
+      proxyJumpRoute: describeProxyJumpRoute(proxyJumpSystemId),
       hostKeyVerificationEnabled,
     },
   };
+}
+
+function describeProxyJumpRoute(proxyJumpSystemId: number | null | undefined): string | undefined {
+  if (!proxyJumpSystemId) return undefined;
+  return JSON.stringify(systemService.getProxyJumpChain({ proxyJumpSystemId }).map(({ id }) => {
+    const hop = systemService.getSystem(id);
+    return [id, hop?.hostname, hop?.port];
+  }));
 }
 
 function parseApprovedHostKeys(value: unknown): ApprovedHostKeyInput[] | null {
@@ -1942,10 +1951,17 @@ systems.post("/test-connection", async (c) => {
   }
 
   const sshManager = getSSHManager();
-  const result = await sshManager.testConnection(system, {
+  const { proxyJumpSystemId, proxyJumpRoute } = parsedConfig.config;
+  const context = {
     systemId: systemId ?? undefined,
     approvedHostKeys,
-  });
+    // Nothing keeps a jump host from being moved while these unsaved settings wait to be
+    // tested. Their login must not follow it, and a key seen there is not from this route.
+    beforeConnect: () => {
+      if (describeProxyJumpRoute(proxyJumpSystemId) !== proxyJumpRoute) throw new ConnectionSettingsChangedError();
+    },
+  };
+  const result = await sshManager.testConnection(system, context);
 
   if (result.hostKeyChallenges?.length) {
     return c.json({
@@ -1966,10 +1982,7 @@ systems.post("/test-connection", async (c) => {
       approvedHostKeys.find((approval) => approval.role === "target")
     );
     try {
-      const conn = await sshManager.connect(system, {
-        systemId: systemId ?? undefined,
-        approvedHostKeys,
-      });
+      const conn = await sshManager.connect(system, context);
       try {
         const detectionSystem = systemId ? systemService.getSystem(systemId) : undefined;
         const detectionRevision = scriptService.currentDetectionRevision(detectionSystem);

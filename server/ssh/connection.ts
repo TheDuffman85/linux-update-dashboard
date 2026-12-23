@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "crypto";
+import { isDeepStrictEqual } from "util";
 import ssh2 from "ssh2";
 import type { CredentialEncryptor } from "../security";
 import { logger } from "../logger";
@@ -367,6 +368,25 @@ export class HostKeyVerificationError extends Error {
   }
 }
 
+/** Whether two stored settings are equal, in whatever order their keys were saved. */
+function isSameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  try {
+    return isDeepStrictEqual(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return false;
+  }
+}
+
+/** The connection was not tried, so this tells nothing about whether the system is reachable. */
+export class ConnectionSettingsChangedError extends Error {
+  constructor() {
+    super("The connection settings of this system or its jump host changed in the meantime. Try again.");
+    this.name = "ConnectionSettingsChangedError";
+  }
+}
+
 export class SSHConnectionManager {
   private maxConcurrent: number;
   private currentConnections = 0;
@@ -483,6 +503,34 @@ export class SSHConnectionManager {
     }
   }
 
+  /**
+   * The jump hosts are looked up now, but a saved system may have been read long before it
+   * got its slot. One that verified its host key back then still does, with the key it had,
+   * so another machine cannot answer. Without that, its login and secrets could go through
+   * a jump host that was moved only because the system no longer stood in the way.
+   */
+  private withCurrentTargetSettings(system: Record<string, unknown>): Record<string, unknown> {
+    // Unsaved settings have no ID. A direct connection looks up no other system.
+    if (typeof system.id !== "number" || typeof system.proxyJumpSystemId !== "number") return system;
+    if (system.hostKeyVerificationEnabled !== 0) return system;
+    const current = getSystem(system.id);
+    if (
+      !current ||
+      current.hostname !== system.hostname ||
+      current.port !== system.port ||
+      current.credentialId !== system.credentialId ||
+      current.proxyJumpSystemId !== system.proxyJumpSystemId ||
+      !isSameJson(current.pkgManagerSecretRefs, system.pkgManagerSecretRefs)
+    ) {
+      throw new ConnectionSettingsChangedError();
+    }
+    return {
+      ...system,
+      hostKeyVerificationEnabled: current.hostKeyVerificationEnabled,
+      trustedHostKey: current.trustedHostKey,
+    };
+  }
+
   private resolveChain(
     system: Record<string, unknown>,
     context: SSHConnectContext
@@ -490,6 +538,7 @@ export class SSHConnectionManager {
     const chain: ResolvedSSHHop[] = [];
     const seen = new Set<number>();
     if (context.systemId) seen.add(context.systemId);
+    system = this.withCurrentTargetSettings(system);
 
     const target: ResolvedSSHHop = {
       ...system,

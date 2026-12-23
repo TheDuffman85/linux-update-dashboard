@@ -2570,6 +2570,10 @@ export function markUnreachable(systemId: number): void {
     .run();
 }
 
+export function markReachabilityUnknown(systemId: number): void {
+  getDb().update(systems).set({ isReachable: 0 }).where(eq(systems.id, systemId)).run();
+}
+
 export function getSystemWithUpdateCount(systemId: number) {
   const system = getSystem(systemId);
   if (!system) return null;

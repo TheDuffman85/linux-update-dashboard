@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { updateCache, updateHistory } from "../db/schema";
 import {
+  ConnectionSettingsChangedError,
   getSSHManager,
   isSSHAuthenticationError,
   EXIT_MONITORING_LOST,
@@ -1093,9 +1094,15 @@ async function attemptReconnection(
       conn = await sshManager.connect(system as Record<string, unknown>, {
         systemId,
       });
-    } catch {
-      // Connection failed — server still down, keep retrying
+    } catch (error) {
       if (finalAttempt) return stopUnconfirmed();
+      if (error instanceof ConnectionSettingsChangedError) {
+        // Every further attempt would fail the same way.
+        const message = "The connection settings of the system changed, so its upgrade can no longer be followed. It may still be running on the remote system.";
+        outputStream.publish(systemId, { type: "warning", message });
+        return { exitCode: -1, stdout: "", stderr: message, serverRebooted: false, timedOut: true };
+      }
+      // Connection failed — server still down, keep retrying
       continue;
     }
 
@@ -1919,7 +1926,8 @@ async function checkUpdatesUnlocked(
       systemId,
       error: cleanSystemOutput(systemId, String(e)),
     });
-    systemService.markUnreachable(systemId);
+    if (e instanceof ConnectionSettingsChangedError) systemService.markReachabilityUnknown(systemId);
+    else systemService.markUnreachable(systemId);
     pub({ type: "done", success: false, completedAt: getCurrentTimestamp() });
     if (!silent) {
       logHistory(systemId, "check", system.pkgManager || "unknown", "failed", {
@@ -4232,6 +4240,8 @@ export async function waitForReboot(
       if (marker && (hasRestarted(bootMarker, marker) || (!isMarkerComplete && wasOffline))) return true;
     } catch (error) {
       if (error instanceof RebootTargetChangedError) return false;
+      // Not tried, so the system was not seen offline. The next round reads it again.
+      if (error instanceof ConnectionSettingsChangedError) continue;
       wasOffline = true;
     } finally {
       if (conn) sshManager.disconnect(conn);

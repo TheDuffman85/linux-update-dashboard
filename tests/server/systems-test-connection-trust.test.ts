@@ -174,5 +174,31 @@ describe("systems test-connection trust flow", () => {
       expect(getTrustedKey(systemId)).toBe("b2xk");
       expect(getTrustedKey(other)).toBe("b2xk");
     });
+
+    test.each(["jump", "target"] as const)("refuses a %s key seen on another route", async (role) => {
+      const [first, second, jump] = ["first.example", "second.example", "jump.example"].map(insertSystem);
+      const route = (proxyJumpSystemId: number) =>
+        getDb().update(systems).set({ proxyJumpSystemId }).where(eq(systems.id, jump)).run();
+      route(first);
+      const systemId = role === "jump" ? jump : insertSystem("host.example");
+      const challenge = { ...challengeFor(systemId, role === "jump" ? "jump.example" : "host.example"), role };
+      mockChallenge(challenge);
+      const config = {
+        hostname: "host.example", port: 22, credentialId, proxyJumpSystemId: jump,
+        ...(role === "target" ? { systemId } : {}),
+      };
+      const { body } = await send("POST", "/test-connection", config);
+      expect(body.trustChallengeToken).toEqual(expect.any(String));
+      const approve = () => send("POST", "/test-connection", {
+        ...config, trustChallengeToken: body.trustChallengeToken, approvedHostKeys: [challenge],
+      });
+      route(second);
+      expect((await approve()).status).toBe(400);
+      expect(getTrustedKey(systemId)).toBe("b2xk");
+
+      route(first);
+      expect((await approve()).body.success).toBe(true);
+      expect(getTrustedKey(systemId)).toBe("bmV3");
+    });
   });
 });
