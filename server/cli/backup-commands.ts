@@ -9,7 +9,6 @@ import {
   createBackupArchive,
   stagePendingRestore,
 } from "../services/backup-service";
-import type { CredentialEncryptor } from "../security";
 import type { CliOutput } from "./commands";
 
 function describeSummary(summary: BackupSummary): string[] {
@@ -71,7 +70,6 @@ export async function restoreCommand(
     force: boolean;
     parts: RestorePart[];
     password: string;
-    encryptor: CredentialEncryptor;
     port: number;
   },
   io: CliOutput,
@@ -89,7 +87,7 @@ export async function restoreCommand(
     return 1;
   }
   try {
-    const staged = stagePendingRestore(readFileSync(file), options.password, options.dbPath, options.encryptor);
+    const staged = stagePendingRestore(readFileSync(file), options.password, options.dbPath);
     choosePendingRestoreParts(options.dbPath, options.parts);
     const outcome = applyPendingRestore(options.dbPath);
     if (outcome.status !== "restored") {

@@ -4,6 +4,7 @@ import { getSession, refreshSessionIfNeeded, type SessionData } from "../auth/se
 import { validateToken } from "../auth/api-token";
 import { getTokenCredentialReadDenial, getTokenWriteDenial, isCredentialRead } from "../auth/api-token-access";
 import type { ApiTokenPermission } from "../../shared/api-token-permissions";
+import { getTelegramRequestAccess } from "../services/telegram/gateway";
 import { SESSION_ROLE_HEADER } from "../../shared/session-role";
 import { refreshSessionSockets } from "../services/session-sockets";
 import { getDb } from "../db";
@@ -19,6 +20,7 @@ export const MANAGEMENT_PREFIXES = [
   "/api/auth", "/api/settings", "/api/tokens",
   "/api/passkeys", "/api/notifications", "/api/schedules",
   "/api/scripts", "/api/custom-links", "/api/credentials", "/api/users", "/api/account",
+  "/api/telegram",
 ];
 
 // Areas where every signed-in user manages their own account.
@@ -64,6 +66,20 @@ type AuthEnv = {
   };
 };
 
+/** Why a request with an API token's limits may not go through, or null when it may. */
+function getTokenDenial(
+  method: string,
+  path: string,
+  permissions: readonly ApiTokenPermission[],
+): string | null {
+  // Block management endpoints — tokens are for data API only
+  if (isCredentialRead(method, path)) return getTokenCredentialReadDenial(permissions);
+  if (MANAGEMENT_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+    return "API tokens cannot access management endpoints";
+  }
+  return SAFE_METHODS.has(method) ? null : getTokenWriteDenial(method, path, permissions);
+}
+
 async function hasUsers(): Promise<boolean> {
   const db = getDb();
   const result = db.select({ count: count() }).from(users).get();
@@ -79,6 +95,18 @@ export const authMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
     if (isLoopbackRequest(c)) {
       return next();
     }
+  }
+
+  // The Telegram bot's own requests, which only this process can make, act for the
+  // connected user with the limits of an API token.
+  const telegram = getTelegramRequestAccess(c.env);
+  if (telegram) {
+    const denial = getTokenDenial(c.req.method, path, telegram.permissions);
+    if (denial) return c.json({ error: denial }, 403);
+    c.set("user", { userId: telegram.userId, username: telegram.username, role: telegram.role });
+    c.set("apiToken", true);
+    c.set("apiTokenPermissions", telegram.permissions);
+    return next();
   }
 
   // Allow auth routes and static files without auth
@@ -122,20 +150,8 @@ export const authMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
         return c.json({ error: "Invalid or expired API token" }, 401);
       }
 
-      // Block management endpoints — tokens are for data API only
-      if (isCredentialRead(c.req.method, path)) {
-        const denial = getTokenCredentialReadDenial(tokenData.permissions);
-        if (denial) return c.json({ error: denial }, 403);
-      } else if (MANAGEMENT_PREFIXES.some((p) => path.startsWith(p))) {
-        return c.json({ error: "API tokens cannot access management endpoints" }, 403);
-      }
-
-      if (!SAFE_METHODS.has(c.req.method)) {
-        const denial = getTokenWriteDenial(c.req.method, path, tokenData.permissions);
-        if (denial) {
-          return c.json({ error: denial }, 403);
-        }
-      }
+      const denial = getTokenDenial(c.req.method, path, tokenData.permissions);
+      if (denial) return c.json({ error: denial }, 403);
 
       c.set("user", {
         userId: tokenData.userId,

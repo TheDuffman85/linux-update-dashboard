@@ -14,7 +14,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Expiry options: 30, 60, 90, 365 days, or never.
 - Storage: only the SHA-256 token hash is stored; the plain token is shown once.
 - Limit: 25 tokens per user.
-- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, or `/api/account`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
+- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, `/api/account`, or `/api/telegram`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
 - SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
@@ -315,9 +315,6 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/notifications`                                    | Create a notification channel.                                                |
 | PUT    | `/api/notifications/:id`                                | Update a notification channel.                                                |
 | DELETE | `/api/notifications/:id`                                | Delete a notification channel.                                                |
-| POST   | `/api/notifications/:id/telegram/link`                  | Create a one-time Telegram chat binding link.                                 |
-| POST   | `/api/notifications/:id/telegram/unlink`                | Remove Telegram chat binding and revoke any generated command token.          |
-| POST   | `/api/notifications/:id/telegram/reissue-command-token` | Rotate the Telegram command token for a linked channel with commands enabled. |
 | POST   | `/api/notifications/:id/reset-update-dedupe`            | Reset update notification deduplication for a channel.                        |
 | POST   | `/api/notifications/test`                               | Test a notification config inline before saving.                              |
 | POST   | `/api/notifications/:id/test`                           | Send a test notification for a saved channel.                                 |
@@ -331,10 +328,30 @@ Email channels also accept an optional `config.emailFormat`: `"html"` (default) 
 an HTML body with a plain-text alternative, and `"text"` sends plain text only, with
 the dashboard or release link appended to the message.
 
-Telegram channels return a read-only `config.botStatus` once the bot token was checked:
-`"ok"`, `"invalid-token"` (Telegram rejected the token; polling is stopped), `"conflict"`
-(another app or instance polls the same bot), or `"unreachable"`. The last two are
-retried automatically. Saving a channel with a rejected token succeeds and is reported here.
+Telegram channels accept `config.chatId` and `config.chatDisplayName`, and send with the bot
+from the [Telegram settings](#telegram). They return a read-only `config.botStatus`, as described
+there. Channels from earlier versions may still have a bot of their own in
+`config.telegramBotToken`. It cannot be set to a new value, only kept or removed.
+
+## Telegram
+
+Administrators only; read-only users and API tokens get `403`.
+
+| Method | Endpoint                          | Description                                                                     |
+| ------ | --------------------------------- | ------------------------------------------------------------------------------- |
+| GET    | `/api/telegram/settings`          | Bot, status, and command settings. The token is never returned.                 |
+| PUT    | `/api/telegram/settings`          | Change `botToken`, `commandsEnabled`, `upgradesEnabled`, or `accessDays`. Omitted fields stay as they are. |
+| POST   | `/api/telegram/chats/connect`     | Create a one-time link to find the chat for a notification. Returns `{ id, url, expiresAt }`. |
+| GET    | `/api/telegram/chats/connect/:id` | `status` is `waiting`, `found` (with the `account` that pressed Start), or `expired`. |
+| DELETE | `/api/telegram/chats/connect/:id` | Discard the link.                                                               |
+
+`botToken` is checked with Telegram before it is saved; an empty string removes the bot.
+`accessDays` is the number of days without dashboard use after which a connection pauses,
+or `null` for no limit.
+
+`botStatus` is `"ok"`, `"not-configured"`, `"invalid-token"` (Telegram rejected the token; the bot
+is not used), `"conflict"` (another app or instance polls the same bot), `"unreachable"`, or `null`
+until the bot was checked. `"conflict"` and `"unreachable"` are retried automatically.
 
 ## Schedules
 
@@ -454,6 +471,13 @@ Available to every signed-in user, including read-only users, but not to API tok
 | ------ | -------------------------- | --------------------------------------------------------------------------- |
 | GET    | `/api/account/preferences` | The user's own `language`, `time_format`, and `theme` overrides. |
 | PUT    | `/api/account/preferences` | Save `{ "language": "de", "time_format": "24h", "theme": "dark" }`. `null` removes a value.  |
+| GET    | `/api/account/telegram`    | The user's Telegram connections and whether more can be added. |
+| POST   | `/api/account/telegram/connect` | Create a one-time link to connect a Telegram account, after verifying `password` and, if enabled, `totpCode`. SSO sessions need a sign-in from the last 15 minutes instead. |
+| GET    | `/api/account/telegram/connect/:id` | `status` is `waiting`, `found` (with the `account` that pressed Start), or `expired`. |
+| POST   | `/api/account/telegram/connect/:id/confirm` | Connect the account that was found, given as `telegramUserId`. |
+| DELETE | `/api/account/telegram/connect/:id` | Discard the link. |
+| PATCH  | `/api/account/telegram/:linkId` | Change `allowUpgrades` (administrators only) or `systemIds` (`null` for all). |
+| DELETE | `/api/account/telegram/:linkId` | Disconnect the Telegram account. |
 
 `language` is `browser` or a language code, and `time_format` is `browser`,
 `12h`, or `24h`. The `theme` preference accepts `system`, `light`, or `dark`.
@@ -464,12 +488,13 @@ Administrators only; read-only users and API tokens get `403`.
 
 | Method | Endpoint                    | Description                                                                                        |
 | ------ | --------------------------- | -------------------------------------------------------------------------------------------------- |
-| GET    | `/api/users`                | List users with role, `source` (`local` or `oidc`), status, TOTP and passkey count, and `oidcLink` (the linked SSO identity and its role, or `null`). |
+| GET    | `/api/users`                | List users with role, `source` (`local` or `oidc`), status, TOTP and passkey count, `oidcLink` (the linked SSO identity and its role, or `null`), and `telegramAccounts`. |
 | POST   | `/api/users`                | Create a local user with `username`, `password`, `role`, and `requirePasswordChange` (default `true`). |
 | PATCH  | `/api/users/:id`            | Change `role` (`admin` or `read-only`) or `disabled`. Disabling ends the user's sessions.          |
-| POST   | `/api/users/:id/password`   | Set a new `password`, optionally with `requirePasswordChange` (default `true`). Ends the user's sessions. |
-| POST   | `/api/users/:id/reset-mfa`  | Remove the user's TOTP and passkeys and end their sessions.                                        |
+| POST   | `/api/users/:id/password`   | Set a new `password`, optionally with `requirePasswordChange` (default `true`). Ends the user's sessions and disconnects their Telegram accounts. |
+| POST   | `/api/users/:id/reset-mfa`  | Remove the user's TOTP and passkeys, end their sessions, and disconnect their Telegram accounts. |
 | POST   | `/api/users/:id/unlink-oidc` | Remove the user's linked SSO identity and end their sessions. Tokens limited by the SSO role now follow the local role, without gaining access. |
+| POST   | `/api/users/:id/disconnect-telegram` | Disconnect the user's Telegram accounts. |
 | DELETE | `/api/users/:id`            | Delete the user with their passkeys, API tokens, and preferences.                                  |
 
 Rules:

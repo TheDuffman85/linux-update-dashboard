@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase, openExistingDatabase } from "../../server/db";
-import { credentials, dashboardGroups, schedules, settings, systems, users } from "../../server/db/schema";
+import { apiTokens, credentials, dashboardGroups, notifications, schedules, telegramLinks, settings, systems, users } from "../../server/db/schema";
 import { CredentialEncryptor, getEncryptor, initEncryptor } from "../../server/security";
 import {
   BackupError,
@@ -22,6 +22,8 @@ import {
   stagePendingRestore,
   writeTar,
 } from "../../server/services/backup-service";
+import { listTelegramLinks } from "../../server/services/telegram/links";
+import { getTelegramBotSettings } from "../../server/services/telegram/settings";
 import { RESTORE_PARTS } from "../../shared/backup";
 import { parseCliArgs } from "../../server/cli/args";
 import { backupCommand, restoreCommand } from "../../server/cli/backup-commands";
@@ -182,6 +184,41 @@ describe("backups", () => {
     expect(JSON.parse(nightly.systemIds!)).toEqual([newWebId]);
   });
 
+  test("links kept schedules and Telegram connections to the restored systems", async () => {
+    addSystem("other");
+    const webInBackup = addSystem("web-01");
+    const backup = await createBackupArchive(PASSWORD);
+    getDb().delete(systems).run();
+    getDb().run("DELETE FROM sqlite_sequence");
+    const webId = addSystem("web-01");
+    const goneId = addSystem("gone");
+    // The backup has other machines with these IDs.
+    expect([webId, goneId]).toEqual([webInBackup - 1, webInBackup]);
+    addSchedule("Nightly", [webId, goneId]);
+    getDb().insert(telegramLinks)
+      .values({ userId: addUser("admin"), telegramUserId: "55", systemIds: JSON.stringify([goneId, webId]) }).run();
+
+    restore(backup.data, ["systems"]);
+    expect(getDb().select().from(schedules).where(eq(schedules.name, "Nightly")).get()!.systemIds).toBe(JSON.stringify([webInBackup]));
+    expect(listTelegramLinks()[0].systemIds).toBe(JSON.stringify([webInBackup]));
+  });
+
+  test("does not guess which system is meant when several look the same", async () => {
+    const same = { hostname: "host.invalid" };
+    const root = addSystem("twin", { ...same, username: "root" });
+    const ops = addSystem("twin", { ...same, username: "ops" });
+    const jumpA = addSystem("jump", { ...same, port: 2222 });
+    const jumpB = addSystem("jump", { ...same, port: 2222, proxyJumpSystemId: root });
+    addSchedule("Root", [root, jumpA]);
+    addSchedule("Ops", [ops, jumpB]);
+    const backup = await createBackupArchive(PASSWORD);
+    const listOf = (name: string) => getDb().select().from(schedules).where(eq(schedules.name, name)).get()!.systemIds;
+    for (const part of ["schedules", "systems"]) {
+      restore(backup.data, [part]);
+      expect([listOf("Root"), listOf("Ops")]).toEqual([`[${root}]`, `[${ops}]`]);
+    }
+  });
+
   test("encrypts the secrets again with the key of the instance that restores", async () => {
     getDb().update(settings).set({ value: getEncryptor().encrypt("oidc-secret") })
       .where(eq(settings.key, "oidc_client_secret")).run();
@@ -216,6 +253,68 @@ describe("backups", () => {
     restore(backup.data, ["users"]);
 
     expect(getDb().select().from(users).get()!.sessionVersion).toBeGreaterThan(7);
+  });
+
+  describe("Telegram", () => {
+    const BOT_TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXyz_12345";
+    const chatConfig = () => JSON.parse(getDb().select().from(notifications).get()!.config);
+
+    /** Turns the setup into one of an earlier version: a bot per channel, with an API token for its commands. */
+    function addOldTelegramSetup(userId: number, systemIds: number[]): void {
+      const token = "ludash_command_token";
+      getDb().run("DROP TABLE telegram_links");
+      getDb().run("DROP TABLE telegram_bot");
+      const commandApiTokenId = getDb().insert(apiTokens).values({
+        userId,
+        name: "Telegram bot: Ops",
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        permissions: '["updates:check"]',
+      }).returning().get().id;
+      getDb().insert(notifications).values({
+        name: "Ops",
+        type: "telegram",
+        enabled: 1,
+        notifyOn: '["updates"]',
+        systemIds: JSON.stringify(systemIds),
+        config: JSON.stringify({
+          telegramBotToken: getEncryptor().encrypt(BOT_TOKEN),
+          chatId: "55",
+          chatBindingStatus: "bound",
+          commandsEnabled: true,
+          commandApiTokenEncrypted: getEncryptor().encrypt(token),
+          commandApiTokenId,
+        }),
+      }).run();
+    }
+
+    test("moves the setup of an earlier version when its backup is restored", async () => {
+      const systemId = addSystem("web-01");
+      addOldTelegramSetup(addUser("admin"), [systemId]);
+      const backup = await createBackupArchive(PASSWORD);
+
+      expect(restore(backup.data).status).toBe("restored");
+      expect(getTelegramBotSettings()).toMatchObject({ botToken: BOT_TOKEN, commandsEnabled: true });
+      expect(chatConfig()).toEqual({ chatId: "55" });
+      expect(listTelegramLinks()).toEqual([expect.objectContaining({ telegramUserId: "55", systemIds: `[${systemId}]` })]);
+      expect(getDb().select().from(apiTokens).all()).toEqual([]);
+    });
+
+    test.each([["notifications", 0], ["users", 1]] as const)("restores only the %s of an earlier version", async (part, links) => {
+      const systemId = addSystem("web-01");
+      addOldTelegramSetup(addUser("admin"), [systemId]);
+      const backup = await createBackupArchive(PASSWORD);
+      closeDatabase();
+      dbPath = join(tempDir, "other.db");
+      initDatabase(dbPath);
+      addUser("admin");
+      addSystem("other");
+      addSystem("web-01");
+
+      expect(restore(backup.data, [part]).status).toBe("restored");
+      expect(getTelegramBotSettings().botToken).toBe(part === "notifications" ? BOT_TOKEN : null);
+      expect(listTelegramLinks()).toHaveLength(links);
+      if (part === "notifications") expect(chatConfig()).toEqual({ chatId: "55" });
+    });
   });
 
   test("checks the backup when it is uploaded, and waits for the parts to be chosen", async () => {
@@ -313,7 +412,6 @@ describe("backups", () => {
         force: false,
         parts: [...RESTORE_PARTS],
         password: PASSWORD,
-        encryptor: getEncryptor(),
         port: 3001,
       };
       const running = capture();
@@ -337,7 +435,6 @@ describe("backups", () => {
         force: false,
         parts: [...RESTORE_PARTS],
         password: "not the password",
-        encryptor: getEncryptor(),
         port: 3001,
       };
       expect(await restoreCommand(options, result.io, async () => false)).toBe(1);

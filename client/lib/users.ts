@@ -20,6 +20,8 @@ export interface ManagedUser {
     method: "verified" | "username";
     linkedAt: string;
   } | null;
+  /** Telegram accounts that can send commands to the bot as this user. */
+  telegramAccounts: string[];
   createdAt: string;
   current: boolean;
 }
@@ -96,6 +98,12 @@ export function useResetUserMfa() {
 export function useRemoveUserOidcLink() {
   return useUserMutation((id: number) =>
     apiFetch<UserResponse>(`/users/${id}/unlink-oidc`, { method: "POST" }),
+  );
+}
+
+export function useDisconnectUserTelegram() {
+  return useUserMutation((id: number) =>
+    apiFetch<UserResponse>(`/users/${id}/disconnect-telegram`, { method: "POST" }),
   );
 }
 

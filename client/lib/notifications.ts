@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
+import type { TelegramBotStatus } from "../../shared/telegram";
 
 export type NotificationConfig = Record<string, unknown>;
 export type EmailTlsMode = "plain" | "starttls" | "tls";
@@ -54,22 +55,12 @@ export interface WebhookConfig extends NotificationConfig {
 }
 
 export interface TelegramConfig extends NotificationConfig {
+  /** "(stored)" for a channel that still has its own bot, from before the bot moved to Settings. */
   telegramBotToken?: string;
-  botUsername?: string;
   chatId?: string;
   chatDisplayName?: string;
-  chatBoundAt?: string;
-  chatBindingStatus?: "unbound" | "pending" | "bound";
-  commandsEnabled?: boolean;
-  commandApiTokenEncrypted?: string;
-  commandApiTokenId?: number;
-  commandTokenStatus?: "not-required" | "pending" | "missing" | "expired" | "active";
-  commandTokenName?: string;
-  commandTokenCreatedAt?: string;
-  commandTokenLastUsedAt?: string;
-  commandTokenExpiresAt?: string;
-  /** What Telegram last answered for the saved bot token. Missing until it was checked. */
-  botStatus?: "ok" | "invalid-token" | "conflict" | "unreachable";
+  /** What Telegram last answered for the bot this channel sends with. Missing until it was checked. */
+  botStatus?: TelegramBotStatus;
 }
 
 export interface MqttConfig extends NotificationConfig {
@@ -121,7 +112,7 @@ export interface NotificationChannel {
   updatedAt: string;
 }
 
-export type TelegramIssue = "missingToken" | "invalidToken" | "conflict" | "unreachable" | "notLinked";
+export type TelegramIssue = "missingToken" | "invalidToken" | "invalidOwnToken" | "conflict" | "unreachable" | "notLinked";
 
 /** The first thing to fix before an enabled Telegram channel can deliver. */
 export function getTelegramIssue(
@@ -129,16 +120,15 @@ export function getTelegramIssue(
 ): TelegramIssue | null {
   if (channel.type !== "telegram" || !channel.enabled) return null;
   const config = channel.config as TelegramConfig;
-  if (!config.telegramBotToken) return "missingToken";
-  if (config.botStatus === "invalid-token") return "invalidToken";
+  if (config.botStatus === "not-configured") return "missingToken";
+  if (config.botStatus === "invalid-token") return config.telegramBotToken ? "invalidOwnToken" : "invalidToken";
   if (config.botStatus === "conflict") return "conflict";
   if (config.botStatus === "unreachable") return "unreachable";
   return config.chatId ? null : "notLinked";
 }
 
 /**
- * A bot can fail, recover, or get its chat linked without any action on the page,
- * so enabled Telegram channels are always refreshed, and faster while one needs fixing.
+ * A bot can fail and recover without any action on the page, so enabled Telegram channels are always refreshed, and faster while one needs fixing.
  */
 export function getNotificationsRefetchInterval(
   channels: Array<Pick<NotificationChannel, "type" | "enabled" | "config">> | undefined,
@@ -276,45 +266,5 @@ export function useTestNotificationConfig() {
         `/notifications/test`,
         { method: "POST", body: JSON.stringify(data) }
       ),
-  });
-}
-
-export function useCreateTelegramLink() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: number) =>
-      apiFetch<{ url: string; expiresAt: string }>(`/notifications/${id}/telegram/link`, {
-        method: "POST",
-      }),
-    // A failed attempt can reveal that the bot token is invalid.
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ["notifications"] });
-    },
-  });
-}
-
-export function useUnlinkTelegramChat() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: number) =>
-      apiFetch<{ status: string }>(`/notifications/${id}/telegram/unlink`, {
-        method: "POST",
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["notifications"] });
-    },
-  });
-}
-
-export function useReissueTelegramCommandToken() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: number) =>
-      apiFetch<{ status: string }>(`/notifications/${id}/telegram/reissue-command-token`, {
-        method: "POST",
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["notifications"] });
-    },
   });
 }

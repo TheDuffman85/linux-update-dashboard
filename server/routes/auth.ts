@@ -42,8 +42,10 @@ import {
   closeSessionSockets,
   rebindSessionSockets,
 } from "../services/session-sockets";
+import { requestSync } from "../services/telegram/bot";
 import {
   countUserApiTokens,
+  deleteUserTelegramLinks,
   findOidcAutoLinkTarget,
   getUserById,
   getUserByOidcIdentity,
@@ -508,7 +510,7 @@ async function verifyCurrentPassword(
  * Asks the account holder for the password and authenticator code before a sign-in
  * method changes, with the same throttling as login. Returns the refusal, if any.
  */
-async function verifyAccountHolder(
+export async function verifyAccountHolder(
   c: Context,
   user: NonNullable<ReturnType<typeof getUserById>>,
 ): Promise<Response | null> {
@@ -1051,6 +1053,8 @@ auth.post("/change-password", rateLimit(5, 60_000), async (c) => {
     })
     .where(eq(users.id, session.userId))
     .run();
+  deleteUserTelegramLinks(user.id);
+  requestSync();
 
   await closeEndedStreams(
     getSessionToken(c),
@@ -1695,6 +1699,7 @@ auth.delete("/oidc/link", rateLimit(5, 60_000), async (c) => {
   if (!unlinkOidcIdentity(user.id)) {
     return c.json({ error: "At least one active administrator is required" }, 400);
   }
+  requestSync();
   logger.info("User management: removed SSO link", {
     actor: user.username,
     target: user.username,

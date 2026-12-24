@@ -43,6 +43,14 @@ vi.mock("../../client/components/OidcLinkSettings", () => ({
   OidcLinkSettings: () => null,
 }));
 
+vi.mock("../../client/components/AccountTelegramSettings", () => ({
+  AccountTelegramSettings: () => null,
+}));
+
+vi.mock("../../client/components/TelegramBotSettings", () => ({
+  TelegramBotSettings: () => <div data-testid="telegram-bot-settings" />,
+}));
+
 vi.mock("../../client/components/UsersSettings", () => ({
   UsersSettings: () => <div data-testid="users-settings" />,
 }));
@@ -453,15 +461,22 @@ describe("Settings page", () => {
     expect(html).toContain('data-testid="users-settings"');
   });
 
+  test("shows the Telegram bot under Integrations to administrators", () => {
+    const html = renderSettings("integrations");
+    expect(html).toContain("telegram-bot-settings");
+    expect(html).toMatch(/id="settings-tab-integrations"[^>]*aria-selected="true"/);
+  });
+
   test("read-only users only see Profile", () => {
     mockUseAuth.mockReturnValue({ hasPassword: true, isReadOnly: true, refresh: vi.fn() });
 
-    for (const tab of [undefined, "general", "users", "authentication", "api-tokens"]) {
+    for (const tab of [undefined, "general", "users", "authentication", "integrations", "api-tokens"]) {
       const html = renderSettings(tab);
       expect(html).toMatch(/id="settings-tab-account"[^>]*aria-selected="true"/);
       expect(html).toContain('id="account-theme"');
       expect(html).not.toContain('id="settings-tab-general"');
       expect(html).not.toContain('id="settings-tab-users"');
+      expect(html).not.toContain("telegram-bot-settings");
       expect(html).not.toContain("Activity History");
     }
     expect(mockUseApiTokens).toHaveBeenLastCalledWith(false);

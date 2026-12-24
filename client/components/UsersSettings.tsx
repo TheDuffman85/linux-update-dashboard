@@ -10,6 +10,7 @@ import { useDateTime } from "../lib/date-time";
 import {
   useCreateUser,
   useDeleteUser,
+  useDisconnectUserTelegram,
   useRemoveUserOidcLink,
   useResetUserMfa,
   useResetUserPassword,
@@ -101,7 +102,7 @@ function PasswordFields({
 }
 
 type PendingAction =
-  | { kind: "delete" | "reset-mfa" | "disable" | "remove-link"; user: ManagedUser }
+  | { kind: "delete" | "reset-mfa" | "disable" | "remove-link" | "disconnect-telegram"; user: ManagedUser }
   | null;
 
 export function UsersSettings() {
@@ -114,6 +115,7 @@ export function UsersSettings() {
   const resetPassword = useResetUserPassword();
   const resetMfa = useResetUserMfa();
   const removeOidcLink = useRemoveUserOidcLink();
+  const disconnectTelegram = useDisconnectUserTelegram();
   const deleteUser = useDeleteUser();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -225,17 +227,22 @@ export function UsersSettings() {
       changeAccess(user, { disabled: true }, done);
       return;
     }
-    const mutation =
-      kind === "delete" ? deleteUser : kind === "remove-link" ? removeOidcLink : resetMfa;
+    const mutation = {
+      delete: deleteUser,
+      "remove-link": removeOidcLink,
+      "disconnect-telegram": disconnectTelegram,
+      "reset-mfa": resetMfa,
+    }[kind];
     mutation.mutate(user.id, {
       onSuccess: () => {
         addToast(
           t(
-            kind === "delete"
-              ? "pages.settings.users.deleted"
-              : kind === "remove-link"
-                ? "pages.settings.users.oidcLinkRemoved"
-                : "pages.settings.users.mfaReset",
+            {
+              delete: "pages.settings.users.deleted",
+              "remove-link": "pages.settings.users.oidcLinkRemoved",
+              "disconnect-telegram": "pages.settings.users.telegramDisconnected",
+              "reset-mfa": "pages.settings.users.mfaReset",
+            }[kind],
           ),
           "success",
         );
@@ -275,6 +282,13 @@ export function UsersSettings() {
             username: pending.user.username,
           }),
           confirmLabel: t("pages.settings.users.removeOidcLink"),
+        },
+        "disconnect-telegram": {
+          title: t("pages.settings.users.disconnectTelegram"),
+          message: t("pages.settings.users.disconnectTelegramMessage", {
+            username: pending.user.username,
+          }),
+          confirmLabel: t("pages.settings.users.disconnectTelegram"),
         },
         disable: {
           title: t("pages.settings.users.disableTitle"),
@@ -376,6 +390,13 @@ export function UsersSettings() {
                       })}
                     </p>
                   )}
+                  {user.telegramAccounts.length > 0 && (
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 break-words">
+                      {t("pages.settings.users.telegramAccounts", {
+                        accounts: user.telegramAccounts.join(", "),
+                      })}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -445,6 +466,15 @@ export function UsersSettings() {
                         </button>
                       )}
                     </>
+                  )}
+                  {!user.current && user.telegramAccounts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPending({ kind: "disconnect-telegram", user })}
+                      className={actionButtonClass}
+                    >
+                      {t("pages.settings.users.disconnectTelegram")}
+                    </button>
                   )}
                   {!user.current && (
                     <button

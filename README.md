@@ -355,7 +355,7 @@ Custom links are on by default. To turn them off, clear **Custom links** under *
 ### Users and Profile
 
 - **Settings > Users** lets administrators manage local roles, reset passwords and MFA, and disable or delete accounts. Resets and account removal end sessions. Disabled accounts lose API access. SSO-only users reappear on their next sign-in with the role assigned by the provider.
-- **Settings > Profile** lets each user manage sign-in methods, language, time format, and theme. Saved preferences follow the account. **Settings > General** sets language and time defaults and the notification language.
+- **Settings > Profile** lets each user manage sign-in methods, language, time format, theme, and their [Telegram accounts](#commands). Saved preferences follow the account. **Settings > General** sets language and time defaults and the notification language.
 
 Administrators cannot disable, delete, or change their own account under **Users**. At least one enabled administrator must remain, with a passkey if passkeys are the only sign-in method. See [Recovering access](#recovering-access).
 
@@ -398,7 +398,7 @@ To take backups on a schedule, run the `backup` command, for example from cron o
 docker exec -it linux-update-dashboard node dist/server/cli.js backup
 ```
 
-Under **Settings > Backup**, choose the file, enter its password, and select what to restore. **Selected data is replaced, and running maintenance is interrupted.** Restoring systems includes groups, credentials, links, and update history. Without systems, schedules and notifications match existing systems by name, address, and port. Restoring accounts signs everyone out.
+Under **Settings > Backup**, choose the file, enter its password, and select what to restore. **Selected data is replaced, and running maintenance is interrupted.** Restoring systems includes groups, credentials, links, and update history. If systems are restored without schedules, notifications, or users, or the other way round, their system lists match systems by name, address, and port. Systems that are gone or cannot be told apart are removed from the lists. Restoring accounts signs everyone out.
 
 Choose **Restart and restore now** or wait for the next startup. You can cancel a pending restore until then. A failed restore keeps the current database and sets the backup aside in `restore-failed-<time>`.
 
@@ -555,7 +555,7 @@ Create a five-field cron schedule under **Schedules**. Times use the process tim
 
 ## Notifications
 
-Notification channels are configured from the **Notifications** page. Each channel can choose event types (`updates`, `unreachable`, `appUpdates`, and `rebootRequired`), system scope, immediate or scheduled delivery, and provider-specific settings. `rebootRequired` fires when a refresh first detects a pending reboot and includes the triggering packages when the host provides `/run/reboot-required.pkgs`; it can also be included in scheduled digests. New channels default to `updates` and `appUpdates`. Secrets such as SMTP passwords, app tokens, bot tokens, command tokens, webhook credentials, and sensitive headers are encrypted at rest.
+Notification channels are configured from the **Notifications** page. Each channel can choose event types (`updates`, `unreachable`, `appUpdates`, and `rebootRequired`), system scope, immediate or scheduled delivery, and provider-specific settings. `rebootRequired` fires when a refresh first detects a pending reboot and includes the triggering packages when the host provides `/run/reboot-required.pkgs`; it can also be included in scheduled digests. New channels default to `updates` and `appUpdates`. Secrets such as SMTP passwords, app tokens, webhook credentials, and sensitive headers are encrypted at rest.
 
 | Type | Best for | Notes |
 | --- | --- | --- |
@@ -563,7 +563,7 @@ Notification channels are configured from the **Notifications** page. Each chann
 | `Gotify` | self-hosted/mobile push | App token stored encrypted. |
 | `MQTT` | brokers, automations, Home Assistant | Generic event publishing plus optional Home Assistant MQTT Update entities. |
 | `ntfy` | lightweight push topics | Topic delivery with optional bearer token. |
-| `Telegram` | chat alerts and optional commands | Private-chat binding only. Commands are off by default and require confirmations for mutating actions. |
+| `Telegram` | chat alerts and optional [commands](#commands) | One bot for all notifications, set up under **Settings > Integrations**. Private chats only. |
 | `Webhook` | custom integrations, chat ops, n8n, Node-RED, Discord | POST/PUT/PATCH, templates, query params, headers, auth, retries, timeout, and Discord preset. |
 
 For email channels, set **Email subject prefix** to a label such as `[LINUX-UPDATE]` to prepend it to every subject, including test emails and scheduled digests. Leave it blank to keep the original subjects.
@@ -576,18 +576,51 @@ Per-system attributes include update counts, security counts, reboot state, the 
 
 ### Telegram
 
-Telegram notification setup:
+One bot serves the whole dashboard. An administrator sets it up once:
 
 1. Create a bot with [@BotFather](https://t.me/BotFather).
-2. Create a `Telegram` channel in the dashboard and paste the bot token.
-3. Save, reopen the channel, click **Create Link**, and open the generated private-chat link.
-4. Start the bot in Telegram and use **Send Test** to verify delivery.
+2. Paste its token under **Settings > Integrations**.
+3. Create a `Telegram` notification, click **Connect chat**, scan the code or open the link, and press **Start** in Telegram.
+4. Confirm the account the dashboard shows, use **Send Test**, and save.
 
-Bindings use single-use deep links that expire after 10 minutes and show `unbound`, `pending`, or `bound` status. Changing the bot token clears the binding.
+Notifications go to private chats. Connect links work once and expire after 10 minutes.
 
-The notification list shows what to fix when a channel cannot deliver. If Telegram rejects the bot token, polling stops until you save the notification, create a new link, or restart the dashboard. Other connection problems are retried automatically, with delays of up to 5 minutes. Use a separate bot for each dashboard instance: Telegram lets only one of them receive messages at a time.
+If a bot cannot be used, **Settings > Integrations** and the notification list show what to fix. The dashboard stops using a token that Telegram rejects until you save a working one. Other connection problems are retried automatically, with delays of up to 5 minutes. Use a separate bot for each dashboard instance: Telegram lets only one of them receive messages at a time.
 
-Optional commands are private-chat-only, disabled by default, scoped to the channel's systems, and backed by an auto-generated API token that can check for and apply updates. The token is revoked when commands are disabled, the chat is unlinked, the channel is deleted, or the bot token changes. Supported commands are `/help`, `/version`, `/menu`, `/status`, `/refresh <system-id|all>`, `/packages <system-id>`, `/upgrade <system-id|all>`, `/fullupgrade <system-id|all>`, and `/upgradepkg <system-id> <package>`. Mutating commands require confirmation buttons that expire after 5 minutes.
+#### Commands
+
+Commands are off by default. Once an administrator turns on **Allow commands** under **Settings > Integrations**, every user can connect their own Telegram account under **Settings > Profile**, after confirming their password (and TOTP if enabled) or a recent SSO sign-in. The bot then answers with that user's access and in their language:
+
+| Command | Description |
+| --- | --- |
+| `/menu` | Buttons for everything below |
+| `/status` | Status of all systems |
+| `/packages <system-id>` | Available updates of a system |
+| `/refresh <system-id\|all>` | Check for updates |
+| `/upgrade <system-id\|all>` | Install updates |
+| `/fullupgrade <system-id\|all>` | Run a full upgrade |
+| `/upgradepkg <system-id> <package>` | Upgrade one package |
+| `/version`, `/help` | Dashboard version and list of commands |
+| `/disconnect` | Disconnect this Telegram account |
+
+- **Installing updates** takes an administrator account, **Allow installing updates** under **Settings > Integrations**, and the same switch on the connection in the profile. Each installation has to be confirmed in the chat within 5 minutes.
+- Read-only users can only view the status and available updates. The menu and `/help` show what a connection may do.
+- **Systems** limits a connection to some systems.
+- **Pause unused connections** stops a connection when its user has not used the dashboard for the chosen time, 90 days by default. Signing in resumes it.
+- Access follows the user: a disabled or deleted account loses it, and a changed role applies at once. Changing or resetting the password, or resetting MFA, disconnects the user's Telegram accounts. Administrators can also disconnect them under **Settings > Users**.
+- Commands older than a minute, for example from while the dashboard was offline, are not run.
+
+> [!WARNING]
+> Anyone with access to a connected Telegram account can use these commands. Chats with bots are not end-to-end encrypted.
+
+#### Upgrading from a bot per notification
+
+Earlier versions stored the bot in each notification. The first start of this version moves it to **Settings > Integrations**, and notifications and commands go on working without any action:
+
+- Chats that could send commands become connections of the user who had set them up, with the same systems and permissions, and are never paused for lack of use. Check them under **Settings > Profile**.
+- If notifications used different bots, one of them becomes the dashboard's bot and the others keep their own. To switch such a notification, edit it and connect its chat again.
+
+Going back to an earlier version requires entering the bot token in the notifications again, so [back up](#backup-and-restore) first if you may want to.
 
 ### Webhooks
 
@@ -724,7 +757,7 @@ If a login banner is sent by the SSH server, Test Connection shows it below the 
 ## Security
 
 - API requests are limited to 1 MiB, except for 256 MiB backup uploads. The server rejects cross-origin browser mutations and marks sensitive responses `private, no-store`.
-- Credentials and notification secrets are encrypted at rest with AES-256-GCM and per-entry random IVs/auth tags.
+- Credentials, the Telegram bot token, and notification secrets are encrypted at rest with AES-256-GCM and per-entry random IVs/auth tags.
 - Encryption keys can be raw base64 or passphrases derived via PBKDF2-SHA256 with 480k iterations and a per-instance salt.
 - Sessions use HTTP-only, SameSite=Lax JWT cookies signed with HS256.
 - State-changing API requests require a per-session CSRF token header.

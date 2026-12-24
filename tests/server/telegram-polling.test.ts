@@ -1,116 +1,197 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
-import { randomBytes } from "crypto";
-import { eq } from "drizzle-orm";
-import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { notifications } from "../../server/db/schema";
-import { initEncryptor } from "../../server/security";
+import { getDb } from "../../server/db";
+import { notifications, telegramLinks } from "../../server/db/schema";
+import { getEncryptor } from "../../server/security";
 import { logger } from "../../server/logger";
-import { getNotification, testNotification } from "../../server/services/notification-service";
-import { prepareTelegramConfigForStorage } from "../../server/services/notifications/telegram";
+import { testNotification } from "../../server/services/notification-service";
 import {
-  __testing as telegramTesting,
-  createBindingLink,
-  reconcileNotificationChange,
+  getMainBotStatus,
+  startConnect,
   start,
   stop,
-} from "../../server/services/telegram-bot";
+  syncTelegram,
+} from "../../server/services/telegram/bot";
+import { getTelegramBotSettings, saveTelegramBotSettings } from "../../server/services/telegram/settings";
+import { addLink, addUser, BOT_TOKEN, OTHER_BOT_TOKEN, setUpTelegram, telegramReply as reply } from "../helpers/telegram";
 
-const OLD_TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXyz_12345";
-const NEW_TOKEN = "987654321:ABCDEFGHIJKLMNOPQRSTUVWXyz_12345";
-
-function reply(status: number, body: Record<string, unknown>): Response {
-  return new Response(JSON.stringify(body), { status });
-}
 const unauthorized = () => reply(401, { ok: false, description: "Unauthorized" });
 const accepted = (result: unknown = true) => reply(200, { ok: true, result });
 /** A long poll without any messages. */
 const idle = () => new Promise<Response>(() => {});
 
-describe("telegram polling failures", () => {
-  let tempDir: string;
-  let id: number;
-  let polls: string[];
-  let onPoll: (token: string, call: number) => Response | Promise<Response>;
-  let validTokens: Set<string>;
+describe("telegram polling", () => {
+  let env: ReturnType<typeof setUpTelegram>;
+  let userId: number;
+  let onPoll: (call: number) => Response | Promise<Response>;
   let errorLog: ReturnType<typeof vi.spyOn>;
   let infoLog: ReturnType<typeof vi.spyOn>;
-  const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     vi.useFakeTimers();
-    tempDir = mkdtempSync(join(tmpdir(), "ludash-telegram-polling-test-"));
-    initDatabase(join(tempDir, "dashboard.db"));
-    initEncryptor(randomBytes(32).toString("base64"));
-    telegramTesting.resetTestingState();
+    env = setUpTelegram();
     errorLog = vi.spyOn(logger, "error").mockImplementation(() => {});
     infoLog = vi.spyOn(logger, "info").mockImplementation(() => {});
+    userId = addUser("alice");
+    addLink(userId, "55");
+    saveTelegramBotSettings({ botToken: BOT_TOKEN, username: "ludash_test_bot", commandsEnabled: true });
+    onPoll = idle;
+    env.telegram.on.getUpdates = () => onPoll(polls().length);
+  });
 
-    id = getDb().insert(notifications).values({
+  afterEach(() => env.tearDown());
+
+  const polls = () => env.telegram.of("getUpdates").map(({ token }) => token);
+
+  function addChannel(config: Record<string, unknown>, enabled = 1): number {
+    return getDb().insert(notifications).values({
       name: "homelab",
       type: "telegram",
-      enabled: 1,
+      enabled,
       notifyOn: '["updates"]',
       systemIds: null,
-      config: storedConfig(OLD_TOKEN),
-    }).returning({ id: notifications.id }).get().id;
-
-    polls = [];
-    onPoll = idle;
-    validTokens = new Set([OLD_TOKEN, NEW_TOKEN]);
-    globalThis.fetch = (async (input) => {
-      const [, token, method] = /\/bot([^/]+)\/(\w+)$/.exec(String(input)) ?? [];
-      if (method === "getUpdates") polls.push(token);
-      if (!validTokens.has(token)) return unauthorized();
-      if (method === "getUpdates") return onPoll(token, polls.length);
-      if (method === "getMe") return accepted({ username: "ludash_test_bot" });
-      return accepted();
-    }) as typeof fetch;
-  });
-
-  afterEach(() => {
-    stop();
-    telegramTesting.resetTestingState();
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    closeDatabase();
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-
-  function storedConfig(telegramBotToken: string): string {
-    return JSON.stringify(prepareTelegramConfigForStorage({
-      telegramBotToken,
-      chatBindingStatus: "unbound",
-      commandsEnabled: false,
-    }));
+      config: JSON.stringify(config),
+    }).returning().get().id;
   }
-  const row = () => getDb().select().from(notifications).where(eq(notifications.id, id)).get()!;
-  const botStatus = () => getNotification(id)?.config.botStatus;
 
-  async function saveToken(token: string): Promise<void> {
-    const previous = row();
-    getDb().update(notifications).set({ config: storedConfig(token) }).where(eq(notifications.id, id)).run();
-    await reconcileNotificationChange(previous, row());
-  }
+  describe("only when needed", () => {
+    test.each([
+      ["commands are off", () => saveTelegramBotSettings({ commandsEnabled: false })],
+      ["nobody is connected", () => getDb().delete(telegramLinks).run()],
+      ["there is no bot", () => saveTelegramBotSettings({ botToken: null })],
+    ])("does not poll when %s", async (_reason, change) => {
+      change();
+      await start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(polls()).toEqual([]);
+    });
+
+    test("polls while somebody connects, and stops afterwards", async () => {
+      getDb().delete(telegramLinks).run();
+      onPoll = () => new Promise((resolve) => setTimeout(() => resolve(accepted([])), 30_000));
+      await start();
+      await startConnect("chat", userId);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(polls().length).toBeGreaterThan(0);
+
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      const count = polls().length;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(polls()).toHaveLength(count);
+    });
+
+    test("listens to a channel's own bot only for a connected chat", async () => {
+      const telegramBotToken = getEncryptor().encrypt(OTHER_BOT_TOKEN);
+      addChannel({ telegramBotToken, chatId: "77" });
+      await start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(polls()).toEqual([BOT_TOKEN]);
+      // It answers no commands, so it offers none.
+      const menuBots = () => new Set(env.telegram.of("setMyCommands").map(({ token }) => token));
+      expect(menuBots()).toEqual(new Set([BOT_TOKEN]));
+
+      addLink(userId, "77");
+      await syncTelegram();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(polls()).toEqual([BOT_TOKEN, OTHER_BOT_TOKEN]);
+      expect(menuBots()).toEqual(new Set([BOT_TOKEN, OTHER_BOT_TOKEN]));
+    });
+
+    test("does not use the own bot of a disabled channel", async () => {
+      addChannel({ telegramBotToken: getEncryptor().encrypt(OTHER_BOT_TOKEN), chatId: "55" }, 0);
+      await start();
+      expect(env.telegram.calls.map(({ token }) => token)).not.toContain(OTHER_BOT_TOKEN);
+    });
+
+    test("buttons pressed while offline are dropped, and messages are answered as too old", async () => {
+      onPoll = (call) => call === 1
+        ? accepted([
+          { update_id: 7, callback_query: { id: "x", data: "menu:version", from: { id: 55 }, message: { chat: { id: 55, type: "private" } } } },
+          { update_id: 8, message: { text: "/version", date: 1, from: { id: 55 }, chat: { id: 55, type: "private" } } },
+        ])
+        : idle();
+      await start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.telegram.of("answerCallbackQuery")).toEqual([]);
+      expect(env.telegram.texts()).toEqual([expect.stringContaining("/version was sent while the bot was offline")]);
+      expect(env.telegram.of("getUpdates")[1].body.offset).toBe(9);
+    });
+
+    const press = (update_id: number) =>
+      ({ update_id, callback_query: { id: `p${update_id}`, data: "menu:version", from: { id: 55 }, message: { chat: { id: 55, type: "private" } } } });
+
+    test("buttons are dropped until everything from while it was offline came in", async () => {
+      const batch = (from: number, count: number) => Array.from({ length: count }, (_, i) => press(from + i));
+      const answers = [batch(1, 100), batch(101, 3), batch(104, 1)];
+      onPoll = (call) => answers[call - 1] ? accepted(answers[call - 1]) : idle();
+      await start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.telegram.of("getUpdates").map(({ body }) => [body.offset, body.timeout]))
+        .toEqual([[undefined, 0], [101, 0], [104, 30], [105, 30]]);
+      expect(env.telegram.of("answerCallbackQuery").map(({ body }) => body.callback_query_id)).toEqual(["p104"]);
+    });
+
+    test("buttons pressed during a long outage are dropped, after a short one they work", async () => {
+      let down = true;
+      let id = 0;
+      onPoll = (call) => {
+        if (call === 1) return accepted([]);
+        if (down) return reply(502, { ok: false, description: "Bad Gateway" });
+        id += 1;
+        return id === 1 ? accepted([press(1)]) : idle();
+      };
+      await start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      down = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(env.telegram.of("answerCallbackQuery")).toHaveLength(1);
+
+      stop();
+      env.telegram.calls.length = 0;
+      down = true;
+      id = 0;
+      await start();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      down = false;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(id).toBeGreaterThan(1);
+      expect(env.telegram.of("answerCallbackQuery")).toEqual([]);
+    });
+
+    test("buttons pressed while Telegram asked to wait for long are dropped", async () => {
+      onPoll = (call) => {
+        if (call === 1) return accepted([]);
+        if (call === 2) return reply(429, { ok: false, description: "Too Many Requests", parameters: { retry_after: 120 } });
+        return call === 3 ? accepted([press(1)]) : idle();
+      };
+      await start();
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect(polls()).toHaveLength(4);
+      expect(env.telegram.of("answerCallbackQuery")).toEqual([]);
+    });
+
+    test("removes the menu that earlier versions showed to everybody", async () => {
+      await start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.telegram.of("deleteMyCommands")).toEqual([{ token: BOT_TOKEN, method: "deleteMyCommands", body: {} }]);
+      expect(env.telegram.of("setMyCommands")[0].body.scope).toEqual({ type: "chat", chat_id: "55" });
+    });
+  });
 
   test("a token rejected on start is reported once and never polled", async () => {
-    validTokens.clear();
+    env.telegram.validTokens.clear();
     await start();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
 
-    expect(polls).toHaveLength(0);
+    expect(polls()).toHaveLength(0);
     expect(errorLog).toHaveBeenCalledTimes(1);
     expect(errorLog.mock.calls[0]).toEqual([
       "Telegram rejected the bot token, polling stopped",
-      expect.objectContaining({ notification: "homelab", error: expect.stringContaining("Unauthorized") }),
+      expect.objectContaining({ bot: "ludash_test_bot", error: expect.stringContaining("Unauthorized") }),
     ]);
-    expect(botStatus()).toBe("invalid-token");
+    expect(getMainBotStatus()).toBe("invalid-token");
 
     // Saving an unrelated change checks again, but does not repeat the log entry.
-    await reconcileNotificationChange(row(), row());
+    await syncTelegram();
     expect(errorLog).toHaveBeenCalledTimes(1);
   });
 
@@ -119,107 +200,122 @@ describe("telegram polling failures", () => {
     await start();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
 
-    expect(polls).toHaveLength(1);
+    expect(polls()).toHaveLength(1);
     expect(errorLog).toHaveBeenCalledTimes(1);
-    expect(botStatus()).toBe("invalid-token");
+    expect(getMainBotStatus()).toBe("invalid-token");
   });
 
   test("saving a working token starts polling again", async () => {
-    validTokens.delete(OLD_TOKEN);
+    env.telegram.validTokens.delete(BOT_TOKEN);
     await start();
-    expect(botStatus()).toBe("invalid-token");
+    expect(getMainBotStatus()).toBe("invalid-token");
 
-    await saveToken(NEW_TOKEN);
-    expect(polls).toEqual([NEW_TOKEN]);
-    expect(botStatus()).toBe("ok");
+    saveTelegramBotSettings({ botToken: OTHER_BOT_TOKEN });
+    await syncTelegram();
+    expect(polls()).toEqual([OTHER_BOT_TOKEN]);
+    expect(getMainBotStatus()).toBe("ok");
   });
 
-  test("creating a link explains a rejected token and restarts polling once it works", async () => {
-    validTokens.clear();
+  test("connecting explains a rejected token and restarts polling once it works", async () => {
+    env.telegram.validTokens.clear();
     await start();
-    await expect(createBindingLink(id, 1)).rejects.toThrow("Telegram rejected the bot token");
-    expect(getNotification(id)?.config.chatBindingStatus).toBe("unbound");
+    await expect(startConnect("chat", userId)).rejects.toThrow("Telegram rejected the bot token");
 
-    validTokens.add(OLD_TOKEN);
-    const link = await createBindingLink(id, 1);
+    env.telegram.validTokens.add(BOT_TOKEN);
+    const link = await startConnect("chat", userId);
     expect(link.url).toContain("https://t.me/ludash_test_bot?start=");
-    expect(polls).toEqual([OLD_TOKEN]);
-    expect(botStatus()).toBe("ok");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(polls()).toEqual([BOT_TOKEN]);
+    expect(getMainBotStatus()).toBe("ok");
   });
 
-  test("the test notification names the rejected token instead of the missing chat", async () => {
+  test("sending notices a rejected token too, when the bot is not polled", async () => {
+    saveTelegramBotSettings({ commandsEnabled: false });
+    const id = addChannel({ chatId: "55" });
+    const unconnected = addChannel({});
     await start();
-    expect((await testNotification(id)).error).toContain("No Telegram chat is linked yet");
+    expect((await testNotification(unconnected)).error).toContain("No Telegram chat is connected yet");
 
-    validTokens.clear();
-    await reconcileNotificationChange(row(), row());
+    env.telegram.validTokens.clear();
     expect((await testNotification(id)).error).toContain("Telegram rejected the bot token");
+    expect(getMainBotStatus()).toBe("invalid-token");
+    expect((await testNotification(unconnected)).error).toContain("Telegram rejected the bot token");
+
+    env.telegram.validTokens.add(BOT_TOKEN);
+    expect((await testNotification(id)).success).toBe(true);
+    expect(getMainBotStatus()).toBe("ok");
+  });
+
+  test("learns the bot's name when it is not known", async () => {
+    saveTelegramBotSettings({ username: null });
+    await start();
+    expect(getTelegramBotSettings().username).toBe("ludash_test_bot");
   });
 
   test("temporary failures back off, are logged once, and recover", async () => {
-    onPoll = (_token, call) => {
+    onPoll = (call) => {
       if (call <= 3) throw new TypeError("fetch failed");
       return call === 4 ? accepted([]) : idle();
     };
     await start();
     await vi.advanceTimersByTimeAsync(0);
-    expect(polls).toHaveLength(1);
-    expect(botStatus()).toBe("unreachable");
+    expect(polls()).toHaveLength(1);
+    expect(getMainBotStatus()).toBe("unreachable");
 
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(polls).toHaveLength(2);
+    expect(polls()).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(9_999);
-    expect(polls).toHaveLength(2);
+    expect(polls()).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
-    expect(polls).toHaveLength(3);
+    expect(polls()).toHaveLength(3);
     expect(errorLog).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(polls).toHaveLength(5);
-    expect(botStatus()).toBe("ok");
-    expect(infoLog).toHaveBeenCalledWith("Telegram polling recovered", { notification: "homelab" });
+    expect(polls()).toHaveLength(5);
+    expect(getMainBotStatus()).toBe("ok");
+    expect(infoLog).toHaveBeenCalledWith("Telegram polling recovered", { bot: "ludash_test_bot" });
   });
 
   test("retry delays stop growing at five minutes", async () => {
     onPoll = () => reply(502, { ok: false, description: "Bad Gateway" });
     await start();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
-    const before = polls.length;
+    const before = polls().length;
     await vi.advanceTimersByTimeAsync(30 * 60_000);
 
-    expect(polls.length - before).toBe(6);
+    expect(polls().length - before).toBe(6);
     expect(errorLog).toHaveBeenCalledTimes(1);
   });
 
   test("a save retries a conflict at once", async () => {
-    onPoll = (_token, call) => call === 1
+    onPoll = (call) => call === 1
       ? reply(409, { ok: false, description: "Conflict: terminated by other getUpdates request" })
       : idle();
     await start();
     await vi.advanceTimersByTimeAsync(0);
-    expect(botStatus()).toBe("conflict");
+    expect(getMainBotStatus()).toBe("conflict");
 
-    await reconcileNotificationChange(row(), row());
+    await syncTelegram();
     await vi.advanceTimersByTimeAsync(0);
-    expect(polls).toHaveLength(2);
+    expect(polls()).toHaveLength(2);
   });
 
   test("waits as long as Telegram asks, even when something is saved", async () => {
-    onPoll = (_token, call) => call === 1
+    onPoll = (call) => call === 1
       ? reply(429, { ok: false, description: "Too Many Requests", parameters: { retry_after: 60 } })
       : idle();
     await start();
     await vi.advanceTimersByTimeAsync(0);
-    await reconcileNotificationChange(row(), row());
+    await syncTelegram();
     await vi.advanceTimersByTimeAsync(59_000);
-    expect(polls).toHaveLength(1);
+    expect(polls()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(polls).toHaveLength(2);
+    expect(polls()).toHaveLength(2);
   });
 
   test("a stopped worker's last poll does not change the status", async () => {
     let failOldPoll: (response: Response) => void = () => {};
-    onPoll = (_token, call) => call === 1
+    onPoll = (call) => call === 1
       ? new Promise<Response>((resolve) => { failOldPoll = resolve; })
       : idle();
     await start();
@@ -228,8 +324,8 @@ describe("telegram polling failures", () => {
     failOldPoll(reply(409, { ok: false, description: "Conflict" }));
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(polls).toHaveLength(2);
-    expect(botStatus()).toBe("ok");
+    expect(polls()).toHaveLength(2);
+    expect(getMainBotStatus()).toBe("ok");
     expect(errorLog).not.toHaveBeenCalled();
   });
 });

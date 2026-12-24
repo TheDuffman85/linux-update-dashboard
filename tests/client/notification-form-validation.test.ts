@@ -121,14 +121,6 @@ describe("validateNotificationFormAction", () => {
     ).toBe("Timeout must be between 1000 and 30000");
   });
 
-  test("allows stored telegram bot tokens when editing", () => {
-    expect(
-      validateNotificationFormAction("telegram", {
-        telegramBotToken: "(stored)",
-      }),
-    ).toBeNull();
-  });
-
   test("allows stored gotify tokens when editing", () => {
     expect(
       validateNotificationFormAction("gotify", {

@@ -8,6 +8,7 @@ import { notifications } from "../db/schema";
 import * as scheduleService from "../services/schedule-service";
 import * as scheduler from "../services/scheduler";
 import { getProvider, getProviderNames, type NotificationConfig } from "../services/notifications";
+import { checkIncomingTelegramConfig } from "../services/notifications/telegram";
 import {
   sanitizeNotificationConfig,
 } from "../services/notification-service";
@@ -115,6 +116,12 @@ function validateProviderConfig(type: string, config: NotificationConfig): strin
   return provider.validateConfig(config);
 }
 
+/** Checks what a request may set, before it is merged with the stored config. */
+function validateIncomingConfig(type: string, config: unknown): string | null {
+  return validateConfigShape(config) ??
+    (type === "telegram" ? checkIncomingTelegramConfig(config as NotificationConfig) : null);
+}
+
 type AuthEnv = {
   Variables: {
     user: SessionData;
@@ -122,11 +129,6 @@ type AuthEnv = {
 };
 
 const notificationsRouter = new Hono<AuthEnv>();
-
-function getActorUserId(c: { get: (key: "user") => SessionData | undefined }): number | undefined {
-  const user = c.get("user");
-  return user?.userId;
-}
 
 // List all notifications
 notificationsRouter.get("/", (c) => {
@@ -162,69 +164,6 @@ notificationsRouter.get("/:id", (c) => {
   return c.json(item);
 });
 
-notificationsRouter.post("/:id/telegram/link", async (c) => {
-  const id = parseId(c.req.param("id"));
-  if (!id) return c.json({ error: "Invalid ID" }, 400);
-
-  const row = getDb().select().from(notifications).where(eq(notifications.id, id)).get();
-  if (!row || row.type !== "telegram") {
-    return c.json({ error: "Telegram notification not found" }, 404);
-  }
-
-  try {
-    const userId = getActorUserId(c);
-    if (!userId) {
-      return c.json({ error: "Unauthorized" }, 401);
-    }
-    const result = await notificationRuntime.createBindingLink(id, userId);
-    return c.json(result);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to create Telegram link";
-    return c.json({ error: message }, 400);
-  }
-});
-
-notificationsRouter.post("/:id/telegram/unlink", async (c) => {
-  const id = parseId(c.req.param("id"));
-  if (!id) return c.json({ error: "Invalid ID" }, 400);
-
-  const row = getDb().select().from(notifications).where(eq(notifications.id, id)).get();
-  if (!row || row.type !== "telegram") {
-    return c.json({ error: "Telegram notification not found" }, 404);
-  }
-
-  try {
-    await notificationRuntime.unlinkNotification(id);
-    return c.json({ status: "ok" });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to unlink Telegram chat";
-    return c.json({ error: message }, 400);
-  }
-});
-
-notificationsRouter.post("/:id/telegram/reissue-command-token", async (c) => {
-  const id = parseId(c.req.param("id"));
-  if (!id) return c.json({ error: "Invalid ID" }, 400);
-
-  const row = getDb().select().from(notifications).where(eq(notifications.id, id)).get();
-  if (!row || row.type !== "telegram") {
-    return c.json({ error: "Telegram notification not found" }, 404);
-  }
-
-  const userId = getActorUserId(c);
-  if (!userId) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-
-  try {
-    await notificationRuntime.reissueCommandToken(id, userId);
-    return c.json({ status: "ok" });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to reissue Telegram command token";
-    return c.json({ error: message }, 400);
-  }
-});
-
 // Create notification
 notificationsRouter.post("/", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
@@ -258,9 +197,9 @@ notificationsRouter.post("/", async (c) => {
   }
 
   // Validate config
-  const configShapeError = validateConfigShape(config);
-  if (configShapeError) {
-    return c.json({ error: configShapeError }, 400);
+  const configError = validateIncomingConfig(type, config);
+  if (configError) {
+    return c.json({ error: configError }, 400);
   }
 
   if (sourceNotificationId !== undefined) {
@@ -349,7 +288,7 @@ notificationsRouter.post("/", async (c) => {
   if (effectiveScheduleIds !== undefined) scheduler.restart();
 
   const created = getDb().select().from(notifications).where(eq(notifications.id, id)).get() || null;
-  await notificationRuntime.reconcileNotificationChange(null, created, getActorUserId(c));
+  await notificationRuntime.reconcileNotificationChange(null, created);
 
   return c.json({ id }, 201);
 });
@@ -409,9 +348,9 @@ notificationsRouter.put("/:id", async (c) => {
   }
 
   if (body.config !== undefined) {
-    const configShapeError = validateConfigShape(body.config);
-    if (configShapeError) {
-      return c.json({ error: configShapeError }, 400);
+    const configError = validateIncomingConfig(String(allowed.type ?? existing.type), body.config);
+    if (configError) {
+      return c.json({ error: configError }, 400);
     }
     allowed.config = body.config;
   }
@@ -469,7 +408,7 @@ notificationsRouter.put("/:id", async (c) => {
   if (body.scheduleId !== undefined || body.scheduleIds !== undefined) scheduler.restart();
 
   const current = getDb().select().from(notifications).where(eq(notifications.id, id)).get() || null;
-  await notificationRuntime.reconcileNotificationChange(previous, current, getActorUserId(c));
+  await notificationRuntime.reconcileNotificationChange(previous, current);
 
   return c.json({ ok: true });
 });
@@ -482,7 +421,7 @@ notificationsRouter.delete("/:id", async (c) => {
   const existing = getDb().select().from(notifications).where(eq(notifications.id, id)).get() || null;
   const ok = notificationService.deleteNotification(id);
   if (!ok) return c.json({ error: "Not found" }, 404);
-  await notificationRuntime.reconcileNotificationChange(existing, null, getActorUserId(c));
+  await notificationRuntime.reconcileNotificationChange(existing, null);
   return c.json({ ok: true });
 });
 
@@ -509,9 +448,9 @@ notificationsRouter.post("/test", async (c) => {
     return c.json({ error: `type must be one of: ${VALID_TYPES.join(", ")}` }, 400);
   }
 
-  const configShapeError = validateConfigShape(config);
-  if (configShapeError) {
-    return c.json({ error: configShapeError }, 400);
+  const configError = validateIncomingConfig(type, config);
+  if (configError) {
+    return c.json({ error: configError }, 400);
   }
 
   // Validate name if provided

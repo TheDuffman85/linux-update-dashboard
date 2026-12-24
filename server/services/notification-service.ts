@@ -89,7 +89,9 @@ function loadSanitizedConfig(row: { id: number; type: string; name: string; conf
 
   const sanitized = provider.sanitizeConfig(parsed);
 
-  if (JSON.stringify(parsed) !== JSON.stringify(sanitized)) {
+  // The Telegram migration cleans up its channels itself. One it could not read has to keep
+  // everything, to be moved once the right encryption key is back.
+  if (row.type !== "telegram" && JSON.stringify(parsed) !== JSON.stringify(sanitized)) {
     getDb()
       .update(notifications)
       .set({ config: JSON.stringify(sanitized) })

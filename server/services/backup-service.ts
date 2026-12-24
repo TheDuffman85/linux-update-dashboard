@@ -15,6 +15,7 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "crypt
 import { gunzipSync, gzipSync } from "zlib";
 import BetterSqlite3 from "better-sqlite3";
 import { backupDatabaseTo, closeDatabase, initDatabase } from "../db";
+import { migrateTelegramSetups } from "./telegram/migration";
 import { CredentialEncryptor, getEncryptor, looksLikeEncryptedValue } from "../security";
 import {
   BACKUP_FILE_EXTENSION,
@@ -110,13 +111,14 @@ export const PART_TABLES: Record<RestorePart, readonly string[]> = {
     "system_custom_link_order",
   ],
   schedules: ["schedules"],
-  notifications: ["notifications", "notification_delivered_updates"],
+  notifications: ["notifications", "notification_delivered_updates", "telegram_bot"],
   scripts: ["custom_package_managers", "custom_scripts"],
   users: [
     "users",
     "user_preferences",
     "webauthn_credentials",
     "api_tokens",
+    "telegram_links",
     "revoked_sessions",
     "oidc_revoked_sessions",
     "oidc_processed_logouts",
@@ -131,15 +133,16 @@ export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
 };
 
 /**
- * The tables outside the systems part that point at systems, and how a restore
- * without the systems keeps them right: "remap" points their `system_ids` lists at
- * the current systems with the same name, host, and port; "drop" leaves them empty,
+ * The tables outside the systems part that point at systems, and how a restore of
+ * only one of the two keeps them right: "remap" points their `system_ids` lists at
+ * the systems with the same name, host, and port; "drop" does not restore them,
  * since their rows only mean something with the systems they were taken with. A
  * test fails when another table outside the systems part points at systems.
  */
 export const SYSTEM_REFERENCES: Readonly<Record<string, "remap" | "drop">> = {
   schedules: "remap",
   notifications: "remap",
+  telegram_links: "remap",
   notification_delivered_updates: "drop",
 };
 
@@ -564,24 +567,49 @@ export function cancelPendingRestore(dbPath: string): boolean {
 
 // --- restoring ---
 
-function systemKey(row: { name: unknown; hostname: unknown; port: unknown }): string {
+function systemKey(row: SystemIdentity): string {
   return `${String(row.name)}\u0000${String(row.hostname)}\u0000${String(row.port)}`;
 }
 
+interface SystemIdentity {
+  id: number;
+  name: string;
+  hostname: string;
+  port: number;
+  username: string;
+}
+
+function readSystems(sqlite: BetterSqlite3.Database, schemaName: "main" | "b"): SystemIdentity[] {
+  return sqlite.prepare(`SELECT id, name, hostname, port, username FROM ${schemaName}.systems`).all() as SystemIdentity[];
+}
+
 /**
- * Points the system lists of restored schedules and notifications at the current
- * systems with the same name, host, and port, when the systems themselves are kept.
+ * Finds the systems of `from` among `to` by name, host, and port, and by the username where that
+ * leaves a choice. A system that is still not the only one is left out: guessing could hand the
+ * access or schedule of one machine to another.
  */
-function remapSystemIds(sqlite: BetterSqlite3.Database, tables: string[]): void {
-  const backupSystems = sqlite.prepare("SELECT id, name, hostname, port FROM b.systems").all() as Array<
-    { id: number; name: string; hostname: string; port: number }
-  >;
-  const current = new Map(
-    (sqlite.prepare("SELECT id, name, hostname, port FROM main.systems").all() as Array<
-      { id: number; name: string; hostname: string; port: number }
-    >).map((row) => [systemKey(row), row.id]),
-  );
-  const idMap = new Map(backupSystems.map((row) => [row.id, current.get(systemKey(row))]));
+function matchSystems(from: SystemIdentity[], to: SystemIdentity[]): Map<number, number> {
+  const withUsername = (row: SystemIdentity) => `${systemKey(row)}\u0000${row.username}`;
+  const matches = new Map<number, number>();
+  for (const system of from) {
+    for (const key of [systemKey, withUsername]) {
+      const isSame = (row: SystemIdentity) => key(row) === key(system);
+      const found = to.filter(isSame);
+      if (found.length === 1 && from.filter(isSame).length === 1) {
+        matches.set(system.id, found[0].id);
+        break;
+      }
+    }
+  }
+  return matches;
+}
+
+/**
+ * Points the system lists of `tables`, which were made for the systems `from`, at the current
+ * ones. An ID may belong to another machine now, so systems without a match are removed.
+ */
+function remapSystemIds(sqlite: BetterSqlite3.Database, tables: string[], from: SystemIdentity[]): void {
+  const idMap = matchSystems(from, readSystems(sqlite, "main"));
   for (const table of tables) {
     const rows = sqlite.prepare(`SELECT id, system_ids FROM main."${table}" WHERE system_ids IS NOT NULL`).all() as Array<
       { id: number; system_ids: string }
@@ -613,11 +641,13 @@ function maxOf(sqlite: BetterSqlite3.Database, column: string): number {
  * returned. Runs in one transaction: on failure, the database is left as it was.
  */
 export function applyRestore(stagedDbPath: string, dbPath: string, parts: RestorePart[], now = new Date()): string {
-  // Bring both databases to this version's schema.
-  initDatabase(stagedDbPath);
-  closeDatabase();
-  initDatabase(dbPath);
-  closeDatabase();
+  // Bring both databases to this version's schema. Old Telegram channels are moved while each
+  // database is complete, because their connections belong to another part than the channels.
+  for (const path of [stagedDbPath, dbPath]) {
+    initDatabase(path);
+    migrateTelegramSetups();
+    closeDatabase();
+  }
 
   const keptDir = join(dirname(dbPath), `before-restore-${backupTimestamp(now)}`);
   mkdirSync(keptDir, { recursive: true });
@@ -633,6 +663,7 @@ export function applyRestore(stagedDbPath: string, dbPath: string, parts: Restor
     sqlite.transaction(() => {
       const previousSessionVersion = maxOf(sqlite, "session_version");
       const previousOidcSessionVersion = maxOf(sqlite, "oidc_session_version");
+      const previousSystems = readSystems(sqlite, "main");
 
       for (const part of parts) {
         for (const table of PART_TABLES[part]) {
@@ -654,12 +685,12 @@ export function applyRestore(stagedDbPath: string, dbPath: string, parts: Restor
         }
       }
 
-      if (!parts.includes("systems")) {
-        const restored = new Set(parts.flatMap((part) => PART_TABLES[part]));
-        remapSystemIds(
-          sqlite,
-          Object.keys(SYSTEM_REFERENCES).filter((table) => SYSTEM_REFERENCES[table] === "remap" && restored.has(table)),
-        );
+      const restored = new Set(parts.flatMap((part) => PART_TABLES[part]));
+      const remapped = Object.keys(SYSTEM_REFERENCES).filter((table) => SYSTEM_REFERENCES[table] === "remap");
+      if (parts.includes("systems")) {
+        remapSystemIds(sqlite, remapped.filter((table) => !restored.has(table)), previousSystems);
+      } else {
+        remapSystemIds(sqlite, remapped.filter((table) => restored.has(table)), readSystems(sqlite, "b"));
       }
       if (parts.includes("users")) {
         // Sign everyone out: a session must not carry over to the restored account with the same id.

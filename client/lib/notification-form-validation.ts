@@ -7,8 +7,6 @@ import {
   validateRequiredText,
 } from "./form-validation";
 
-const TELEGRAM_BOT_TOKEN_RE = /^\d{6,}:[A-Za-z0-9_-]{20,}$/;
-const STORED_SENTINEL = "(stored)";
 const VALID_NTFY_PRIORITIES = new Set(["auto", "min", "low", "default", "high", "urgent"]);
 
 function validateMqttTopicValue(topic: string, label: string): string | null {
@@ -171,15 +169,6 @@ export function validateNotificationFormAction(
       "MQTT install payload",
     );
     if (payloadInstallError) return payloadInstallError;
-
-    return null;
-  }
-
-  if (type === "telegram") {
-    const token = typeof config.telegramBotToken === "string" ? config.telegramBotToken : "";
-    if (token && token !== STORED_SENTINEL && !TELEGRAM_BOT_TOKEN_RE.test(token)) {
-      return "Telegram bot token format is invalid";
-    }
 
     return null;
   }

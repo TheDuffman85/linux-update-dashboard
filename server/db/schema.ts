@@ -698,6 +698,47 @@ export const apiTokens = sqliteTable("api_tokens", {
     .default(sql`(datetime('now'))`),
 });
 
+// The Telegram bot of the instance, as a single row with ID 1. A row without a token
+// means that an administrator removed the bot; no row, that none was ever set up.
+export const telegramBot = sqliteTable("telegram_bot", {
+  id: integer("id").primaryKey(),
+  encryptedToken: text("encrypted_token"),
+  username: text("username"),
+  commandsEnabled: integer("commands_enabled").notNull().default(0),
+  upgradesEnabled: integer("upgrades_enabled").notNull().default(0),
+  // Days a connection lasts after its user last used the dashboard; NULL for no limit.
+  accessDays: integer("access_days"),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+// Telegram accounts that may send commands to the bot as a dashboard user.
+export const telegramLinks = sqliteTable("telegram_links", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  // Also the ID of the private chat with this account, whichever bot it writes to.
+  telegramUserId: text("telegram_user_id").notNull().unique(),
+  name: text("name"),
+  username: text("username"),
+  // "oidc" links of a linked account are limited by its SSO role instead of its local role.
+  roleSource: text("role_source").notNull().default("local"),
+  // JSON list of API token permissions; every link can read.
+  permissions: text("permissions").notNull().default("[]"),
+  // JSON list of the systems this connection is limited to; NULL for all.
+  systemIds: text("system_ids"),
+  // Set on links made from a notification channel of an earlier version.
+  migrated: integer("migrated").notNull().default(0),
+  linkedAt: text("linked_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  lastActiveAt: text("last_active_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
 export const notifications = sqliteTable("notifications", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   sortOrder: integer("sort_order").notNull().default(0),

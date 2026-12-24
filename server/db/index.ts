@@ -585,6 +585,30 @@ export function initDatabase(
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
 
+  _db.run(sql`CREATE TABLE IF NOT EXISTS telegram_bot (
+    id INTEGER PRIMARY KEY,
+    encrypted_token TEXT,
+    username TEXT,
+    commands_enabled INTEGER NOT NULL DEFAULT 0,
+    upgrades_enabled INTEGER NOT NULL DEFAULT 0,
+    access_days INTEGER,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS telegram_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    telegram_user_id TEXT NOT NULL UNIQUE,
+    name TEXT,
+    username TEXT,
+    role_source TEXT NOT NULL DEFAULT 'local',
+    permissions TEXT NOT NULL DEFAULT '[]',
+    system_ids TEXT,
+    migrated INTEGER NOT NULL DEFAULT 0,
+    linked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_active_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+
   _db.run(sql`CREATE TABLE IF NOT EXISTS custom_package_managers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,

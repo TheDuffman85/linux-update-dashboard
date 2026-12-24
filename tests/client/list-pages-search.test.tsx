@@ -103,14 +103,14 @@ describe("list page search", () => {
   });
 
   test("the notification list says how to fix a Telegram channel that cannot deliver", () => {
-    const telegram = { ...notifications[0], type: "telegram", config: { telegramBotToken: "(stored)", botStatus: "invalid-token" } };
+    const telegram = { ...notifications[0], type: "telegram", config: { botStatus: "invalid-token" } };
     state.notificationPage = true;
     state.items = [telegram];
-    expect(renderToStaticMarkup(<Notifications />)).toContain("Telegram rejected the saved bot token.");
-    state.items = [{ ...telegram, config: { telegramBotToken: "(stored)", botStatus: "ok" } }];
-    expect(renderToStaticMarkup(<Notifications />)).toContain("No chat linked yet.");
-    state.items = [{ ...telegram, config: { telegramBotToken: "(stored)", botStatus: "ok", chatId: "42" } }];
-    expect(renderToStaticMarkup(<Notifications />)).not.toContain("No chat linked yet.");
+    expect(renderToStaticMarkup(<Notifications />)).toContain("Telegram rejected the bot token.");
+    state.items = [{ ...telegram, config: { botStatus: "ok" } }];
+    expect(renderToStaticMarkup(<Notifications />)).toContain("No chat connected yet.");
+    state.items = [{ ...telegram, config: { botStatus: "ok", chatId: "42" } }];
+    expect(renderToStaticMarkup(<Notifications />)).not.toContain("No chat connected yet.");
   });
 
   for (const [Page, items, label, noun, emptyMessage] of [

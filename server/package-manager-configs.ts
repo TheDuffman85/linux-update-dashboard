@@ -826,32 +826,6 @@ export function usesAggressiveUpgradeMode(
   return false;
 }
 
-export function describeUpgradeBehavior(
-  manager: string,
-  config: PackageManagerConfigValue | undefined,
-): string | null {
-  if (manager === "apt" && (config as AptPackageManagerConfig | undefined)?.defaultUpgradeMode === "full-upgrade") {
-    return "APT runs full-upgrade";
-  }
-  if (manager === "dnf" && (config as DnfPackageManagerConfig | undefined)?.defaultUpgradeMode === "distro-sync") {
-    return "DNF runs distro-sync";
-  }
-  if (manager === "pkg" && (config as PkgPackageManagerConfig | undefined)?.allowPfSenseFirmwareUpgrade === true) {
-    return "Upgrade all can install pfSense firmware and reboot the firewall";
-  }
-  return null;
-}
-
-export function describeUpgradeBehaviors(
-  managers: string[],
-  configs: PackageManagerConfigs | null | undefined,
-): string[] {
-  const uniqueManagers = Array.from(new Set(managers));
-  return uniqueManagers
-    .map((manager) => describeUpgradeBehavior(manager, getManagerConfig(configs, manager)))
-    .filter((value): value is string => !!value);
-}
-
 function secretEntryKeysByManager(
   definitions: CustomPackageManagerConfigDefinition[],
 ): Map<string, Set<string>> {
