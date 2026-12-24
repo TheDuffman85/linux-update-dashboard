@@ -8,6 +8,7 @@ import { notifications } from "../db/schema";
 import * as scheduleService from "../services/schedule-service";
 import * as scheduler from "../services/scheduler";
 import { getProvider, getProviderNames, type NotificationConfig } from "../services/notifications";
+import { checkIncomingMqttConfig } from "../services/notifications/mqtt";
 import { checkIncomingTelegramConfig } from "../services/notifications/telegram";
 import {
   sanitizeNotificationConfig,
@@ -119,7 +120,8 @@ function validateProviderConfig(type: string, config: NotificationConfig): strin
 /** Checks what a request may set, before it is merged with the stored config. */
 function validateIncomingConfig(type: string, config: unknown): string | null {
   return validateConfigShape(config) ??
-    (type === "telegram" ? checkIncomingTelegramConfig(config as NotificationConfig) : null);
+    (type === "telegram" ? checkIncomingTelegramConfig(config as NotificationConfig) : null) ??
+    (type === "mqtt" ? checkIncomingMqttConfig(config as NotificationConfig) : null);
 }
 
 type AuthEnv = {
@@ -210,6 +212,14 @@ notificationsRouter.post("/", async (c) => {
     if (source.type !== type) {
       return c.json({ error: "sourceNotificationId type must match the notification type" }, 400);
     }
+    if (type === "mqtt") {
+      // The copy of one that could not be migrated would go to another broker.
+      const sourceError = validateProviderConfig(
+        type,
+        notificationService.mergeStoredSensitiveConfig(type, parseConfigJson(source.config), config),
+      );
+      if (sourceError) return c.json({ error: sourceError }, 400);
+    }
   }
 
   const rawProviderConfigError = validateProviderConfig(type, config);
@@ -287,8 +297,7 @@ notificationsRouter.post("/", async (c) => {
   });
   if (effectiveScheduleIds !== undefined) scheduler.restart();
 
-  const created = getDb().select().from(notifications).where(eq(notifications.id, id)).get() || null;
-  await notificationRuntime.reconcileNotificationChange(null, created);
+  notificationRuntime.notificationChanged(type);
 
   return c.json({ id }, 201);
 });
@@ -402,13 +411,11 @@ notificationsRouter.put("/:id", async (c) => {
     }
   }
 
-  const previous = existing;
   const ok = notificationService.updateNotification(id, allowed as any);
   if (!ok) return c.json({ error: "Not found" }, 404);
   if (body.scheduleId !== undefined || body.scheduleIds !== undefined) scheduler.restart();
 
-  const current = getDb().select().from(notifications).where(eq(notifications.id, id)).get() || null;
-  await notificationRuntime.reconcileNotificationChange(previous, current);
+  notificationRuntime.notificationChanged(existing.type, allowed.type as string | undefined);
 
   return c.json({ ok: true });
 });
@@ -418,10 +425,10 @@ notificationsRouter.delete("/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid ID" }, 400);
 
-  const existing = getDb().select().from(notifications).where(eq(notifications.id, id)).get() || null;
+  const existing = notificationService.getNotification(id);
   const ok = notificationService.deleteNotification(id);
   if (!ok) return c.json({ error: "Not found" }, 404);
-  await notificationRuntime.reconcileNotificationChange(existing, null);
+  notificationRuntime.notificationChanged(existing?.type);
   return c.json({ ok: true });
 });
 

@@ -14,7 +14,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Expiry options: 30, 60, 90, 365 days, or never.
 - Storage: only the SHA-256 token hash is stored; the plain token is shown once.
 - Limit: 25 tokens per user.
-- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, `/api/account`, or `/api/telegram`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
+- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, `/api/account`, `/api/telegram`, or `/api/mqtt`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
 - SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
@@ -333,6 +333,9 @@ from the [Telegram settings](#telegram). They return a read-only `config.botStat
 there. Channels from earlier versions may still have a bot of their own in
 `config.telegramBotToken`. It cannot be set to a new value, only kept or removed.
 
+MQTT channels accept `config.topic` and `config.retainEvents`. They use the broker from the
+[MQTT settings](#mqtt).
+
 ## Telegram
 
 Administrators only; read-only users and API tokens get `403`.
@@ -352,6 +355,29 @@ or `null` for no limit.
 `botStatus` is `"ok"`, `"not-configured"`, `"invalid-token"` (Telegram rejected the token; the bot
 is not used), `"conflict"` (another app or instance polls the same bot), `"unreachable"`, or `null`
 until the bot was checked. `"conflict"` and `"unreachable"` are retried automatically.
+
+## MQTT
+
+Administrators only; read-only users and API tokens get `403`.
+
+| Method | Endpoint         | Description                                                                                                                         |
+| ------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/mqtt`      | `{ connection, publishing, homeAssistant }`, each `null` until it is set up. The password is never returned, only `passwordStored`. |
+| PUT    | `/api/mqtt`      | Set up `connection`, `publishing`, and `homeAssistant`. Without one of the last two, its settings stay as they are.                 |
+| DELETE | `/api/mqtt`      | Remove the connection and all of these settings, and everything that was published about systems from the broker.                   |
+| POST   | `/api/mqtt/test` | Try a connection without saving it. Without `password`, it uses the stored one.                                                     |
+
+Send all fields of what you change. Only `password` can be left out, which keeps the stored one; an
+empty one removes it. `PUT` and `DELETE` return the same as `GET`.
+
+- **`connection`**: `url` (`mqtt://`, `mqtts://`, `ws://`, or `wss://`, without a login), `username`,
+  `password`, `clientId`, `keepaliveSeconds`, `connectTimeoutMs`, and `qos` (`0` or `1`).
+- **`publishing`**: `enabled`, `baseTopic`, `systemIds` (`null` for all), `publishApp`,
+  `publishPackages`, `publishConnectionDetails`, `commandsEnabled`, and `payloadInstall`, the message
+  that installs updates. Turning it off removes everything from the broker. `GET` also returns
+  `commandTopic`, where to send that message, with `<ID>` in place of the system ID.
+- **`homeAssistant`**: `enabled`, `name`, and `discoveryPrefix`. It needs `publishing`, so turn both
+  off together; otherwise the request returns `400`. Turning it off alone removes only the entities.
 
 ## Schedules
 

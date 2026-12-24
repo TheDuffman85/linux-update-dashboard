@@ -21,6 +21,7 @@ import { logger } from "./logger";
 import * as notificationRuntime from "./services/notification-runtime";
 import * as upgradeBatchService from "./services/upgrade-batch-service";
 import { migrateEncryptionSalt, migrateLegacyAuthTags } from "./encryption-migration";
+import { migrateMqttSetups } from "./services/mqtt/migration";
 import { migrateTelegramSetups } from "./services/telegram/migration";
 import { applyPendingRestore, recordRestoreOutcome, setRestartHandler } from "./services/backup-service";
 import { syncSSHManagerWithSettings } from "./services/settings-service";
@@ -86,6 +87,7 @@ try { chmodSync(config.dbPath, 0o600); } catch { /* Windows */ }
 migrateEncryptionSalt(config.encryptionKey, salt);
 migrateLegacyAuthTags();
 migrateTelegramSetups();
+migrateMqttSetups();
 
 logger.info("Initializing session management");
 initSession(config.secretKey);
@@ -159,6 +161,7 @@ setRestartHandler(async () => {
     try { chmodSync(config.dbPath, 0o600); } catch { /* Windows */ }
     migrateLegacyAuthTags();
     migrateTelegramSetups();
+    migrateMqttSetups();
     syncSSHManagerWithSettings();
     void configureOidcFromSettings();
     startSessionSocketRecheck();

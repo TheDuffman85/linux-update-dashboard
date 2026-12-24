@@ -4,6 +4,7 @@ import { Cron } from "croner";
 import { Layout } from "../components/Layout";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { MqttTopicField, type MqttTopic } from "../components/MqttTopicField";
 import { TelegramChatField, type TelegramChat } from "../components/TelegramChatField";
 import {
   useNotifications,
@@ -20,16 +21,12 @@ import {
   type EmailTlsMode,
   type NotificationChannel,
   type NotificationConfig,
-  type MqttConfig,
   type TelegramConfig,
   type TelegramIssue,
   type WebhookConfig,
   type WebhookField,
 } from "../lib/notifications";
-import {
-  canSendNotificationFormTest,
-  validateNotificationFormAction,
-} from "../lib/notification-form-validation";
+import { validateNotificationFormAction } from "../lib/notification-form-validation";
 import { useVisibleSystems } from "../lib/systems";
 import {
   isNotificationScheduleConfig,
@@ -39,7 +36,6 @@ import {
 import { getMinScheduleIntervalMinutes } from "../lib/schedule-interval";
 import { useToast } from "../context/ToastContext";
 import { useI18n } from "../lib/i18n";
-import { useBranding } from "../lib/branding";
 import { useDateTime } from "../lib/date-time";
 
 const inputClass =
@@ -143,16 +139,6 @@ type Translate = ReturnType<typeof useI18n>["t"];
 function readString(config: NotificationConfig, key: string, fallback = ""): string {
   const value = config[key];
   return typeof value === "string" ? value : fallback;
-}
-
-function readBoolean(config: NotificationConfig, key: string, fallback = false): boolean {
-  const value = config[key];
-  return typeof value === "boolean" ? value : fallback;
-}
-
-function readInteger(config: NotificationConfig, key: string, fallback: number): number {
-  const value = config[key];
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
 }
 
 function readTelegramChat(config: TelegramConfig): TelegramChat {
@@ -369,28 +355,6 @@ function defaultWebhookConfig(): WebhookConfig {
   };
 }
 
-function defaultMqttConfig(appName: string): MqttConfig {
-  return {
-    brokerUrl: "",
-    username: "",
-    password: "",
-    clientId: "",
-    keepaliveSeconds: 60,
-    connectTimeoutMs: 10000,
-    qos: 1,
-    publishEvents: true,
-    topic: "",
-    retainEvents: false,
-    homeAssistantEnabled: false,
-    deviceName: appName,
-    discoveryPrefix: "homeassistant",
-    baseTopic: "ludash",
-    publishAppEntity: true,
-    commandsEnabled: false,
-    payloadInstall: "install",
-  };
-}
-
 function parseWebhookField(value: unknown): WebhookField | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -463,26 +427,10 @@ function coerceWebhookConfig(config: NotificationConfig): WebhookConfig {
   };
 }
 
-function coerceMqttConfig(config: NotificationConfig, appName: string): MqttConfig {
-  const defaults = defaultMqttConfig(appName);
+function readMqttTopic(config: NotificationConfig): MqttTopic {
   return {
-    brokerUrl: readString(config, "brokerUrl"),
-    username: readString(config, "username"),
-    password: readString(config, "password"),
-    clientId: readString(config, "clientId"),
-    keepaliveSeconds: readInteger(config, "keepaliveSeconds", defaults.keepaliveSeconds),
-    connectTimeoutMs: readInteger(config, "connectTimeoutMs", defaults.connectTimeoutMs),
-    qos: config.qos === 0 ? 0 : 1,
-    publishEvents: readBoolean(config, "publishEvents", defaults.publishEvents),
     topic: readString(config, "topic"),
-    retainEvents: readBoolean(config, "retainEvents", defaults.retainEvents),
-    homeAssistantEnabled: readBoolean(config, "homeAssistantEnabled", defaults.homeAssistantEnabled),
-    deviceName: readString(config, "deviceName", defaults.deviceName),
-    discoveryPrefix: readString(config, "discoveryPrefix", defaults.discoveryPrefix),
-    baseTopic: readString(config, "baseTopic", defaults.baseTopic),
-    publishAppEntity: readBoolean(config, "publishAppEntity", defaults.publishAppEntity),
-    commandsEnabled: readBoolean(config, "commandsEnabled", defaults.commandsEnabled),
-    payloadInstall: readString(config, "payloadInstall", defaults.payloadInstall),
+    retainEvents: config.retainEvents === true,
   };
 }
 
@@ -713,16 +661,12 @@ function NotificationForm({
   loading: boolean;
 }) {
   const { t } = useI18n();
-  const { appName } = useBranding();
   const { data: systemsList } = useVisibleSystems();
   const { data: schedules } = useSchedules();
   const createSchedule = useCreateSchedule();
   const testConfig = useTestNotificationConfig();
   const { addToast } = useToast();
   const initialWebhook = initial ? coerceWebhookConfig(initial.config) : defaultWebhookConfig();
-  const initialMqtt = initial
-    ? coerceMqttConfig(initial.config, appName)
-    : defaultMqttConfig(appName);
 
   const [name, setName] = useState(initial?.name || "");
   const [type, setType] = useState(initial?.type || "email");
@@ -772,7 +716,7 @@ function NotificationForm({
     savedTelegramIssue === "invalidOwnToken" && !telegramChat.ownBot ? null : savedTelegramIssue;
 
   const [webhookConfig, setWebhookConfig] = useState<WebhookConfig>(initialWebhook);
-  const [mqttConfig, setMqttConfig] = useState<MqttConfig>(initialMqtt);
+  const [mqttTopic, setMqttTopic] = useState(() => readMqttTopic(initial?.config ?? {}));
 
   const notificationSchedules = (schedules ?? []).filter(
     (schedule) => schedule.type === "notification_digest" && isNotificationScheduleConfig(schedule.config),
@@ -890,14 +834,7 @@ function NotificationForm({
       };
     }
 
-    if (type === "mqtt") {
-      return {
-        ...mqttConfig,
-        password:
-          mqttConfig.password ||
-          (readString(initial?.config || {}, "password") === MASKED_VALUE ? MASKED_VALUE : ""),
-      };
-    }
+    if (type === "mqtt") return { ...mqttTopic };
 
     if (type === "telegram") {
       return {
@@ -996,7 +933,6 @@ function NotificationForm({
   };
 
   const destinationWarning = type === "webhook" ? getWebhookDestinationWarning(webhookConfig.url) : null;
-  const canSendTest = canSendNotificationFormTest(type, buildConfig());
 
   return (
     <>
@@ -1337,203 +1273,7 @@ function NotificationForm({
           </div>
         )}
 
-        {type === "mqtt" && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="sm:col-span-2">
-                <label className={labelClass}>{t("pages.notifications.brokerUrl")}</label>
-                <input
-                  value={mqttConfig.brokerUrl}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, brokerUrl: e.target.value }))}
-                  className={inputClass}
-                  placeholder="mqtt://broker.example.com:1883"
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("common.username")}</label>
-                <input
-                  value={mqttConfig.username || ""}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, username: e.target.value }))}
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("common.password")}</label>
-                <input
-                  type="password"
-                  value={mqttConfig.password === MASKED_VALUE ? "" : (mqttConfig.password || "")}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, password: e.target.value }))}
-                  className={inputClass}
-                  placeholder={readString(initial?.config || {}, "password") === MASKED_VALUE ? t("common.unchanged") : ""}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.clientId")}</label>
-                <input
-                  value={mqttConfig.clientId || ""}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, clientId: e.target.value }))}
-                  className={inputClass}
-                  placeholder={t("pages.notifications.optional")}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.qos")}</label>
-                <select
-                  value={String(mqttConfig.qos)}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, qos: e.target.value === "0" ? 0 : 1 }))}
-                  className={inputClass}
-                >
-                  <option value="0">0</option>
-                  <option value="1">1</option>
-                </select>
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.keepaliveSeconds")}</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={3600}
-                  value={mqttConfig.keepaliveSeconds}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, keepaliveSeconds: Number(e.target.value) }))}
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.connectTimeoutMs")}</label>
-                <input
-                  type="number"
-                  min={1000}
-                  max={120000}
-                  value={mqttConfig.connectTimeoutMs}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, connectTimeoutMs: Number(e.target.value) }))}
-                  className={inputClass}
-                />
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-border p-3 space-y-3">
-              <div className="text-sm font-medium">{t("pages.notifications.genericMqttEvents")}</div>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={mqttConfig.publishEvents}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, publishEvents: e.target.checked }))}
-                  className={checkboxClass}
-                />
-                <span className="text-sm">{t("pages.notifications.publishNotificationEventsToTopic")}</span>
-              </label>
-              {mqttConfig.publishEvents && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="sm:col-span-2">
-                    <label className={labelClass}>{t("pages.notifications.eventTopic")}</label>
-                    <input
-                      value={mqttConfig.topic}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, topic: e.target.value }))}
-                      className={inputClass}
-                      placeholder="ludash/events"
-                    />
-                  </div>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={mqttConfig.retainEvents}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, retainEvents: e.target.checked }))}
-                      className={checkboxClass}
-                    />
-                    <span className="text-sm">{t("pages.notifications.retainEventPayloads")}</span>
-                  </label>
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-lg border border-border p-3 space-y-3">
-              <div className="text-sm font-medium">{t("pages.notifications.homeAssistantMqttUpdate")}</div>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={mqttConfig.homeAssistantEnabled}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, homeAssistantEnabled: e.target.checked }))}
-                  className={checkboxClass}
-                />
-                <span className="text-sm">{t("pages.notifications.enableHomeAssistantDiscoveryAndRetainedStateSync")}</span>
-              </label>
-              {mqttConfig.homeAssistantEnabled && (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="sm:col-span-2">
-                      <label className={labelClass}>{t("pages.notifications.deviceName")}</label>
-                      <input
-                        value={mqttConfig.deviceName}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, deviceName: e.target.value }))}
-                        className={inputClass}
-                        placeholder={appName}
-                      />
-                    </div>
-                    <div>
-                      <label className={labelClass}>{t("pages.notifications.discoveryPrefix")}</label>
-                      <input
-                        value={mqttConfig.discoveryPrefix}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, discoveryPrefix: e.target.value }))}
-                        className={inputClass}
-                        placeholder="homeassistant"
-                      />
-                    </div>
-                    <div>
-                      <label className={labelClass}>{t("pages.notifications.baseTopic")}</label>
-                      <input
-                        value={mqttConfig.baseTopic}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, baseTopic: e.target.value }))}
-                        className={inputClass}
-                        placeholder="ludash"
-                      />
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={mqttConfig.publishAppEntity}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, publishAppEntity: e.target.checked }))}
-                      className={checkboxClass}
-                    />
-                    <span className="text-sm">{t("pages.notifications.publishAppUpdateEntity", { appName })}</span>
-                  </label>
-
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={mqttConfig.commandsEnabled}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, commandsEnabled: e.target.checked }))}
-                      className={checkboxClass}
-                    />
-                    <span className="text-sm">{t("pages.notifications.enableHomeAssistantInstallCommands")}</span>
-                  </label>
-
-                  {mqttConfig.commandsEnabled && (
-                    <div>
-                      <label className={labelClass}>{t("pages.notifications.installPayload")}</label>
-                      <input
-                        value={mqttConfig.payloadInstall}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, payloadInstall: e.target.value }))}
-                        className={inputClass}
-                        placeholder="install"
-                      />
-                    </div>
-                  )}
-
-                  <div className="rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/20 p-3 space-y-1">
-                    <p className="text-xs text-amber-700 dark:text-amber-300">
-                      {t("pages.notifications.appUpdateEntityVisibilityOnly")}
-                    </p>
-                    <p className="text-xs text-amber-700 dark:text-amber-300">
-                      {t("pages.notifications.homeAssistantDiscoveryImmediate")}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+        {type === "mqtt" && <MqttTopicField value={mqttTopic} onChange={setMqttTopic} />}
 
         {type === "telegram" && (
           <div className="space-y-2">
@@ -1806,7 +1546,7 @@ function NotificationForm({
         <button
           type="button"
           onClick={handleInlineTest}
-          disabled={testConfig.isPending || !canSendTest}
+          disabled={testConfig.isPending}
           className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mr-auto"
           title={t("pages.notifications.sendTestNotification")}
         >

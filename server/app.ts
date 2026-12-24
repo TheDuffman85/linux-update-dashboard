@@ -33,6 +33,7 @@ import passkeysRoutes from "./routes/passkeys";
 import apiTokensRoutes from "./routes/api-tokens";
 import usersRoutes from "./routes/users";
 import accountRoutes from "./routes/account";
+import mqttRoutes from "./routes/mqtt";
 import telegramRoutes from "./routes/telegram";
 import accountTelegramRoutes from "./routes/account-telegram";
 import credentialsRoutes from "./routes/credentials";
@@ -165,6 +166,7 @@ export function createApp() {
   app.route("/api/account/telegram", accountTelegramRoutes);
   app.route("/api/account", accountRoutes);
   app.route("/api/telegram", telegramRoutes);
+  app.route("/api/mqtt", mqttRoutes);
   app.route("/api/scripts", scriptsRoutes);
   app.route("/api/custom-links", customLinksRoutes);
   app.route("/api/app-update", appUpdateRoutes);

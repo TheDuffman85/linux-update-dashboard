@@ -14,7 +14,10 @@ import { dirname, join } from "path";
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "crypto";
 import { gunzipSync, gzipSync } from "zlib";
 import BetterSqlite3 from "better-sqlite3";
-import { backupDatabaseTo, closeDatabase, initDatabase } from "../db";
+import { max } from "drizzle-orm";
+import { backupDatabaseTo, closeDatabase, getDb, initDatabase } from "../db";
+import { mqttCleanups } from "../db/schema";
+import { migrateMqttSetups } from "./mqtt/migration";
 import { migrateTelegramSetups } from "./telegram/migration";
 import { CredentialEncryptor, getEncryptor, looksLikeEncryptedValue } from "../security";
 import {
@@ -111,7 +114,13 @@ export const PART_TABLES: Record<RestorePart, readonly string[]> = {
     "system_custom_link_order",
   ],
   schedules: ["schedules"],
-  notifications: ["notifications", "notification_delivered_updates", "telegram_bot"],
+  notifications: [
+    "notifications",
+    "notification_delivered_updates",
+    "telegram_bot",
+    "mqtt_brokers",
+    "home_assistant_devices",
+  ],
   scripts: ["custom_package_managers", "custom_scripts"],
   users: [
     "users",
@@ -129,6 +138,7 @@ export const PART_TABLES: Record<RestorePart, readonly string[]> = {
 
 /** The tables no restore touches, and why. */
 export const EXCLUDED_TABLES: Readonly<Record<string, string>> = {
+  mqtt_cleanups: "It says what is on the MQTT brokers now, not when the backup was taken",
   sqlite_sequence: "SQLite keeps it in step with the tables it counts for",
 };
 
@@ -143,6 +153,7 @@ export const SYSTEM_REFERENCES: Readonly<Record<string, "remap" | "drop">> = {
   schedules: "remap",
   notifications: "remap",
   telegram_links: "remap",
+  home_assistant_devices: "remap",
   notification_delivered_updates: "drop",
 };
 
@@ -378,6 +389,20 @@ function countRows(sqlite: BetterSqlite3.Database, table: string): number {
   return (sqlite.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get() as { n: number }).n;
 }
 
+/** Earlier versions had the Home Assistant setup in the notifications. */
+function hasHomeAssistant(sqlite: BetterSqlite3.Database): boolean {
+  if (hasTable(sqlite, "home_assistant_devices")) {
+    // Systems can also be published without it.
+    const device = sqlite.prepare("SELECT * FROM home_assistant_devices").get() as { discovery_enabled?: number } | undefined;
+    if (device && device.discovery_enabled !== 0) return true;
+  }
+  if (!hasTable(sqlite, "notifications")) return false;
+  const inNotifications = sqlite
+    .prepare(`SELECT COUNT(*) AS n FROM notifications WHERE type = 'mqtt' AND config LIKE '%"homeAssistantEnabled":true%'`)
+    .get() as { n: number };
+  return inNotifications.n > 0;
+}
+
 /** Checks that a backup's database is intact, and says what it holds. */
 function inspectDatabase(sqlite: BetterSqlite3.Database, manifest: BackupManifest): BackupSummary {
   let integrity = "";
@@ -401,6 +426,7 @@ function inspectDatabase(sqlite: BetterSqlite3.Database, manifest: BackupManifes
       credentials: countRows(sqlite, "credentials"),
       schedules: countRows(sqlite, "schedules"),
       notifications: countRows(sqlite, "notifications"),
+      homeAssistant: hasHomeAssistant(sqlite),
       scripts: countRows(sqlite, "custom_scripts"),
       users: countRows(sqlite, "users"),
     },
@@ -634,6 +660,13 @@ function maxOf(sqlite: BetterSqlite3.Database, column: string): number {
   return (sqlite.prepare(`SELECT COALESCE(MAX(${column}), 0) AS n FROM main.users`).get() as { n: number }).n;
 }
 
+const CLEANUP_COLUMNS =
+  "device_id, url, username, encrypted_password, client_id, keepalive_seconds, connect_timeout_ms, qos, topics, created_at";
+
+function getLastCleanupId(): number {
+  return getDb().select({ id: max(mqttCleanups.id) }).from(mqttCleanups).get()?.id ?? 0;
+}
+
 /**
  * Replaces `parts` of the database at `dbPath` with the same parts of the staged
  * backup database. The dashboard must not have the database open. The database it
@@ -641,11 +674,14 @@ function maxOf(sqlite: BetterSqlite3.Database, column: string): number {
  * returned. Runs in one transaction: on failure, the database is left as it was.
  */
 export function applyRestore(stagedDbPath: string, dbPath: string, parts: RestorePart[], now = new Date()): string {
-  // Bring both databases to this version's schema. Old Telegram channels are moved while each
-  // database is complete, because their connections belong to another part than the channels.
+  // Bring both databases to this version's schema. Old Telegram and MQTT channels are moved while
+  // each database is complete, because Telegram connections belong to another part than the channels.
+  let lastBackupCleanup = 0;
   for (const path of [stagedDbPath, dbPath]) {
     initDatabase(path);
+    if (path === stagedDbPath) lastBackupCleanup = getLastCleanupId();
     migrateTelegramSetups();
+    migrateMqttSetups();
     closeDatabase();
   }
 
@@ -664,6 +700,23 @@ export function applyRestore(stagedDbPath: string, dbPath: string, parts: Restor
       const previousSessionVersion = maxOf(sqlite, "session_version");
       const previousOidcSessionVersion = maxOf(sqlite, "oidc_session_version");
       const previousSystems = readSystems(sqlite, "main");
+
+      if (parts.includes("notifications")) {
+        // What Home Assistant shows now is still on its broker.
+        sqlite.prepare(`
+          INSERT INTO main.mqtt_cleanups (${CLEANUP_COLUMNS})
+          SELECT device.id, url, username, encrypted_password, client_id, keepalive_seconds, connect_timeout_ms, qos,
+            published_topics, ?
+          FROM main.home_assistant_devices device JOIN main.mqtt_brokers broker ON broker.id = device.broker_id
+          WHERE published_topics IS NOT NULL AND published_topics <> '[]'
+        `).run(now.toISOString());
+        // What moving the setups of the backup left out may still be on its broker. Older rows
+        // say what was there when the backup was taken.
+        sqlite.prepare(`
+          INSERT INTO main.mqtt_cleanups (${CLEANUP_COLUMNS})
+          SELECT ${CLEANUP_COLUMNS} FROM b.mqtt_cleanups WHERE id > ? ORDER BY id
+        `).run(lastBackupCleanup);
+      }
 
       for (const part of parts) {
         for (const table of PART_TABLES[part]) {

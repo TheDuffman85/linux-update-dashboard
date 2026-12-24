@@ -63,26 +63,6 @@ export interface TelegramConfig extends NotificationConfig {
   botStatus?: TelegramBotStatus;
 }
 
-export interface MqttConfig extends NotificationConfig {
-  brokerUrl: string;
-  username?: string;
-  password?: string;
-  clientId?: string;
-  keepaliveSeconds: number;
-  connectTimeoutMs: number;
-  qos: 0 | 1;
-  publishEvents: boolean;
-  topic: string;
-  retainEvents: boolean;
-  homeAssistantEnabled: boolean;
-  deviceName: string;
-  discoveryPrefix: string;
-  baseTopic: string;
-  publishAppEntity: boolean;
-  commandsEnabled: boolean;
-  payloadInstall: string;
-}
-
 export interface NotificationChannel {
   id: number;
   name: string;

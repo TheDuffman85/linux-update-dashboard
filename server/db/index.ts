@@ -609,6 +609,53 @@ export function initDatabase(
     last_active_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
 
+  _db.run(sql`CREATE TABLE IF NOT EXISTS mqtt_brokers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    username TEXT,
+    encrypted_password TEXT,
+    client_id TEXT,
+    keepalive_seconds INTEGER NOT NULL DEFAULT 60,
+    connect_timeout_ms INTEGER NOT NULL DEFAULT 10000,
+    qos INTEGER NOT NULL DEFAULT 1
+  )`);
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS home_assistant_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    broker_id INTEGER NOT NULL REFERENCES mqtt_brokers(id),
+    name TEXT NOT NULL,
+    channel_name TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    discovery_enabled INTEGER NOT NULL DEFAULT 1,
+    discovery_prefix TEXT NOT NULL,
+    base_topic TEXT NOT NULL,
+    publish_app INTEGER NOT NULL DEFAULT 1,
+    system_ids TEXT,
+    publish_packages INTEGER NOT NULL DEFAULT 1,
+    publish_connection_details INTEGER NOT NULL DEFAULT 0,
+    commands_enabled INTEGER NOT NULL DEFAULT 0,
+    payload_install TEXT NOT NULL,
+    published_topics TEXT
+  )`);
+  // Before, systems were only published for Home Assistant.
+  if (addColumnIfMissing("home_assistant_devices", "discovery_enabled", "INTEGER NOT NULL DEFAULT 1")) {
+    _db.run(sql`UPDATE home_assistant_devices SET discovery_enabled = enabled`);
+  }
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS mqtt_cleanups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    username TEXT,
+    encrypted_password TEXT,
+    client_id TEXT,
+    keepalive_seconds INTEGER NOT NULL,
+    connect_timeout_ms INTEGER NOT NULL,
+    qos INTEGER NOT NULL,
+    topics TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`);
+
   _db.run(sql`CREATE TABLE IF NOT EXISTS custom_package_managers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,

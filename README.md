@@ -398,7 +398,7 @@ To take backups on a schedule, run the `backup` command, for example from cron o
 docker exec -it linux-update-dashboard node dist/server/cli.js backup
 ```
 
-Under **Settings > Backup**, choose the file, enter its password, and select what to restore. **Selected data is replaced, and running maintenance is interrupted.** Restoring systems includes groups, credentials, links, and update history. If systems are restored without schedules, notifications, or users, or the other way round, their system lists match systems by name, address, and port. Systems that are gone or cannot be told apart are removed from the lists. Restoring accounts signs everyone out.
+Under **Settings > Backup**, choose the file, enter its password, and select what to restore. **Selected data is replaced, and running maintenance is interrupted.** Restoring systems includes groups, credentials, links, and update history. Restoring notifications includes the Telegram bot and the MQTT setup, which may allow installing updates. If systems are restored without schedules, notifications, or users, or the other way round, their system lists match systems by name, address, and port. Systems that are gone or cannot be told apart are removed from the lists. Restoring accounts signs everyone out.
 
 Choose **Restart and restore now** or wait for the next startup. You can cancel a pending restore until then. A failed restore keeps the current database and sets the backup aside in `restore-failed-<time>`.
 
@@ -555,24 +555,76 @@ Create a five-field cron schedule under **Schedules**. Times use the process tim
 
 ## Notifications
 
+There are two places to set up other services:
+
+- **Notifications** decides which messages are sent, when, and to whom. Email, Gotify, ntfy, and webhooks only receive messages, so everything about them is there.
+- **Settings > Integrations** has the connections that can also control the dashboard: the Telegram bot and MQTT. There is one of each. Notifications to them only choose a chat or a topic.
+
 Notification channels are configured from the **Notifications** page. Each channel can choose event types (`updates`, `unreachable`, `appUpdates`, and `rebootRequired`), system scope, immediate or scheduled delivery, and provider-specific settings. `rebootRequired` fires when a refresh first detects a pending reboot and includes the triggering packages when the host provides `/run/reboot-required.pkgs`; it can also be included in scheduled digests. New channels default to `updates` and `appUpdates`. Secrets such as SMTP passwords, app tokens, webhook credentials, and sensitive headers are encrypted at rest.
 
 | Type | Best for | Notes |
 | --- | --- | --- |
 | `Email` | inbox alerts | SMTP with optional auth, a customizable subject prefix, Plain SMTP, STARTTLS, or implicit TLS. Prefer `NODE_EXTRA_CA_CERTS` for private CAs. |
 | `Gotify` | self-hosted/mobile push | App token stored encrypted. |
-| `MQTT` | brokers, automations, Home Assistant | Generic event publishing plus optional Home Assistant MQTT Update entities. |
+| `MQTT` | automations, Node-RED | Publishes events to a topic. The broker is set up under **Settings > Integrations**. [Home Assistant](#home-assistant) needs no notification. |
 | `ntfy` | lightweight push topics | Topic delivery with optional bearer token. |
 | `Telegram` | chat alerts and optional [commands](#commands) | One bot for all notifications, set up under **Settings > Integrations**. Private chats only. |
 | `Webhook` | custom integrations, chat ops, n8n, Node-RED, Discord | POST/PUT/PATCH, templates, query params, headers, auth, retries, timeout, and Discord preset. |
 
 For email channels, set **Email subject prefix** to a label such as `[LINUX-UPDATE]` to prepend it to every subject, including test emails and scheduled digests. Leave it blank to keep the original subjects.
 
-### MQTT and Home Assistant
+### MQTT
 
-`LUDASH_BASE_URL` should be explicitly set for Home Assistant. The MQTT integration can publish one app update entity and one per-system package update entity. Discovery config uses retained payloads; update state and JSON attributes are published on separate retained topics; install commands map to the normal per-system upgrade action when enabled. Notification schedules only affect the generic MQTT event topic, not Home Assistant state.
+An administrator sets up MQTT under **Settings > Integrations**, in three steps that build on each other:
 
-Per-system attributes include update counts, security counts, reboot state, the number of services that need a restart (`services_needing_restart`), reachability, active operation, detected host metadata, and pending package details. Package entity versions are synthetic fingerprints for the pending update set, not real package-version pairs.
+1. **The connection** to one broker. `MQTT` notifications need nothing else, and only choose a topic.
+2. **Publish systems** is optional. It publishes the state and updates of the systems you choose, for any app that can read the broker. Installing updates belongs here as well.
+3. **Home Assistant** adds what is published to Home Assistant automatically. It can only be turned on together with **Publish systems**.
+
+While **Publish systems** is off, the broker is only used to send `MQTT` notifications: the dashboard connects when there is one to send, and takes no commands.
+
+Set `LUDASH_BASE_URL`, so that links and pictures work. Notification schedules do not affect any of this.
+
+#### Publishing systems
+
+Each system has retained topics below `ludash/channels/1/system_5/`, where `ludash` is the **Base topic** and `5` the ID of the system, which is in the address of its page (`/systems/5`):
+
+- **`state`** is a summary of the pending updates. Its version stands for the set of pending updates, not for a package version.
+- **`attributes`** include update counts, reboot state, the number of services that need a restart (`services_needing_restart`), reachability, the active operation, host details, and the last installation started over MQTT (`last_install`).
+- **`availability`** says whether the system is reachable, and `ludash/channels/1/status` whether the dashboard is connected.
+
+**Publish the package list** adds the pending updates. **Publish connection details** adds the hostname, port, SSH user, jump host, and package manager settings, and is off by default. Everyone who can read the broker can see what is published.
+
+Deleted systems are also removed from the broker, and so is everything when you turn publishing off, change the broker, or remove the connection. If the old broker cannot be reached then, the dashboard tries again for 30 days.
+
+#### Installing updates over MQTT
+
+**Allow installing updates** is off by default. Any app on the broker can then start the normal upgrade of a published system, except for read-only ones. Home Assistant does it with a button; other apps send `install`, or your own **Install payload**, to the `command` topic, which is shown under the switch:
+
+```bash
+mosquitto_pub -h broker.example.com -u ops -P secret -t ludash/channels/1/system_5/command -m install
+```
+
+If an installation fails, `last_install` and the summary say so; the output stays in the dashboard. Send commands without the retain flag: those that the broker stored while the dashboard was not connected are removed and not run.
+
+> [!WARNING]
+> MQTT does not say who sent a command. Once installing updates is allowed, anyone who can publish to the broker can do it, so protect the broker with a login and access rules.
+
+#### Home Assistant
+
+With Home Assistant's MQTT integration on the same broker, turn on **Publish systems** and then **Home Assistant**. It gets one device with an update entity per published system, and optionally one for the dashboard itself, which cannot be installed from there. All entities become unavailable when the dashboard stops or loses the broker. Turning it off removes them, but the systems stay published for other apps. The discovery prefix only matters if you changed it in Home Assistant.
+
+#### Upgrading from a broker per notification
+
+Earlier versions stored the broker and the Home Assistant setup in each `MQTT` notification. The first start of this version moves them to **Settings > Integrations**. Topics, entities, and automations stay the same:
+
+- There is one broker now: the one with Home Assistant, or else the one of the first notification that is turned on. Notifications to another address, or with another login, are turned off and named in the log. Turn them on again to send them through the connection that was kept, or use a webhook instead.
+- Notifications that were only there for Home Assistant are gone. The others keep publishing their events.
+- Connection details are still published, because automations may use them. Turn that off if you do not need it.
+- What Home Assistant showed is under **Publish systems** now, with the same systems, and installing updates stays allowed if it was.
+- There is one Home Assistant setup now. If several notifications had one, only the first that is turned on, on the broker that is kept, stays; the entities of the others are removed. Add their systems under **Settings > Integrations** if they are missing.
+
+Going back to an earlier version requires setting up MQTT in the notifications again, so [back up](#backup-and-restore) first if you may want to.
 
 ### Telegram
 
@@ -757,7 +809,7 @@ If a login banner is sent by the SSH server, Test Connection shows it below the 
 ## Security
 
 - API requests are limited to 1 MiB, except for 256 MiB backup uploads. The server rejects cross-origin browser mutations and marks sensitive responses `private, no-store`.
-- Credentials, the Telegram bot token, and notification secrets are encrypted at rest with AES-256-GCM and per-entry random IVs/auth tags.
+- Credentials, the Telegram bot token, MQTT broker passwords, and notification secrets are encrypted at rest with AES-256-GCM and per-entry random IVs/auth tags.
 - Encryption keys can be raw base64 or passphrases derived via PBKDF2-SHA256 with 480k iterations and a per-instance salt.
 - Sessions use HTTP-only, SameSite=Lax JWT cookies signed with HS256.
 - State-changing API requests require a per-session CSRF token header.

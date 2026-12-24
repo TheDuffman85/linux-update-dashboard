@@ -5,13 +5,13 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { FeatureToggle } from "./FeatureToggle";
 import { Modal } from "./Modal";
 import { Notice } from "./Notice";
+import { SystemScopeField } from "./SystemScopeField";
 import { TelegramConnectDialog } from "./TelegramConnectDialog";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { ApiError } from "../lib/client";
 import { useDateTime } from "../lib/date-time";
 import { useI18n } from "../lib/i18n";
-import { useVisibleSystems } from "../lib/systems";
 import {
   describeTelegramAccount,
   useAccountTelegram,
@@ -39,47 +39,20 @@ function SystemScopeForm({
   onCancel: () => void;
 }) {
   const { t } = useI18n();
-  const { data: systems } = useVisibleSystems();
-  const [all, setAll] = useState(link.systemIds === null);
-  const [selected, setSelected] = useState(link.systemIds ?? []);
+  const [systemIds, setSystemIds] = useState(link.systemIds);
 
   return (
     <form
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        onSave(all ? null : selected);
+        onSave(systemIds);
       }}
     >
       <p className="text-sm text-slate-500 dark:text-slate-400">
         {t("components.telegram.account.systemsHelp")}
       </p>
-      <label className="flex items-center gap-2">
-        <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-        <span className="text-sm font-medium">{t("pages.notifications.allSystems")}</span>
-      </label>
-      {!all && (
-        <div className="max-h-60 overflow-y-auto rounded-lg border border-border p-2 space-y-1">
-          {(systems ?? []).map((system) => (
-            <label
-              key={system.id}
-              className="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-50 dark:hover:bg-slate-700/50"
-            >
-              <input
-                type="checkbox"
-                checked={selected.includes(system.id)}
-                onChange={(e) =>
-                  setSelected((prev) =>
-                    e.target.checked ? [...prev, system.id] : prev.filter((id) => id !== system.id),
-                  )
-                }
-              />
-              <span className="text-sm">{system.name}</span>
-              <span className="text-xs text-slate-400">{system.hostname}</span>
-            </label>
-          ))}
-        </div>
-      )}
+      <SystemScopeField value={systemIds} onChange={setSystemIds} />
       <div className="flex justify-end gap-3">
         <button type="button" onClick={onCancel} disabled={busy} className={`!px-4 !py-2 ${secondaryButtonClass}`}>
           {t("common.cancel")}

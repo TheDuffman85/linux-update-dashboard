@@ -42,6 +42,8 @@ const tables = [
   "custom_package_managers",
   "notification_delivered_updates",
   "notifications",
+  "home_assistant_devices",
+  "mqtt_brokers",
   "schedules",
   "api_tokens",
   "upgrade_batch_items",
@@ -470,6 +472,14 @@ insertSchedule.run({
   updatedAt: recent,
 });
 
+db.prepare("INSERT INTO mqtt_brokers (id, url, username, encrypted_password, client_id) VALUES (?, ?, ?, ?, ?)")
+  .run(1, "mqtt://homeassistant.local:1883", "ludash", encryptSecret("demo-password"), "ludash");
+db.prepare(`
+  INSERT INTO home_assistant_devices (
+    id, broker_id, name, discovery_prefix, base_topic, system_ids, commands_enabled, payload_install
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`).run(1, 1, "Linux Update Dashboard", "homeassistant", "ludash", JSON.stringify([1, 2, 3]), 1, "install");
+
 const insertNotification = db.prepare(`
   INSERT INTO notifications (
     id, sort_order, name, type, enabled, notify_on, system_ids, config, schedule,
@@ -501,18 +511,18 @@ insertNotification.run({
 insertNotification.run({
   id: 2,
   sortOrder: 2,
-  name: "Home Assistant MQTT",
+  name: "MQTT events",
   type: "mqtt",
   enabled: 1,
   notifyOn: JSON.stringify(["updates", "appUpdates"]),
   systemIds: JSON.stringify([1, 2, 3]),
-  config: JSON.stringify({ brokerUrl: "mqtt://homeassistant.local:1883", username: "ludash", password: "(stored)", clientId: "ludash", keepaliveSeconds: 60, connectTimeoutMs: 10000, qos: 1, publishEvents: true, topic: "ludash/events", retainEvents: false, homeAssistantEnabled: true, deviceName: "Linux Update Dashboard", discoveryPrefix: "homeassistant", baseTopic: "ludash", publishAppEntity: true, commandsEnabled: true, payloadInstall: "INSTALL" }),
+  config: JSON.stringify({ topic: "ludash/events", retainEvents: false }),
   schedule: null,
   lastSentAt: "2026-06-05 10:01:08",
   lastDeliveryStatus: "success",
   lastDeliveryAt: "2026-06-05 10:01:09",
   lastDeliveryCode: null,
-  lastDeliveryMessage: "Published 4 retained discovery entities",
+  lastDeliveryMessage: "Published to ludash/events",
   createdAt: older,
   updatedAt: recent,
 });

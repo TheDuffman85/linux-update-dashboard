@@ -1,3 +1,4 @@
+import { checkMqttTopic } from "../../shared/mqtt";
 import type { NotificationConfig } from "./notifications";
 import {
   validateEmail,
@@ -8,28 +9,6 @@ import {
 } from "./form-validation";
 
 const VALID_NTFY_PRIORITIES = new Set(["auto", "min", "low", "default", "high", "urgent"]);
-
-function validateMqttTopicValue(topic: string, label: string): string | null {
-  if (!topic.trim()) return `${label} is required`;
-  if (topic.includes("#") || topic.includes("+")) {
-    return `${label} must not contain MQTT wildcards`;
-  }
-  if (topic.startsWith("/") || topic.endsWith("/")) {
-    return `${label} must not start or end with a slash`;
-  }
-  if (topic.includes("//")) {
-    return `${label} must not contain empty topic levels`;
-  }
-  return null;
-}
-
-export function canSendNotificationFormTest(
-  type: string,
-  config: NotificationConfig,
-): boolean {
-  if (type !== "mqtt") return true;
-  return config.publishEvents === true;
-}
 
 export function validateNotificationFormAction(
   type: string,
@@ -121,56 +100,7 @@ export function validateNotificationFormAction(
   }
 
   if (type === "mqtt") {
-    const brokerUrl = typeof config.brokerUrl === "string" ? config.brokerUrl : "";
-    const brokerUrlError = validateRequiredText(brokerUrl, "MQTT broker URL");
-    if (brokerUrlError) return brokerUrlError;
-    try {
-      const parsed = new URL(brokerUrl);
-      if (!["mqtt:", "mqtts:", "ws:", "wss:"].includes(parsed.protocol)) {
-        return "MQTT broker URL must use mqtt://, mqtts://, ws://, or wss://";
-      }
-      if (!parsed.hostname) {
-        return "MQTT broker URL must include a hostname";
-      }
-    } catch {
-      return "Invalid MQTT broker URL";
-    }
-
-    const keepaliveSeconds = Number(config.keepaliveSeconds);
-    const keepaliveError = validateInteger(keepaliveSeconds, "Keepalive", 1, 3600);
-    if (keepaliveError) return keepaliveError;
-
-    const connectTimeoutMs = Number(config.connectTimeoutMs);
-    const timeoutError = validateInteger(connectTimeoutMs, "Connect timeout", 1000, 120000);
-    if (timeoutError) return timeoutError;
-
-    const publishEvents = config.publishEvents === true;
-    const topic = typeof config.topic === "string" ? config.topic.trim() : "";
-
-    if (publishEvents) {
-      const topicError = validateMqttTopicValue(topic, "MQTT topic");
-      if (topicError) return topicError;
-    }
-
-    const discoveryPrefixError = validateMqttTopicValue(
-      typeof config.discoveryPrefix === "string" ? config.discoveryPrefix : "",
-      "Home Assistant discovery prefix",
-    );
-    if (discoveryPrefixError) return discoveryPrefixError;
-
-    const baseTopicError = validateMqttTopicValue(
-      typeof config.baseTopic === "string" ? config.baseTopic : "",
-      "MQTT base topic",
-    );
-    if (baseTopicError) return baseTopicError;
-
-    const payloadInstallError = validateRequiredText(
-      typeof config.payloadInstall === "string" ? config.payloadInstall : "",
-      "MQTT install payload",
-    );
-    if (payloadInstallError) return payloadInstallError;
-
-    return null;
+    return checkMqttTopic(typeof config.topic === "string" ? config.topic : "", "MQTT topic");
   }
 
   if (type === "webhook") {

@@ -7,7 +7,7 @@ import { randomBytes } from "crypto";
 import nodemailer from "nodemailer";
 import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { notificationDeliveredUpdates, notifications, schedules, systems } from "../../server/db/schema";
+import { mqttBrokers, notificationDeliveredUpdates, notifications, schedules, systems } from "../../server/db/schema";
 import notificationsRoutes from "../../server/routes/notifications";
 import * as scheduler from "../../server/services/scheduler";
 import { getEncryptor, initEncryptor } from "../../server/security";
@@ -455,27 +455,63 @@ describe("notifications routes validation", () => {
     expect(body.error).toContain("ntfy priority override");
   });
 
-  test("rejects inline mqtt test requests with publish events enabled and a blank topic", async () => {
-    const res = await app.request("/api/notifications/test", {
-      method: "POST",
+  test("mqtt notifications only name a topic", async () => {
+    const send = (path: string, method: string, body: object) => app.request(`/api/notifications${path}`, {
+      method,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "Ops mqtt",
-        type: "mqtt",
-        config: {
-          brokerUrl: "mqtt://broker.example.com:1883",
-          publishEvents: true,
-          topic: "   ",
-          homeAssistantEnabled: true,
-          discoveryPrefix: "homeassistant",
-          baseTopic: "ludash",
-        },
-      }),
+      body: JSON.stringify(body),
     });
+    const create = (config: object) => send("", "POST", { name: "Ops mqtt", type: "mqtt", notifyOn: ["updates"], config });
+    const errorOf = async (res: Response) => [res.status, (await res.json()).error];
 
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.error).toBe("MQTT topic is required");
+    expect(await errorOf(await create({ topic: "   " }))).toEqual([400, "MQTT topic is required"]);
+    expect(await errorOf(await create({ topic: "a/#" }))).toEqual([400, "MQTT topic must not contain MQTT wildcards"]);
+    expect(await errorOf(await create({ brokerUrl: "mqtt://other", topic: "a" }))).toEqual([400, expect.stringContaining("Settings")]);
+    expect(await errorOf(await send("/test", "POST", { type: "mqtt", config: { topic: "" } })))
+      .toEqual([400, "MQTT topic is required"]);
+
+    const created = await create({ topic: "ludash/events", retainEvents: true });
+    expect(created.status).toBe(201);
+    const { id } = await created.json();
+    expect((await (await app.request(`/api/notifications/${id}`)).json()).config)
+      .toEqual({ topic: "ludash/events", retainEvents: true });
+
+    expect(await errorOf(await send(`/${id}`, "PUT", { config: { brokerUrl: "mqtt://other", topic: "a" } })))
+      .toEqual([400, expect.stringContaining("Settings")]);
+    // Must not look as if it had turned commands off.
+    expect(await errorOf(await send(`/${id}`, "PUT", { config: { commandsEnabled: false } })))
+      .toEqual([400, expect.stringMatching(/commandsEnabled.*Settings/)]);
+    expect((await send(`/${id}`, "PUT", { config: { topic: "other" } })).status).toBe(200);
+    expect(JSON.parse(getDb().select().from(notifications).get()!.config))
+      .toEqual({ topic: "other", retainEvents: true });
+  });
+
+  test.each([
+    { brokerId: 2, topic: "ludash/events", retainEvents: false },
+    { brokerUrl: "mqtt://other", password: "secret", topic: "ludash/events" },
+  ])("an mqtt notification that could not be migrated keeps its broker: %j", async (config) => {
+    const stored = JSON.stringify(config);
+    // Where it must not go.
+    getDb().insert(mqttBrokers).values({ url: "mqtt://127.0.0.1:1", connectTimeoutMs: 1000 }).run();
+    const { id } = getDb().insert(notifications).values({ name: "Ops", type: "mqtt", config: stored }).returning().get();
+    const send = async (path: string, method: string, body: object) => {
+      const res = await app.request(`/api/notifications${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return [res.status, (await res.json()).error];
+    };
+    const refused = [400, expect.stringContaining("could not be moved")];
+    const incoming = { type: "mqtt", config: { topic: "other", retainEvents: true } };
+
+    expect(await send("/test", "POST", { ...incoming, existingId: id })).toEqual(refused);
+    expect(await send(`/${id}`, "PUT", incoming)).toEqual(refused);
+    expect(await send(`/${id}`, "PUT", { config: incoming.config })).toEqual(refused);
+    expect(await send("", "POST", { ...incoming, name: "Copy", sourceNotificationId: id })).toEqual(refused);
+    // Whatever does not concern the broker still works.
+    expect(await send(`/${id}`, "PUT", { enabled: false })).toEqual([200, undefined]);
+    expect(getDb().select().from(notifications).all()).toMatchObject([{ id, enabled: 0, config: stored }]);
   });
 
   test("resets update dedupe state for a notification channel", async () => {

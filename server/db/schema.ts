@@ -739,6 +739,66 @@ export const telegramLinks = sqliteTable("telegram_links", {
     .default(sql`(datetime('now'))`),
 });
 
+// The MQTT broker that notifications and Home Assistant use. At most one row.
+export const mqttBrokers = sqliteTable("mqtt_brokers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  url: text("url").notNull(),
+  username: text("username"),
+  encryptedPassword: text("encrypted_password"),
+  clientId: text("client_id"),
+  keepaliveSeconds: integer("keepalive_seconds").notNull().default(60),
+  connectTimeoutMs: integer("connect_timeout_ms").notNull().default(10_000),
+  qos: integer("qos").notNull().default(1),
+});
+
+// What is published about the systems over MQTT, and whether Home Assistant shows it: as one device
+// with an update entity per system. At most one row.
+export const homeAssistantDevices = sqliteTable("home_assistant_devices", {
+  // Part of the topics and entity IDs. A setup from before it moved out of the notification
+  // channels keeps the ID of its channel, so that nothing changes in Home Assistant.
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  brokerId: integer("broker_id")
+    .notNull()
+    .references(() => mqttBrokers.id),
+  name: text("name").notNull(),
+  // The name of the notification channel it was before; automations may use that attribute.
+  channelName: text("channel_name"),
+  // Whether anything is published, and commands are accepted.
+  enabled: integer("enabled").notNull().default(1),
+  // Whether it is announced to Home Assistant.
+  discoveryEnabled: integer("discovery_enabled").notNull().default(1),
+  discoveryPrefix: text("discovery_prefix").notNull(),
+  baseTopic: text("base_topic").notNull(),
+  publishApp: integer("publish_app").notNull().default(1),
+  // JSON list of the systems it includes; NULL for all.
+  systemIds: text("system_ids"),
+  publishPackages: integer("publish_packages").notNull().default(1),
+  publishConnectionDetails: integer("publish_connection_details").notNull().default(0),
+  commandsEnabled: integer("commands_enabled").notNull().default(0),
+  payloadInstall: text("payload_install").notNull(),
+  // JSON list of the topics that hold a retained message of this device, to remove them once
+  // they are not needed any more. NULL until something was published.
+  publishedTopics: text("published_topics"),
+});
+
+// Retained messages to remove from a broker that Home Assistant does not use any more, until that
+// broker could be reached. The connection is a copy, because the broker may be changed or deleted
+// by then.
+export const mqttCleanups = sqliteTable("mqtt_cleanups", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  deviceId: integer("device_id").notNull(),
+  url: text("url").notNull(),
+  username: text("username"),
+  encryptedPassword: text("encrypted_password"),
+  clientId: text("client_id"),
+  keepaliveSeconds: integer("keepalive_seconds").notNull(),
+  connectTimeoutMs: integer("connect_timeout_ms").notNull(),
+  qos: integer("qos").notNull(),
+  // JSON list.
+  topics: text("topics").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
 export const notifications = sqliteTable("notifications", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   sortOrder: integer("sort_order").notNull().default(0),

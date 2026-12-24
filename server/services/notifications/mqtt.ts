@@ -1,84 +1,93 @@
-import type {
-  NotificationConfig,
-  NotificationPayload,
-  NotificationProvider,
-  NotificationResult,
-} from "./types";
-import {
-  buildMqttConnectionOptions,
-  maskMqttConfig,
-  mergeMqttConfig,
-  prepareMqttConfigForStorage,
-  sanitizeMqttConfig,
-  validateMqttConfig,
-} from "./mqtt-shared";
-import { createMqttClient, endMqttClient, publishMqttMessage, waitForMqttConnect } from "../mqtt-client";
+import { checkMqttTopic } from "../../../shared/mqtt";
+import { describeMqttError } from "../mqtt/client";
+import { publishToBroker } from "../mqtt/connections";
+import type { NotificationConfig, NotificationProvider } from "./types";
 
-async function publishEventPayload(
-  payload: NotificationPayload,
-  config: ReturnType<typeof sanitizeMqttConfig>,
-): Promise<NotificationResult> {
-  if (!config.publishEvents) {
-    return {
-      success: true,
-      summary: "MQTT event publishing disabled for this channel",
-    };
-  }
+const SETUP_MOVED_MESSAGE = "The MQTT connection and Home Assistant are set up under Settings → Integrations";
+const NOT_MIGRATED_MESSAGE =
+  "The MQTT setup of an earlier version could not be moved to Settings yet. Restart the dashboard to try again; its log says why.";
+const CONFIG_KEYS = new Set(["topic", "retainEvents"]);
 
-  const client = createMqttClient(
-    config.brokerUrl,
-    buildMqttConnectionOptions(config),
-  );
+interface MqttConfig {
+  topic: string;
+  retainEvents: boolean;
+}
 
-  try {
-    await waitForMqttConnect(client);
-    await publishMqttMessage(client, {
-      topic: config.topic,
-      payload: JSON.stringify({
-        title: payload.title,
-        body: payload.body,
-        priority: payload.priority ?? "default",
-        tags: payload.tags ?? [],
-        event: payload.event,
-        channelId: payload.channelId ?? null,
-        channelName: payload.channelName ?? null,
-        systemIds: payload.systemIds ?? null,
-        schedule: payload.schedule ?? null,
-      }),
-      qos: config.qos,
-      retain: config.retainEvents,
-    });
+function readMqttConfig(config: NotificationConfig): MqttConfig {
+  return {
+    topic: typeof config.topic === "string" ? config.topic.trim() : "",
+    retainEvents: config.retainEvents === true,
+  };
+}
 
-    return { success: true };
-  } finally {
-    await endMqttClient(client, true).catch(() => {});
-  }
+/**
+ * Whether a channel still has its broker and Home Assistant setup of an earlier version, or names
+ * one of several brokers. The migration changes that on every start, so this is only the case when
+ * it failed: nothing may be lost, or go to another broker, until it works.
+ */
+function isUnmigrated(config: NotificationConfig): boolean {
+  return "brokerUrl" in config || "brokerId" in config;
+}
+
+/**
+ * Why a config sent to the API is refused: it only names a topic. Ignoring a setting would
+ * look as if it had worked, for example turning off commands.
+ */
+export function checkIncomingMqttConfig(config: NotificationConfig): string | null {
+  const unsupported = Object.keys(config).find((key) => !CONFIG_KEYS.has(key));
+  return unsupported === undefined ? null : `Unsupported mqtt config key: ${unsupported}. ${SETUP_MOVED_MESSAGE}`;
 }
 
 export const mqttProvider: NotificationProvider = {
   name: "mqtt",
 
-  sanitizeConfig(config: NotificationConfig) {
-    return sanitizeMqttConfig(config);
+  sanitizeConfig(config) {
+    return isUnmigrated(config) ? config : { ...readMqttConfig(config) };
   },
 
-  maskConfig(config: NotificationConfig) {
-    return maskMqttConfig(config);
+  maskConfig(config) {
+    return { ...readMqttConfig(config) };
   },
 
-  mergeConfig(storedConfig: NotificationConfig, incomingConfig: NotificationConfig) {
-    return mergeMqttConfig(storedConfig, incomingConfig);
+  mergeConfig(storedConfig, incomingConfig) {
+    // Refused by `validateConfig` then: without its broker, it would go to another one.
+    if (isUnmigrated(storedConfig)) return storedConfig;
+    return { ...readMqttConfig({ ...readMqttConfig(storedConfig), ...incomingConfig }) };
   },
 
-  prepareConfigForStorage(config: NotificationConfig) {
-    return prepareMqttConfigForStorage(config);
+  prepareConfigForStorage(config) {
+    return isUnmigrated(config) ? config : { ...readMqttConfig(config) };
   },
 
-  validateConfig(config: NotificationConfig) {
-    return validateMqttConfig(config);
+  validateConfig(config) {
+    if (isUnmigrated(config)) return NOT_MIGRATED_MESSAGE;
+    for (const key of Object.keys(config)) {
+      if (!CONFIG_KEYS.has(key)) return `Unsupported mqtt config key: ${key}`;
+    }
+    return checkMqttTopic(readMqttConfig(config).topic, "MQTT topic");
   },
 
-  async send(payload: NotificationPayload, config: NotificationConfig): Promise<NotificationResult> {
-    return publishEventPayload(payload, sanitizeMqttConfig(config));
+  async send(payload, config) {
+    const { topic, retainEvents } = readMqttConfig(config);
+    try {
+      await publishToBroker({
+        topic,
+        payload: JSON.stringify({
+          title: payload.title,
+          body: payload.body,
+          priority: payload.priority ?? "default",
+          tags: payload.tags ?? [],
+          event: payload.event,
+          channelId: payload.channelId ?? null,
+          channelName: payload.channelName ?? null,
+          systemIds: payload.systemIds ?? null,
+          schedule: payload.schedule ?? null,
+        }),
+        retain: retainEvents,
+      });
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: describeMqttError(error) };
+    }
   },
 };

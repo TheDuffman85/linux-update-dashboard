@@ -20,7 +20,7 @@ export const MANAGEMENT_PREFIXES = [
   "/api/auth", "/api/settings", "/api/tokens",
   "/api/passkeys", "/api/notifications", "/api/schedules",
   "/api/scripts", "/api/custom-links", "/api/credentials", "/api/users", "/api/account",
-  "/api/telegram",
+  "/api/telegram", "/api/mqtt",
 ];
 
 // Areas where every signed-in user manages their own account.

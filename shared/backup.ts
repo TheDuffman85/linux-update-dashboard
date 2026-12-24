@@ -33,6 +33,7 @@ export interface BackupSummary {
     credentials: number;
     schedules: number;
     notifications: number;
+    homeAssistant: boolean;
     scripts: number;
     users: number;
   };
