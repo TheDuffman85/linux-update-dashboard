@@ -8,7 +8,7 @@ import {
   type ApiTokenPermission,
 } from "../../../shared/api-token-permissions";
 import type { TelegramAccount, TelegramLinkSummary } from "../../../shared/telegram";
-import { getTelegramBotSettings, nowSql, type TelegramBotSettings } from "./settings";
+import { areCommandsAvailable, getTelegramBotSettings, nowSql, type TelegramBotSettings } from "./settings";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -70,7 +70,7 @@ function pausesAt(link: Pick<TelegramLinkRow, "lastActiveAt">, settings: Telegra
 export function resolveTelegramAccess(telegramUserId: string): TelegramAccessResult {
   const settings = getTelegramBotSettings();
   // Without the bot from Settings, bots that channels still have take no commands either.
-  if (!settings.commandsEnabled || !settings.botToken) return { ok: false, problem: "commands-off" };
+  if (!areCommandsAvailable(settings)) return { ok: false, problem: "commands-off" };
 
   const row = getDb()
     .select({

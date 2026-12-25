@@ -8,6 +8,7 @@ import { getUserPreferences } from "../user-service";
 import { logger } from "../../logger";
 import { getAppName } from "../branding-service";
 import { callTelegram, callTelegramPatiently } from "./api";
+import { getTelegramBotSettings } from "./settings";
 import { can } from "./gateway";
 import type { TelegramAccess, TelegramAccessProblem } from "./links";
 
@@ -67,6 +68,8 @@ export async function sendMessage(
       ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
     });
   } catch (error) {
+    // Expected when something finishes after Telegram was turned off.
+    if (!getTelegramBotSettings().enabled) return;
     logger.error("Telegram message could not be sent", { error: String(error) });
   }
 }

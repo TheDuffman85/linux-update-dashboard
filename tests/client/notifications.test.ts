@@ -40,6 +40,7 @@ describe("getTelegramIssue", () => {
   });
 
   test("puts bot problems before the missing chat link", () => {
+    expect(getTelegramIssue(channel({ chatId: "42", botStatus: "disabled" }))).toBe("turnedOff");
     expect(getTelegramIssue(channel({ botStatus: "not-configured" }))).toBe("missingToken");
     expect(getTelegramIssue(channel({ botStatus: "invalid-token" }))).toBe("invalidToken");
     expect(getTelegramIssue(channel({ telegramBotToken: "(stored)", botStatus: "invalid-token" }))).toBe("invalidOwnToken");

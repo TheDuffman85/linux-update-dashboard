@@ -1,6 +1,6 @@
 import type { TelegramBotStatus } from "../../../shared/telegram";
 
-export type LiveBotStatus = Exclude<TelegramBotStatus, "not-configured">;
+export type LiveBotStatus = Exclude<TelegramBotStatus, "not-configured" | "disabled">;
 
 // Bot token -> what Telegram last answered. In memory only: it is checked again on start.
 const statuses = new Map<string, LiveBotStatus>();

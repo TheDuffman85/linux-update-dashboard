@@ -24,12 +24,13 @@ export function getHomeAssistantDevice(): HomeAssistantDeviceRow | undefined {
 }
 
 /**
- * The device while it is published, with or without Home Assistant. Never one that belongs to
- * another broker, which is only there while the setups of an earlier version could not be moved.
+ * The device while it is published, with or without Home Assistant. None while MQTT is turned off,
+ * and never one that belongs to another broker, which is only there while the setups of an earlier version could not be moved.
  */
 export function getEnabledDevice(): HomeAssistantDeviceRow | undefined {
   const device = getHomeAssistantDevice();
-  return device?.enabled === 1 && device.brokerId === getMqttBroker()?.id ? device : undefined;
+  const broker = getMqttBroker();
+  return device?.enabled === 1 && broker?.enabled === 1 && device.brokerId === broker.id ? device : undefined;
 }
 
 function parseList(stored: string | null): unknown[] | null {

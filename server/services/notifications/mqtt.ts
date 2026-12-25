@@ -1,4 +1,5 @@
 import { checkMqttTopic } from "../../../shared/mqtt";
+import { getMqttBroker } from "../mqtt/brokers";
 import { describeMqttError } from "../mqtt/client";
 import { publishToBroker } from "../mqtt/connections";
 import type { NotificationConfig, NotificationProvider } from "./types";
@@ -65,6 +66,10 @@ export const mqttProvider: NotificationProvider = {
       if (!CONFIG_KEYS.has(key)) return `Unsupported mqtt config key: ${key}`;
     }
     return checkMqttTopic(readMqttConfig(config).topic, "MQTT topic");
+  },
+
+  isTurnedOff() {
+    return getMqttBroker()?.enabled === 0;
   },
 
   async send(payload, config) {

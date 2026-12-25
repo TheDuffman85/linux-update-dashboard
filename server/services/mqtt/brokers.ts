@@ -11,7 +11,7 @@ import {
 
 export type MqttBrokerRow = typeof mqttBrokers.$inferSelect;
 /** What connecting takes; a broker that is only tested has no ID yet. */
-export type MqttBrokerConnection = Omit<MqttBrokerRow, "id">;
+export type MqttBrokerConnection = Omit<MqttBrokerRow, "id" | "enabled">;
 
 /** The one broker that notifications and Home Assistant use, if it was set up. */
 export function getMqttBroker(): MqttBrokerRow | undefined {
@@ -57,12 +57,16 @@ export function readBrokerInput(body: Record<string, unknown>, existing?: MqttBr
   };
 }
 
-/** Changes the broker, or adds it the first time. */
+/** Changes the broker, or adds it the first time. Whether it is turned on stays as it is. */
 export function saveMqttBroker(values: MqttBrokerConnection): MqttBrokerRow {
   const existing = getMqttBroker();
   return existing
     ? getDb().update(mqttBrokers).set(values).where(eq(mqttBrokers.id, existing.id)).returning().get()
     : getDb().insert(mqttBrokers).values(values).returning().get();
+}
+
+export function setMqttBrokerEnabled(enabled: boolean): void {
+  getDb().update(mqttBrokers).set({ enabled: enabled ? 1 : 0 }).run();
 }
 
 export function deleteMqttBroker(): void {

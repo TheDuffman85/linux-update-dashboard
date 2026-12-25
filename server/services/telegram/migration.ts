@@ -7,7 +7,7 @@ import { logger } from "../../logger";
 import { getEncryptor } from "../../security";
 import { parseApiTokenPermissions } from "../../../shared/api-token-permissions";
 import { parseSystemScope } from "./links";
-import { decryptStored, getMainBotToken, hasTelegramBotRow, saveTelegramBotSettings } from "./settings";
+import { decryptStored, getTelegramBotSettings, hasTelegramBotRow, saveTelegramBotSettings } from "./settings";
 
 type NotificationRow = typeof notifications.$inferSelect;
 
@@ -124,7 +124,7 @@ function mergeCommandAccess(entries: CommandAccess[]): CommandAccess[] {
 
 /** Channels need no token of their own when it is that of the bot in Settings. */
 export function dropRedundantBotTokens(): void {
-  const mainToken = getMainBotToken();
+  const mainToken = getTelegramBotSettings().botToken;
   if (!mainToken) return;
   for (const channel of readChannels()) {
     if (channel.botToken !== mainToken) continue;
@@ -223,7 +223,7 @@ function moveTelegramSetups(): void {
         .run().changes;
     }
 
-    const mainToken = getMainBotToken();
+    const mainToken = getTelegramBotSettings().botToken;
     for (const channel of channels) {
       const commandToken = findCommandToken(channel);
       if (commandToken) tx.delete(apiTokens).where(eq(apiTokens.id, commandToken.token.id)).run();

@@ -593,6 +593,7 @@ export function initDatabase(
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS telegram_bot (
     id INTEGER PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
     encrypted_token TEXT,
     username TEXT,
     commands_enabled INTEGER NOT NULL DEFAULT 0,
@@ -600,6 +601,7 @@ export function initDatabase(
     access_days INTEGER,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
+  addColumnIfMissing("telegram_bot", "enabled", "INTEGER NOT NULL DEFAULT 1");
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS telegram_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -617,6 +619,7 @@ export function initDatabase(
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS mqtt_brokers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    enabled INTEGER NOT NULL DEFAULT 1,
     url TEXT NOT NULL,
     username TEXT,
     encrypted_password TEXT,
@@ -625,6 +628,7 @@ export function initDatabase(
     connect_timeout_ms INTEGER NOT NULL DEFAULT 10000,
     qos INTEGER NOT NULL DEFAULT 1
   )`);
+  addColumnIfMissing("mqtt_brokers", "enabled", "INTEGER NOT NULL DEFAULT 1");
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS home_assistant_devices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

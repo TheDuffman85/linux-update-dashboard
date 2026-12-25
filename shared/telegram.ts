@@ -3,13 +3,18 @@
 export const TELEGRAM_BOT_TOKEN_PATTERN = /^\d{6,}:[A-Za-z0-9_-]{20,}$/;
 export const TELEGRAM_CHAT_ID_PATTERN = /^-?\d{1,20}$/;
 
-/** What Telegram last answered for a bot; "not-configured" when no bot is set up. */
-export type TelegramBotStatus = "ok" | "invalid-token" | "conflict" | "unreachable" | "not-configured";
+/**
+ * What Telegram last answered for a bot; "not-configured" when no bot is set up, and "disabled"
+ * while Telegram is turned off.
+ */
+export type TelegramBotStatus = "ok" | "invalid-token" | "conflict" | "unreachable" | "not-configured" | "disabled";
 
 export const DEFAULT_TELEGRAM_ACCESS_DAYS = 90;
 export const TELEGRAM_ACCESS_DAYS_OPTIONS = [7, 30, 90, 180, 365] as const;
 
 export interface TelegramSettings {
+  /** Turned off, nothing is sent or received through Telegram, but everything stays set up. */
+  enabled: boolean;
   tokenStored: boolean;
   botUsername: string | null;
   botStatus: TelegramBotStatus | null;

@@ -45,7 +45,7 @@ export function TelegramChatField({
         <div className="flex gap-2">
           <button
             type="button"
-            disabled={!settings?.tokenStored || startConnect.isPending}
+            disabled={!settings?.tokenStored || !settings.enabled || startConnect.isPending}
             onClick={() =>
               startConnect.mutate(undefined, {
                 onSuccess: setConnect,
@@ -72,9 +72,9 @@ export function TelegramChatField({
           )}
         </div>
       </div>
-      {settings && !settings.tokenStored && (
+      {settings && !(settings.tokenStored && settings.enabled) && (
         <p className="text-xs text-amber-700 dark:text-amber-300">
-          {t("components.telegram.chat.botMissing")}{" "}
+          {t(settings.tokenStored ? "components.telegram.chat.turnedOff" : "components.telegram.chat.botMissing")}{" "}
           <Link to="/settings?tab=integrations" className="underline underline-offset-2 hover:opacity-80">
             {t("components.telegram.chat.openSettings")}
           </Link>

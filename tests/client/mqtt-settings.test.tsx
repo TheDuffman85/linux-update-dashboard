@@ -13,6 +13,7 @@ vi.mock("../../client/lib/mqtt", () => ({
   useMqttSettings: () => ({ data: state.settings }),
   useSaveMqttSettings: mutation,
   useRemoveMqttConnection: mutation,
+  useToggleMqtt: mutation,
   useTestMqttConnection: mutation,
 }));
 vi.mock("../../client/lib/systems", () => ({ useVisibleSystems: () => ({ data: [{ id: 1, name: "web", hostname: "web.lan" }] }) }));
@@ -26,6 +27,7 @@ import { MqttTopicField } from "../../client/components/MqttTopicField";
 const render = (node: ReactNode) => renderToStaticMarkup(<MemoryRouter>{node}</MemoryRouter>);
 
 const CONNECTION: MqttConnection = {
+  enabled: true,
   url: "mqtt://broker.lan:1883",
   username: "ops",
   passwordStored: true,
@@ -55,17 +57,23 @@ beforeEach(() => {
 });
 
 describe("MQTT settings", () => {
-  test("start as an empty connection with everything turned off", () => {
+  test("are only a switch that is off until there is a connection", () => {
     state.settings = { connection: null, publishing: null, homeAssistant: null };
     const html = render(<MqttIntegrationSettings />);
-    expect(html).toMatch(/id="mqtt-url"[^>]*value=""/);
-    expect(html).not.toContain('checked=""');
-    expect(html).not.toContain("(unchanged)");
-    expect(html).not.toContain("Connected");
-    expect(html).not.toContain("Remove connection");
-    expect(html).not.toContain('id="ha-name"');
-    // Nothing to save or test yet.
-    expect(html.match(/<button[^>]*disabled=""/g)).toHaveLength(2);
+    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="MQTT"/);
+    expect(html).not.toContain('id="mqtt-url"');
+    // There is nothing to keep yet.
+    expect(html).not.toContain("The settings are kept.");
+  });
+
+  test("show the switch, and keep everything when it is off", () => {
+    expect(render(<MqttIntegrationSettings />)).toMatch(/role="switch" aria-checked="true" aria-label="MQTT"/);
+    state.settings = { ...SETTINGS, connection: { ...CONNECTION, enabled: false, status: "idle" } };
+    const html = render(<MqttIntegrationSettings />);
+    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="MQTT"/);
+    expect(html).toContain("The settings are kept.");
+    expect(html).toContain('value="mqtt://broker.lan:1883"');
+    expect(html).toContain('value="Servers"');
   });
 
   test("show the connection, but not the password", () => {
@@ -165,6 +173,12 @@ describe("MQTT notifications", () => {
     expect(field()).not.toContain("<select");
     expect(field()).toContain('href="/settings?tab=integrations"');
     expect(field()).not.toContain("No MQTT broker is set up yet.");
+  });
+
+  test("lead to Settings when MQTT is turned off", () => {
+    state.settings = { ...SETTINGS, connection: { ...CONNECTION, enabled: false } };
+    expect(field()).toContain("MQTT is turned off.");
+    expect(field()).toContain('href="/settings?tab=integrations"');
   });
 
   test("lead to Settings when there is no connection", () => {

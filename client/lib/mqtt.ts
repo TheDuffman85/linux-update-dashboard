@@ -11,7 +11,7 @@ export function useMqttSettings() {
     // A broker can go away and come back without anybody doing something here.
     refetchInterval: (query) => {
       const settings = query.state.data;
-      if (!settings?.connection || !settings.publishing?.enabled) return false;
+      if (!settings?.connection?.enabled || !settings.publishing?.enabled) return false;
       return settings.connection.status === "connected" ? 30_000 : 5_000;
     },
   });
@@ -35,6 +35,13 @@ interface MqttSettingsInput {
 export function useSaveMqttSettings() {
   return useMqttChange((input: MqttSettingsInput) =>
     apiFetch<MqttSettings>("/mqtt", { method: "PUT", body: JSON.stringify(input) }),
+  );
+}
+
+/** Turns MQTT on or off without changing its settings. */
+export function useToggleMqtt() {
+  return useMqttChange((enabled: boolean) =>
+    apiFetch<MqttSettings>("/mqtt", { method: "PATCH", body: JSON.stringify({ enabled }) }),
   );
 }
 

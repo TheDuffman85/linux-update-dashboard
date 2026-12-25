@@ -702,6 +702,8 @@ export const apiTokens = sqliteTable("api_tokens", {
 // means that an administrator removed the bot; no row, that none was ever set up.
 export const telegramBot = sqliteTable("telegram_bot", {
   id: integer("id").primaryKey(),
+  // Turned off, nothing is sent or received through Telegram, but everything stays set up.
+  enabled: integer("enabled").notNull().default(1),
   encryptedToken: text("encrypted_token"),
   username: text("username"),
   commandsEnabled: integer("commands_enabled").notNull().default(0),
@@ -742,6 +744,8 @@ export const telegramLinks = sqliteTable("telegram_links", {
 // The MQTT broker that notifications and Home Assistant use. At most one row.
 export const mqttBrokers = sqliteTable("mqtt_brokers", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // Turned off, the broker is not used at all, but everything stays set up.
+  enabled: integer("enabled").notNull().default(1),
   url: text("url").notNull(),
   username: text("username"),
   encryptedPassword: text("encrypted_password"),

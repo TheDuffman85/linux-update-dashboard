@@ -9,6 +9,7 @@ import {
   MqttInputError,
   readBrokerInput,
   saveMqttBroker,
+  setMqttBrokerEnabled,
   toQos,
   type MqttBrokerRow,
 } from "../services/mqtt/brokers";
@@ -53,6 +54,7 @@ function getCurrentConnection(broker: MqttBrokerRow): BrokerConnection | undefin
 function summarizeBroker(broker: MqttBrokerRow): MqttConnection {
   const connection = getCurrentConnection(broker);
   return {
+    enabled: broker.enabled === 1,
     url: broker.url,
     username: broker.username ?? "",
     passwordStored: !!broker.encryptedPassword,
@@ -133,6 +135,20 @@ mqttRouter.put("/", async (c) => {
     commandsEnabled: after.enabled === 1 && after.commandsEnabled === 1,
     homeAssistant: after.discoveryEnabled === 1,
   });
+  return c.json(describeSettings());
+});
+
+// Turns MQTT off without losing its settings, and on again.
+mqttRouter.patch("/", async (c) => {
+  const { enabled } = await readBody(c);
+  if (typeof enabled !== "boolean") throw new MqttInputError("enabled must be a boolean");
+  if (!getMqttBroker()) throw new MqttInputError("MQTT is not set up");
+  getDb().transaction(() => {
+    if (!enabled) rememberLeftovers();
+    setMqttBrokerEnabled(enabled);
+  });
+  requestSync();
+  logger.info("MQTT settings changed", { actor: c.get("user").username, enabled });
   return c.json(describeSettings());
 });
 

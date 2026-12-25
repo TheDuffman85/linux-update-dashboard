@@ -1,12 +1,14 @@
 /** MQTT and Home Assistant types and checks shared by the server and the client. */
 
 /**
- * "idle" while no systems are published, as notifications connect when they are sent, and until a
+ * "idle" while it is turned off or no systems are published, as notifications connect when they are sent, and until a
  * changed connection is opened.
  */
 export type MqttConnectionStatus = "connected" | "disconnected" | "idle";
 
 export interface MqttConnection {
+  /** Turned off, the broker is not used at all, but everything stays set up. */
+  enabled: boolean;
   url: string;
   username: string;
   passwordStored: boolean;

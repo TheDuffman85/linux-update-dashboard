@@ -2,7 +2,7 @@ import { getEncryptor, looksLikeEncryptedValue } from "../../security";
 import { TELEGRAM_CHAT_ID_PATTERN, type TelegramBotStatus } from "../../../shared/telegram";
 import { callTelegramPatiently, isInvalidTokenError, TelegramApiError } from "../telegram/api";
 import { getTelegramBotStatus, setTelegramBotStatus } from "../telegram/bot-status";
-import { decryptStored, getMainBotToken } from "../telegram/settings";
+import { decryptStored, getMainBotToken, getTelegramBotSettings, TELEGRAM_TURNED_OFF_MESSAGE } from "../telegram/settings";
 import { decorateNotificationTitle } from "./presentation";
 import { resolveNotificationLinkLabel, resolveNotificationLinkUrl } from "./link-target";
 import type { NotificationConfig, NotificationProvider } from "./types";
@@ -44,10 +44,17 @@ export function readTelegramConfig(config: NotificationConfig): TelegramConfig {
   };
 }
 
-/** The token a channel sends with: its own bot's, or that of the bot in Settings. */
+/** The token a channel sends with: its own bot's, or that of the bot in Settings. Null for both while Telegram is off. */
 export function resolveTelegramBotToken(config: NotificationConfig): string | null {
+  if (!getTelegramBotSettings().enabled) return null;
   const { telegramBotToken } = readTelegramConfig(config);
   return telegramBotToken ? decryptStored(telegramBotToken) : getMainBotToken();
+}
+
+/** Whether a channel has a bot, but Telegram is turned off. */
+function isTurnedOff(config: NotificationConfig): boolean {
+  const { enabled, botToken } = getTelegramBotSettings();
+  return !enabled && !!(readTelegramConfig(config).telegramBotToken || botToken);
 }
 
 export function invalidTokenMessage(ownBot: boolean): string {
@@ -79,9 +86,11 @@ export const telegramProvider: NotificationProvider = {
   maskConfig(config) {
     const telegram = readTelegramConfig(config);
     const botToken = resolveTelegramBotToken(config);
-    const botStatus: TelegramBotStatus | undefined = botToken
-      ? getTelegramBotStatus(botToken)
-      : telegram.telegramBotToken ? "invalid-token" : "not-configured";
+    const botStatus: TelegramBotStatus | undefined = isTurnedOff(config)
+      ? "disabled"
+      : botToken
+        ? getTelegramBotStatus(botToken)
+        : telegram.telegramBotToken ? "invalid-token" : "not-configured";
     return {
       ...telegram,
       ...(telegram.telegramBotToken ? { telegramBotToken: STORED_SENTINEL } : {}),
@@ -129,7 +138,10 @@ export const telegramProvider: NotificationProvider = {
     return null;
   },
 
+  isTurnedOff,
+
   async send(payload, config) {
+    if (isTurnedOff(config)) return { success: false, error: TELEGRAM_TURNED_OFF_MESSAGE };
     const telegram = readTelegramConfig(config);
     const ownBot = !!telegram.telegramBotToken;
     const botToken = resolveTelegramBotToken(config);

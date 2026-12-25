@@ -7,6 +7,7 @@ import { useI18n } from "../lib/i18n";
 import { filterBySearch } from "../lib/list-search";
 import { Badge } from "./Badge";
 import { SearchField } from "./SearchField";
+import { Switch } from "./Switch";
 import { ViewToggle } from "./ViewToggle";
 
 interface SortableListProps<T> {
@@ -102,19 +103,12 @@ export function SortableList<T extends { id: number; name: string; enabled?: boo
   );
 
   const enabledSwitch = (item: T) => (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={item.enabled}
-      aria-label={`${t(`pages.${page}.enabled`)} · ${item.name}`}
-      onClick={() => onToggleEnabled?.(item)}
-      className="inline-flex items-center gap-2 text-xs font-medium"
-    >
-      <span className={`relative w-9 h-5 rounded-full transition-colors ${item.enabled ? "bg-blue-500" : "bg-slate-300 dark:bg-slate-600"}`}>
-        <span className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white transition-transform ${item.enabled ? "translate-x-4" : ""}`} />
-      </span>
-      {gridView && t(item.enabled ? `pages.${page}.enabled` : "common.disabled")}
-    </button>
+    <Switch
+      checked={!!item.enabled}
+      onChange={() => onToggleEnabled?.(item)}
+      label={`${t(`pages.${page}.enabled`)} · ${item.name}`}
+      text={gridView ? t(item.enabled ? `pages.${page}.enabled` : "common.disabled") : undefined}
+    />
   );
 
   const typeClass = page === "credentials" ? "hidden sm:table-cell" : "";

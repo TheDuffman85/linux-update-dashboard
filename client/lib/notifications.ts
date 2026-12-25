@@ -92,7 +92,7 @@ export interface NotificationChannel {
   updatedAt: string;
 }
 
-export type TelegramIssue = "missingToken" | "invalidToken" | "invalidOwnToken" | "conflict" | "unreachable" | "notLinked";
+export type TelegramIssue = "turnedOff" | "missingToken" | "invalidToken" | "invalidOwnToken" | "conflict" | "unreachable" | "notLinked";
 
 /** The first thing to fix before an enabled Telegram channel can deliver. */
 export function getTelegramIssue(
@@ -100,6 +100,7 @@ export function getTelegramIssue(
 ): TelegramIssue | null {
   if (channel.type !== "telegram" || !channel.enabled) return null;
   const config = channel.config as TelegramConfig;
+  if (config.botStatus === "disabled") return "turnedOff";
   if (config.botStatus === "not-configured") return "missingToken";
   if (config.botStatus === "invalid-token") return config.telegramBotToken ? "invalidOwnToken" : "invalidToken";
   if (config.botStatus === "conflict") return "conflict";

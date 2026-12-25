@@ -24,9 +24,9 @@ export function MqttTopicField({ value, onChange }: { value: MqttTopic; onChange
 
   return (
     <div className="space-y-4">
-      {settings && !settings.connection && (
+      {settings && !settings.connection?.enabled && (
         <p className="text-xs text-amber-700 dark:text-amber-300">
-          {t("components.mqtt.noBroker")} {settingsLink}
+          {t(settings.connection ? "components.mqtt.turnedOff" : "components.mqtt.noBroker")} {settingsLink}
         </p>
       )}
       <div>
@@ -47,7 +47,7 @@ export function MqttTopicField({ value, onChange }: { value: MqttTopic; onChange
         />
         <span className="text-sm">{t("pages.notifications.retainEventPayloads")}</span>
       </label>
-      {settings?.connection && (
+      {settings?.connection?.enabled && (
         <p className="text-xs text-slate-500 dark:text-slate-400">
           {t("components.mqtt.homeAssistantHint")} {settingsLink}
         </p>

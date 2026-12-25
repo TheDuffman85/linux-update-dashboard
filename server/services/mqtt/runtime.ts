@@ -89,7 +89,8 @@ async function removeRetained(client: MqttClient, topics: string[], qos: 0 | 1):
 function isUnchanged({ broker }: Connection, device: HomeAssistantDeviceRow): boolean {
   const now = getHomeAssistantDevice();
   const setup = (row: HomeAssistantDeviceRow) => JSON.stringify({ ...row, publishedTopics: null });
-  return !!now && setup(now) === setup(device) && getMqttBroker()?.url === broker.url;
+  const brokerNow = getMqttBroker();
+  return !!now && setup(now) === setup(device) && brokerNow?.enabled === 1 && brokerNow.url === broker.url;
 }
 
 async function syncConnection(connection: Connection): Promise<void> {
@@ -121,7 +122,12 @@ async function syncConnection(connection: Connection): Promise<void> {
   if (isNew) savePublishedTopics(device.id, [...outdated, ...topics]);
 
   await removeRetained(client, outdated, qos);
-  await publishMqtt(client, messages.map((message) => ({ ...message, retain: true, qos })));
+  for (const message of messages) {
+    // Each one waits for the broker, and what it says may not be meant to be published any more.
+    if (connection.stopped || !isUnchanged(connection, device)) return;
+    await publishMqtt(client, [{ ...message, retain: true, qos }]);
+  }
+  if (connection.stopped || !isUnchanged(connection, device)) return;
 
   const commandTopics: string[] = [];
   for (const { commandTopic, systemId } of entities) {

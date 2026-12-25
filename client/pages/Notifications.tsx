@@ -47,6 +47,7 @@ const checkboxClass =
 const mutedTextClass = "text-xs text-slate-500 dark:text-slate-400";
 const MASKED_VALUE = "(stored)";
 const TELEGRAM_ISSUE_LABELS: Record<TelegramIssue, string> = {
+  turnedOff: "components.telegram.issue.turnedOff",
   missingToken: "components.telegram.issue.missingToken",
   invalidToken: "components.telegram.issue.invalidToken",
   invalidOwnToken: "components.telegram.issue.invalidOwnToken",

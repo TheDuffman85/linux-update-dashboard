@@ -20,7 +20,7 @@ import {
   summarizeTelegramLink,
   updateTelegramLink,
 } from "../services/telegram/links";
-import { getTelegramBotSettings } from "../services/telegram/settings";
+import { areCommandsAvailable, getTelegramBotSettings } from "../services/telegram/settings";
 import { getUserById } from "../services/user-service";
 import { asObject, parseId } from "../utils/request-input";
 import { verifyAccountHolder } from "./auth";
@@ -40,7 +40,7 @@ const accountTelegramRouter = new Hono<AuthEnv>();
 function describeState(session: SessionData): TelegramAccountState {
   const settings = getTelegramBotSettings();
   return {
-    available: settings.commandsEnabled && !!settings.botToken,
+    available: areCommandsAvailable(settings),
     botUsername: settings.username,
     upgradesAvailable: settings.upgradesEnabled && session.role === "admin",
     links: listTelegramLinks(session.userId).map((link) => summarizeTelegramLink(link, session)),
@@ -75,8 +75,7 @@ async function verifyConnect(c: Context<AuthEnv>): Promise<Response | null> {
 accountTelegramRouter.get("/", (c) => c.json(describeState(c.get("user"))));
 
 accountTelegramRouter.post("/connect", async (c) => {
-  const settings = getTelegramBotSettings();
-  if (!settings.commandsEnabled || !settings.botToken) {
+  if (!areCommandsAvailable(getTelegramBotSettings())) {
     return c.json({ error: "Telegram commands are turned off" }, 409);
   }
   const refusal = await verifyConnect(c);
@@ -111,8 +110,7 @@ accountTelegramRouter.delete("/connect/:id", (c) => {
 accountTelegramRouter.post("/connect/:id/confirm", async (c) => {
   const body = asObject(await c.req.json().catch(() => null));
   const session = c.get("user");
-  const settings = getTelegramBotSettings();
-  if (!settings.commandsEnabled || !settings.botToken) {
+  if (!areCommandsAvailable(getTelegramBotSettings())) {
     return c.json({ error: "Telegram commands are turned off" }, 409);
   }
   const entry = getConnectCode("account", session.userId, c.req.param("id"));

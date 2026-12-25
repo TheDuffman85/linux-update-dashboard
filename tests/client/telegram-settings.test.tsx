@@ -45,6 +45,7 @@ import { TelegramConnectDialog } from "../../client/components/TelegramConnectDi
 const render = (node: ReactNode) => renderToStaticMarkup(<MemoryRouter>{node}</MemoryRouter>);
 
 const SETTINGS: TelegramSettings = {
+  enabled: true,
   tokenStored: true,
   botUsername: "ops_bot",
   botStatus: "ok",
@@ -91,13 +92,47 @@ describe("Telegram bot settings", () => {
     expect(html).not.toContain("Notifications with their own bot");
   });
 
-  test("offer nothing but the token until there is a bot", () => {
-    state.settings = { ...SETTINGS, tokenStored: false, botUsername: null, botStatus: "not-configured", commandsEnabled: false };
+  test("are only a switch that is off until there is a bot", () => {
+    state.settings = {
+      ...SETTINGS,
+      tokenStored: false,
+      botUsername: null,
+      botStatus: "not-configured",
+      commandsEnabled: false,
+    };
     const html = render(<TelegramBotSettings />);
-    expect(html).toContain("Create a bot with @BotFather");
-    expect(html).toMatch(/type="checkbox" disabled=""/);
-    expect(html).not.toContain("Remove bot");
-    expect(html).not.toContain("Pause unused connections");
+    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="Telegram"/);
+    expect(html).not.toContain('id="telegram-bot-token"');
+    // There is nothing to keep yet.
+    expect(html).not.toContain("The settings are kept.");
+  });
+
+  test("show whether notifications with their own bot work, also without the bot of the settings", () => {
+    const legacy = {
+      ...SETTINGS,
+      tokenStored: false,
+      botUsername: null,
+      botStatus: "not-configured",
+      ownBotChannels: [{ id: 3, name: "Old channel" }],
+    };
+    state.settings = legacy;
+    expect(render(<TelegramBotSettings />)).toMatch(/role="switch" aria-checked="true" aria-label="Telegram"/);
+    state.settings = { ...legacy, enabled: false };
+    const html = render(<TelegramBotSettings />);
+    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="Telegram"/);
+    expect(html).toContain("Turned off");
+    expect(html).toContain("Old channel");
+  });
+
+  test("show the switch, and keep everything when it is off", () => {
+    expect(render(<TelegramBotSettings />)).toMatch(/role="switch" aria-checked="true" aria-label="Telegram"/);
+    state.settings = { ...SETTINGS, enabled: false, botStatus: "disabled" };
+    const html = render(<TelegramBotSettings />);
+    expect(html).toMatch(/role="switch" aria-checked="false" aria-label="Telegram"/);
+    expect(html).toContain("The settings are kept.");
+    expect(html).toContain("Remove bot");
+    expect(html).not.toContain("Needs attention");
+    expect(html).not.toContain("Set up<");
   });
 
   test("say what is wrong and which notifications use another bot", () => {
@@ -183,6 +218,10 @@ describe("connecting a chat", () => {
     expect(field()).not.toContain("its own bot");
     expect(field({ ownBot: true })).toContain("its own bot");
     expect(field({ chatId: "" })).toContain("No chat connected");
+    expect(field()).not.toContain("turned off");
+    state.settings = { ...SETTINGS, enabled: false };
+    expect(field()).toContain("Telegram is turned off.");
+    expect(field()).toMatch(/<button[^>]*disabled=""[^>]*>Change chat/);
     state.settings = { ...SETTINGS, tokenStored: false };
     expect(field({ chatId: "" })).toContain('href="/settings?tab=integrations"');
   });

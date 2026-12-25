@@ -4,7 +4,7 @@ import { notifications } from "../../db/schema";
 import { logger } from "../../logger";
 import { getAppName } from "../branding-service";
 import { createTranslator, type Translator } from "../i18n";
-import { readTelegramConfig, resolveTelegramBotToken } from "../notifications/telegram";
+import { readTelegramConfig } from "../notifications/telegram";
 import type { NotificationConfig } from "../notifications/types";
 import {
   callTelegram,
@@ -29,6 +29,7 @@ import {
   clearConnectCodes,
   createConnectCode,
   hasOpenConnectCode,
+  isConnectCode,
   redeemConnectCode,
   type ConnectKind,
 } from "./connect";
@@ -41,7 +42,13 @@ import {
 } from "./links";
 import { answerCallback, describeProblem, languageFor, listCommands, sendMessage, translatorFor } from "./messages";
 import { resetProfilePhotoState, syncBotProfilePhoto } from "./profile-photo";
-import { getMainBotToken, getTelegramBotSettings, saveTelegramBotSettings } from "./settings";
+import {
+  decryptStored,
+  getMainBotToken,
+  getTelegramBotSettings,
+  saveTelegramBotSettings,
+  TELEGRAM_TURNED_OFF_MESSAGE,
+} from "./settings";
 
 const POLL_TIMEOUT_SECONDS = 30;
 const POLL_RETRY_MIN_MS = 5_000;
@@ -77,6 +84,10 @@ interface OwnBotChannel {
 let started = false;
 let syncing: Promise<void> | null = null;
 let syncAgain = false;
+/** Whether Telegram was turned off since the start. */
+let wasOff = false;
+/** Bots that received everything that waited since Telegram was last turned off. */
+const caughtUpSinceOff = new Set<string>();
 const workers = new Map<string, WorkerState>();
 /** Bots whose menu for everybody was removed. Earlier versions set one, for every chat. */
 const clearedDefaultMenus = new Set<string>();
@@ -115,14 +126,15 @@ export function listOwnBotChannels(): OwnBotChannel[] {
     .flatMap((row) => {
       const config = parseConfig(row.config);
       const { telegramBotToken, chatId } = readTelegramConfig(config);
-      const botToken = telegramBotToken ? resolveTelegramBotToken(config) : null;
+      const botToken = telegramBotToken ? decryptStored(telegramBotToken) : null;
       return botToken ? [{ id: row.id, name: row.name, enabled: row.enabled === 1, botToken, chatId }] : [];
     });
 }
 
 /** Every bot in use, and the ones that have to receive messages now. */
 function planBots(): { inUse: Set<string>; listening: Set<string> } {
-  const { botToken: mainToken, commandsEnabled } = getTelegramBotSettings();
+  const { enabled, botToken: mainToken, commandsEnabled } = getTelegramBotSettings();
+  if (!enabled) return { inUse: new Set(), listening: new Set() };
   const ownBots = listOwnBotChannels().filter((channel) => channel.enabled);
   const linkedChats = new Set(mainToken && commandsEnabled ? listTelegramLinks().map((link) => link.telegramUserId) : []);
   const inUse = new Set(ownBots.map((channel) => channel.botToken));
@@ -194,6 +206,7 @@ async function verifyBot(botToken: string): Promise<boolean> {
 
 /** Shows the commands a chat can use now in its Telegram app, in its language. */
 async function syncChatMenu(botToken: string, chatId: string): Promise<void> {
+  if (!planBots().inUse.has(botToken)) return;
   const key = `${botToken} ${chatId}`;
   // A bot that only sends notifications answers no commands, so it must not offer any.
   const result = planBots().listening.has(botToken) && servesChat(botToken, chatId) ? resolveTelegramAccess(chatId) : null;
@@ -220,6 +233,7 @@ async function syncChatMenu(botToken: string, chatId: string): Promise<void> {
 }
 
 async function syncMenus(botToken: string): Promise<void> {
+  if (!planBots().inUse.has(botToken)) return;
   if (!clearedDefaultMenus.has(botToken)) {
     try {
       await callTelegram(botToken, "deleteMyCommands");
@@ -252,6 +266,10 @@ function isRateLimited(telegramUserId: string): "no" | "first" | "yes" {
   return times.length > RATE_LIMIT_MAX ? "first" : "no";
 }
 
+function readStartCode(text: string): string | undefined {
+  return /^\/start(?:@\w+)?\s+(\S+)$/i.exec(text)?.[1];
+}
+
 async function handleConnectCode(botToken: string, code: string, from: TelegramUser): Promise<void> {
   const chatId = String(from.id);
   const found = botToken === getMainBotToken()
@@ -281,7 +299,7 @@ async function handleUpdate(botToken: string, update: TelegramUpdate): Promise<v
     return;
   }
 
-  const code = /^\/start(?:@\w+)?\s+(\S+)$/i.exec(text)?.[1];
+  const code = readStartCode(text);
   if (code) return handleConnectCode(botToken, code, from);
   if (!servesChat(botToken, chatId)) return;
 
@@ -363,6 +381,12 @@ async function fetchUpdates(botToken: string, state: WorkerState): Promise<Teleg
   );
   state.catchingUp = catchingUp && updates.length >= UPDATE_BATCH_SIZE;
   state.heardAt = Date.now();
+  if (wasOff && !caughtUpSinceOff.has(botToken)) {
+    if (!state.catchingUp && !state.controller.signal.aborted) caughtUpSinceOff.add(botToken);
+    // Sent while Telegram was turned off, whatever the time says: it is only exact to the second.
+    // Connect codes are not from then, because turning it off removes them.
+    return updates.filter(({ message }) => isConnectCode(readStartCode(message?.text?.trim() ?? "") ?? ""));
+  }
   // Button presses carry no time, so any of these may be from long ago.
   return catchingUp ? updates.filter((update) => !update.callback_query) : updates;
 }
@@ -434,8 +458,14 @@ async function acknowledge(botToken: string, state: WorkerState): Promise<void> 
   await callTelegram(botToken, "getUpdates", { offset: state.offset, timeout: 0, limit: 1 }).catch(() => {});
 }
 
+function noteTurnedOff(): void {
+  wasOff = true;
+  caughtUpSinceOff.clear();
+}
+
 async function applyPlan(): Promise<void> {
   if (!started) return;
+  if (!getTelegramBotSettings().enabled) noteTurnedOff();
   const { inUse } = planBots();
   retainTelegramBotStatuses(inUse);
   for (const botToken of [...workers.keys()]) {
@@ -443,6 +473,8 @@ async function applyPlan(): Promise<void> {
   }
 
   for (const botToken of inUse) {
+    // Asking about the bots before this one took time as well.
+    if (!planBots().inUse.has(botToken)) continue;
     const usable = await verifyBot(botToken);
     // Asking Telegram took time, so the bot may no longer be wanted.
     if (!started) return;
@@ -507,9 +539,18 @@ export function resetForNewBot(): void {
   requestSync();
 }
 
+/** Stops every bot at once after Telegram was turned off, even if a sync is still running. */
+export function stopTurnedOff(): void {
+  noteTurnedOff();
+  for (const botToken of [...workers.keys()]) stopWorker(botToken);
+  forgetPending();
+  requestSync();
+}
+
 export function getMainBotStatus(): TelegramBotStatus | null {
-  const botToken = getMainBotToken();
-  return botToken ? getTelegramBotStatus(botToken) ?? null : "not-configured";
+  const { enabled, botToken } = getTelegramBotSettings();
+  if (!botToken) return "not-configured";
+  return enabled ? getTelegramBotStatus(botToken) ?? null : "disabled";
 }
 
 /** Why nobody can connect now. The message says what to do about it. */
@@ -521,7 +562,8 @@ export async function startConnect(
   userId: number,
   roleSource?: LinkRoleSource,
 ): Promise<TelegramConnectStart> {
-  const botToken = getMainBotToken();
+  const { enabled, botToken } = getTelegramBotSettings();
+  if (botToken && !enabled) throw new TelegramBotError(TELEGRAM_TURNED_OFF_MESSAGE);
   if (!botToken) throw new TelegramBotError("No Telegram bot is set up. Add one under Settings → Integrations.");
   let username: string;
   try {
@@ -536,10 +578,15 @@ export async function startConnect(
     throw new TelegramBotError("Telegram could not be reached. Check this server's internet connection and try again.");
   }
   if (getTelegramBotStatus(botToken) === "invalid-token") setTelegramBotStatus(botToken, "ok");
+  // Asking Telegram takes time, in which an administrator may change the settings.
+  const checkUnchanged = () => {
+    if (!getTelegramBotSettings().enabled) throw new TelegramBotError(TELEGRAM_TURNED_OFF_MESSAGE);
+    if (getMainBotToken() !== botToken) throw new TelegramBotError("The Telegram bot was changed. Try again.");
+  };
+  checkUnchanged();
   // People should recognize the bot when the link opens it.
   await syncBotProfilePhoto(botToken);
-  // Asking Telegram took time, in which an administrator may have changed the settings.
-  if (getMainBotToken() !== botToken) throw new TelegramBotError("The Telegram bot was changed. Try again.");
+  checkUnchanged();
   if (kind === "account" && !getTelegramBotSettings().commandsEnabled) {
     throw new TelegramBotError("Telegram commands are turned off");
   }
@@ -561,7 +608,9 @@ export function announceConnection(userId: number, telegramUserId: string): void
 /** Uploads the profile photo of every bot in use again after a logo change. */
 export async function syncBrandingProfilePhotos(): Promise<void> {
   if (!started) return;
-  for (const botToken of planBots().inUse) await syncBotProfilePhoto(botToken);
+  for (const botToken of planBots().inUse) {
+    if (planBots().inUse.has(botToken)) await syncBotProfilePhoto(botToken);
+  }
 }
 
 export async function start(): Promise<void> {
@@ -582,6 +631,8 @@ export const __testing = {
     stop();
     syncing = null;
     syncAgain = false;
+    wasOff = false;
+    caughtUpSinceOff.clear();
     resetProfilePhotoState();
     resetTelegramClock();
     retainTelegramBotStatuses(new Set());

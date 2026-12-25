@@ -149,6 +149,58 @@ describe("telegram routes", () => {
       expect(getTelegramBotSettings()).toMatchObject({ botToken: null, username: null, commandsEnabled: true });
     });
 
+    test("turning it off keeps everything, but nobody can use it", async () => {
+      const put = (body: object) => request<TelegramSettings>(admin, "PUT", "/api/telegram/settings", body);
+      enableBot();
+      addLink(adminId, "55");
+      await start();
+      const chat = await request<TelegramConnectStart>(admin, "POST", "/api/telegram/chats/connect");
+
+      expect((await put({ enabled: "no" })).status).toBe(400);
+      const off = await put({ enabled: false });
+      expect(off.body).toMatchObject({
+        enabled: false, tokenStored: true, botStatus: "disabled", commandsEnabled: true, connectionCount: 1,
+      });
+      expect(resolveTelegramAccess("55")).toEqual({ ok: false, problem: "commands-off" });
+      expect((await request(admin, "GET", "/api/account/telegram")).body).toMatchObject({ available: false, links: [{}] });
+      expect((await request(admin, "GET", `/api/telegram/chats/connect/${chat.body.id}`)).body.status).toBe("expired");
+      expect(await request(admin, "POST", "/api/telegram/chats/connect"))
+        .toMatchObject({ status: 409, body: { error: expect.stringContaining("turned off") } });
+
+      // Another token does not turn it on.
+      expect((await put({ botToken: OTHER_BOT_TOKEN })).body.enabled).toBe(false);
+      expect((await put({ enabled: true })).body).toMatchObject({ enabled: true, commandsEnabled: true });
+      expect(resolveTelegramAccess("55").ok).toBe(true);
+    });
+
+    test("a bot that is set up after one was removed is turned on", async () => {
+      const put = async (body: object) => (await request<TelegramSettings>(admin, "PUT", "/api/telegram/settings", body)).body;
+      enableBot();
+      await put({ enabled: false });
+      expect(await put({ botToken: "" })).toMatchObject({ tokenStored: false, botStatus: "not-configured" });
+      expect(await put({ botToken: BOT_TOKEN })).toMatchObject({ enabled: true, tokenStored: true });
+    });
+
+    test("removing or replacing the bot while it is off does not turn on channels with their own", async () => {
+      const put = async (body: object) => (await request<TelegramSettings>(admin, "PUT", "/api/telegram/settings", body)).body;
+      enableBot();
+      const id = getDb().insert(notifications).values({
+        name: "Old channel",
+        type: "telegram",
+        config: JSON.stringify({ telegramBotToken: getEncryptor().encrypt(OTHER_BOT_TOKEN), chatId: "77" }),
+      }).returning().get().id;
+      await put({ enabled: false });
+      expect(await put({ botToken: "" })).toMatchObject({ enabled: false, tokenStored: false, ownBotChannels: [{ id }] });
+      expect(await put({ botToken: BOT_TOKEN })).toMatchObject({ enabled: false, tokenStored: true });
+      await put({ botToken: "" });
+      const send = () => request(admin, "POST", `/api/notifications/${id}/test`);
+      expect((await send()).body).toMatchObject({ success: false, error: expect.stringContaining("turned off") });
+      expect(env.telegram.of("sendMessage")).toEqual([]);
+
+      await put({ enabled: true });
+      expect((await send()).body.success).toBe(true);
+    });
+
     test("lists channels with their own bot until it is the one in the settings", async () => {
       enableBot();
       const id = getDb().insert(notifications).values({
@@ -503,6 +555,17 @@ describe("telegram routes", () => {
       env.telegram.on.setMyProfilePhoto = () => telegramReply(400, { ok: false, description: "bad photo" });
       vi.spyOn(logger, "warn").mockImplementation(() => {});
       expect((await request(admin, "POST", "/api/telegram/chats/connect")).status).toBe(200);
+    });
+
+    test("is not uploaded when Telegram is turned off while somebody connects", async () => {
+      enableBot();
+      env.telegram.on.getMe = async () => {
+        await request(admin, "PUT", "/api/telegram/settings", { enabled: false });
+        return telegramReply(200, { ok: true, result: { username: "ludash_test_bot" } });
+      };
+      expect(await request(admin, "POST", "/api/telegram/chats/connect"))
+        .toMatchObject({ status: 409, body: { error: expect.stringContaining("turned off") } });
+      expect(await uploads()).toEqual([]);
     });
 
     test("follows the logo for every bot in use", async () => {

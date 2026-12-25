@@ -1,3 +1,5 @@
+import { getTelegramBotSettings, TELEGRAM_TURNED_OFF_MESSAGE } from "./settings";
+
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 
@@ -67,12 +69,19 @@ export function resetTelegramClock(): void {
   clockOffsetMs = 0;
 }
 
+/** Calls Telegram, unless it is turned off; `whileOff` is for checking a token before it is saved. */
 export async function callTelegram<T = unknown>(
   botToken: string,
   method: string,
   params: Record<string, unknown> | FormData = {},
-  { timeoutMs = REQUEST_TIMEOUT_MS, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
+  { timeoutMs = REQUEST_TIMEOUT_MS, signal, whileOff = false }: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    whileOff?: boolean;
+  } = {},
 ): Promise<T> {
+  // Checked for every call, because what is going on may have started before it was turned off.
+  if (!whileOff && !getTelegramBotSettings().enabled) throw new TelegramApiError(TELEGRAM_TURNED_OFF_MESSAGE, 0);
   const redact = (value: string) => value.replaceAll(botToken, "[token]");
   const timeout = AbortSignal.timeout(timeoutMs);
   let res: Response;
@@ -135,8 +144,8 @@ export function isInvalidTokenError(error: unknown): boolean {
   return error instanceof TelegramApiError && (error.status === 401 || error.status === 404);
 }
 
-export async function fetchBotUsername(botToken: string): Promise<string> {
-  const me = await callTelegram<{ username?: string }>(botToken, "getMe");
+export async function fetchBotUsername(botToken: string, options: { whileOff?: boolean } = {}): Promise<string> {
+  const me = await callTelegram<{ username?: string }>(botToken, "getMe", {}, options);
   if (!me?.username) throw new TelegramApiError("Telegram did not return the name of the bot", 0);
   return me.username;
 }

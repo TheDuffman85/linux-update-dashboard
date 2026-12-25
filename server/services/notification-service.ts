@@ -643,15 +643,25 @@ function markDeliveredUpdateVersions(
     .run();
 }
 
-export async function processScheduledResults(
-  results: CheckResult[]
-): Promise<void> {
-  const db = getDb();
-  const channels = db
+/** Whether a channel sends through an integration that is turned off in Settings. */
+function isTurnedOff(channel: { id: number; type: string; config: string }): boolean {
+  return getProvider(channel.type)?.isTurnedOff?.(loadSanitizedConfig(channel)) ?? false;
+}
+
+/** The channels to tell about something new. */
+function listActiveChannels() {
+  return getDb()
     .select()
     .from(notifications)
     .where(eq(notifications.enabled, 1))
-    .all();
+    .all()
+    .filter((channel) => !isTurnedOff(channel));
+}
+
+export async function processScheduledResults(
+  results: CheckResult[]
+): Promise<void> {
+  const channels = listActiveChannels();
 
   if (channels.length === 0) return;
 
@@ -686,12 +696,12 @@ export async function processScheduledResults(
       continue;
     }
 
-    const sent = await sendChannelNotification(
+    const outcome = await sendChannelNotification(
       channel,
       channelUpdates.map(toCheckResult),
       channelUnreachable,
     );
-    if (!sent) continue;
+    if (outcome !== "sent") continue;
 
     markDeliveredUpdateVersions(channel.id, channelUpdates);
   }
@@ -700,11 +710,7 @@ export async function processScheduledResults(
 export async function processRebootRequiredResult(result: RebootRequiredEvent): Promise<void> {
   if (systemService.getSystem(result.systemId)?.hidden !== 0) return;
 
-  const channels = getDb()
-    .select()
-    .from(notifications)
-    .where(eq(notifications.enabled, 1))
-    .all();
+  const channels = listActiveChannels();
   const scheduledNotificationIds = scheduleService.getEnabledScheduledNotificationIds();
 
   for (const channel of channels) {
@@ -723,11 +729,7 @@ export async function processRebootRequiredResult(result: RebootRequiredEvent): 
 
 export async function processAppUpdateNotifications(): Promise<void> {
   const db = getDb();
-  const channels = db
-    .select()
-    .from(notifications)
-    .where(eq(notifications.enabled, 1))
-    .all();
+  const channels = listActiveChannels();
 
   if (channels.length === 0) {
     await requestNotificationRuntimeAppUpdateSync();
@@ -766,8 +768,8 @@ export async function processAppUpdateNotifications(): Promise<void> {
       continue;
     }
 
-    const sent = await sendChannelNotification(channel, [], [], event);
-    if (!sent) continue;
+    const outcome = await sendChannelNotification(channel, [], [], event);
+    if (outcome !== "sent") continue;
 
     db.update(notifications)
       .set({
@@ -815,6 +817,7 @@ function updateDeliveryDiagnostics(
     .run();
 }
 
+/** Sends a notification. It is skipped, which is no failure, while its integration is turned off. */
 async function sendChannelNotification(
   channel: {
     id: number;
@@ -826,7 +829,8 @@ async function sendChannelNotification(
   unreachableResults: CheckResult[],
   appUpdate: AppUpdateEvent | null = null,
   rebootRequired: RebootRequiredEvent[] = [],
-): Promise<boolean> {
+): Promise<"sent" | "skipped" | "failed"> {
+  if (isTurnedOff(channel)) return "skipped";
   const payload = {
     ...buildBatchPayload(updateResults, unreachableResults, appUpdate, rebootRequired),
     channelId: channel.id,
@@ -835,7 +839,7 @@ async function sendChannelNotification(
     schedule: "schedule" in channel ? (channel as { schedule?: string | null }).schedule ?? null : null,
   };
   const provider = getProvider(channel.type);
-  if (!provider) return false;
+  if (!provider) return "failed";
 
   const config = loadSanitizedConfig(channel);
   const configError = provider.validateConfig(config);
@@ -847,7 +851,7 @@ async function sendChannelNotification(
     };
     updateDeliveryDiagnostics(channel.id, result);
     console.warn(`Notification [${channel.name}]: skipped - ${sanitizeOutput(configError)}`);
-    return false;
+    return "failed";
   }
 
   const retryPolicy = channel.type === "webhook"
@@ -871,7 +875,7 @@ async function sendChannelNotification(
 
     if (lastResult.success) {
       updateDeliveryDiagnostics(channel.id, lastResult);
-      return true;
+      return "sent";
     }
 
     if (attempt < retryPolicy.attempts && retryPolicy.delayMs > 0) {
@@ -879,9 +883,11 @@ async function sendChannelNotification(
     }
   }
 
+  // It may have been turned off while this was sent.
+  if (isTurnedOff(channel)) return "skipped";
   updateDeliveryDiagnostics(channel.id, lastResult);
   console.error(`Notification [${channel.name}] failed:`, summarizeResult(lastResult) || "unknown error");
-  return false;
+  return "failed";
 }
 
 function parsePendingEvents(json: string | null): PendingEvents {
@@ -1210,15 +1216,16 @@ export async function processScheduledNotificationDeliveries(
       continue;
     }
 
-    const sent = await sendChannelNotification(
+    const outcome = await sendChannelNotification(
       channel,
       deliverableUpdates.map(toCheckResult),
       visibleUnreachable,
       pending.appUpdate,
       visibleRebootRequired,
     );
-    if (!sent) {
-      failedCount += 1;
+    if (outcome !== "sent") {
+      if (outcome === "failed") failedCount += 1;
+      else skippedCount += 1;
       continue;
     }
     sentCount += 1;

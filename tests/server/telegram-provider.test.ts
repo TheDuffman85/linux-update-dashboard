@@ -81,6 +81,17 @@ describe("telegram provider sending", () => {
     expect(env.telegram.of("sendMessage").map(({ token }) => token)).toEqual([BOT_TOKEN, OTHER_BOT_TOKEN]);
   });
 
+  test("sends nothing while Telegram is turned off, not even with a channel's own bot", async () => {
+    saveTelegramBotSettings({ botToken: BOT_TOKEN, enabled: false });
+    const own = { chatId: "42", telegramBotToken: getEncryptor().encrypt(OTHER_BOT_TOKEN) };
+    for (const config of [{ chatId: "42" }, own]) {
+      expect(await telegramProvider.send(payload, config))
+        .toMatchObject({ success: false, error: expect.stringContaining("Telegram is turned off") });
+      expect(telegramProvider.maskConfig(config).botStatus).toBe("disabled");
+    }
+    expect(env.telegram.calls).toEqual([]);
+  });
+
   test("explains refusals of Telegram", async () => {
     saveTelegramBotSettings({ botToken: BOT_TOKEN });
     env.telegram.on.sendMessage = () => telegramReply(403, { ok: false, description: "Forbidden: bot was blocked by the user" });
@@ -97,6 +108,24 @@ describe("telegram provider sending", () => {
       ? telegramReply(429, { ok: false, description: "Too Many Requests", parameters: { retry_after: 0.01 } })
       : telegramReply(200, { ok: true });
     expect((await telegramProvider.send(payload, { chatId: "42" })).success).toBe(true);
+  });
+
+  test("does not try again when Telegram was turned off while it waited", async () => {
+    saveTelegramBotSettings({ botToken: BOT_TOKEN });
+    env.telegram.on.sendMessage = () => {
+      saveTelegramBotSettings({ enabled: false });
+      return telegramReply(429, { ok: false, description: "Too Many Requests", parameters: { retry_after: 0.01 } });
+    };
+    expect(await telegramProvider.send(payload, { chatId: "42" }))
+      .toMatchObject({ success: false, error: expect.stringContaining("turned off") });
+    expect(env.telegram.of("sendMessage")).toHaveLength(1);
+  });
+
+  test("says that there is no bot, even if Telegram was turned off before it was removed", async () => {
+    saveTelegramBotSettings({ enabled: false });
+    expect(await telegramProvider.send(payload, { chatId: "42" }))
+      .toMatchObject({ success: false, error: TELEGRAM_NOT_CONFIGURED_MESSAGE });
+    expect(telegramProvider.maskConfig({ chatId: "42" }).botStatus).toBe("not-configured");
   });
 
   test("posts sendMessage to the chat of the channel", async () => {

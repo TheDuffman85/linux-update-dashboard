@@ -2,6 +2,7 @@ import { useState, type FormEvent, type InputHTMLAttributes } from "react";
 import { Badge } from "./Badge";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FeatureToggle } from "./FeatureToggle";
+import { IntegrationCard } from "./IntegrationCard";
 import { Notice } from "./Notice";
 import { SystemScopeField } from "./SystemScopeField";
 import { useToast } from "../context/ToastContext";
@@ -13,6 +14,7 @@ import {
   useRemoveMqttConnection,
   useSaveMqttSettings,
   useTestMqttConnection,
+  useToggleMqtt,
 } from "../lib/mqtt";
 import {
   checkMqttBrokerUrl,
@@ -360,27 +362,31 @@ function MqttForm({ connection, publishing: saved, homeAssistant }: MqttSettings
 /** The MQTT connection of this instance, what it publishes about the systems, and Home Assistant. */
 export function MqttIntegrationSettings() {
   const { t } = useI18n();
+  const { addToast } = useToast();
   const { data: settings } = useMqttSettings();
-  const status = settings?.connection?.status;
+  const toggle = useToggleMqtt();
+  const connection = settings?.connection;
+  const status = connection?.status;
 
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4 md:p-6 mb-4">
-      <div className="flex flex-wrap items-center gap-2 mb-1">
-        <h2 className="text-sm font-semibold">MQTT</h2>
-        {status && status !== "idle" && (
-          <Badge variant={status === "connected" ? "success" : "warning"} small>
-            {t(`components.mqtt.${status}`)}
-          </Badge>
-        )}
-      </div>
-      <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">{t("components.mqtt.description")}</p>
-      {settings ? (
-        <MqttForm {...settings} />
-      ) : (
-        <div className="flex justify-center py-4">
-          <span className="spinner !w-5 !h-5 text-blue-500" />
-        </div>
+    <IntegrationCard
+      title="MQTT"
+      description={t("components.mqtt.description")}
+      badge={status && status !== "idle" && (
+        <Badge variant={status === "connected" ? "success" : "warning"} small>
+          {t(`components.mqtt.${status}`)}
+        </Badge>
       )}
-    </div>
+      state={settings && { configured: !!connection, enabled: !!connection?.enabled }}
+      busy={toggle.isPending}
+      onToggle={(enabled) =>
+        toggle.mutate(enabled, {
+          onSuccess: () => addToast(t("components.mqtt.saved"), "success"),
+          onError: (err) => addToast(err.message, "danger"),
+        })
+      }
+    >
+      {settings && <MqttForm {...settings} />}
+    </IntegrationCard>
   );
 }

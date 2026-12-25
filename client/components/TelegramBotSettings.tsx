@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { Badge } from "./Badge";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FeatureToggle } from "./FeatureToggle";
+import { IntegrationCard } from "./IntegrationCard";
 import { Notice } from "./Notice";
 import { telegramBotIssue } from "./TelegramConnectDialog";
 import { useToast } from "../context/ToastContext";
@@ -41,34 +42,46 @@ export function TelegramBotSettings() {
     });
   };
 
-  const issue = settings?.tokenStored ? telegramBotIssue(settings.botStatus) : null;
+  const issue = settings?.tokenStored && settings.enabled ? telegramBotIssue(settings.botStatus) : null;
   const accessDays = settings?.accessDays ?? null;
   // An interval set through the API is shown too.
   const accessOptions = [...new Set([...TELEGRAM_ACCESS_DAYS_OPTIONS, ...(accessDays ? [accessDays] : [])])]
     .sort((a, b) => a - b);
 
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-xl border border-border p-4 md:p-6 mb-4">
-      <div className="flex flex-wrap items-center gap-2 mb-1">
-        <h2 className="text-sm font-semibold">Telegram</h2>
-        {settings?.tokenStored && (
-          <Badge
-            variant={issue ? (settings.botStatus === "invalid-token" ? "danger" : "warning") : "success"}
-            small
-          >
-            {t(issue ? "components.telegram.bot.statusProblem" : "components.telegram.bot.statusConfigured")}
-          </Badge>
-        )}
-      </div>
-      <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">
-        {t("components.telegram.bot.description")}
-      </p>
-
-      {!settings ? (
-        <div className="flex justify-center py-4">
-          <span className="spinner !w-5 !h-5 text-blue-500" />
-        </div>
-      ) : (
+    <IntegrationCard
+      title="Telegram"
+      description={t("components.telegram.bot.description")}
+      badge={settings?.tokenStored && settings.enabled && (
+        <Badge
+          variant={issue ? (settings.botStatus === "invalid-token" ? "danger" : "warning") : "success"}
+          small
+        >
+          {t(issue ? "components.telegram.bot.statusProblem" : "components.telegram.bot.statusConfigured")}
+        </Badge>
+      )}
+      // The switch is also for notifications with their own bot, which work without the one set up here.
+      state={settings && {
+        configured: settings.tokenStored || settings.ownBotChannels.length > 0,
+        enabled: settings.enabled,
+      }}
+      busy={update.isPending}
+      onToggle={(enabled) => save({ enabled })}
+      notice={settings && settings.ownBotChannels.length > 0 && (
+        <Notice variant="info" title={t("components.telegram.bot.ownBotsTitle")}>
+          <p>{t("components.telegram.bot.ownBots")}</p>
+          <ul className="mt-1 list-disc pl-5">
+            {settings.ownBotChannels.map((channel) => (
+              <li key={channel.id} className="break-words">{channel.name}</li>
+            ))}
+          </ul>
+          <Link to="/notifications" className="mt-1 inline-block underline underline-offset-2 hover:opacity-80">
+            {t("components.telegram.bot.openNotifications")}
+          </Link>
+        </Notice>
+      )}
+    >
+      {settings && (
         <div className="space-y-5">
           <form
             onSubmit={(e) => {
@@ -131,20 +144,6 @@ export function TelegramBotSettings() {
           </form>
 
           {issue && <Notice variant="warning">{t(issue)}</Notice>}
-
-          {settings.ownBotChannels.length > 0 && (
-            <Notice variant="info" title={t("components.telegram.bot.ownBotsTitle")}>
-              <p>{t("components.telegram.bot.ownBots")}</p>
-              <ul className="mt-1 list-disc pl-5">
-                {settings.ownBotChannels.map((channel) => (
-                  <li key={channel.id} className="break-words">{channel.name}</li>
-                ))}
-              </ul>
-              <Link to="/notifications" className="mt-1 inline-block underline underline-offset-2 hover:opacity-80">
-                {t("components.telegram.bot.openNotifications")}
-              </Link>
-            </Notice>
-          )}
 
           <div className="space-y-4 border-t border-border pt-4">
             <FeatureToggle
@@ -209,6 +208,6 @@ export function TelegramBotSettings() {
         danger
         loading={update.isPending}
       />
-    </div>
+    </IntegrationCard>
   );
 }

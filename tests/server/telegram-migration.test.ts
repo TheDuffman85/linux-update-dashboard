@@ -101,6 +101,7 @@ describe("moving Telegram setups of earlier versions", () => {
     migrateTelegramSetups();
 
     expect(getTelegramBotSettings()).toEqual({
+      enabled: true,
       botToken: BOT_TOKEN,
       username: "old_bot",
       commandsEnabled: true,
@@ -174,6 +175,15 @@ describe("moving Telegram setups of earlier versions", () => {
     saveTelegramBotSettings({ botToken: OTHER_BOT_TOKEN });
     dropRedundantBotTokens();
     expect(ownTokenOf(plain)).toBeNull();
+  });
+
+  test("a restored channel with the bot from Settings gets no bot of its own while Telegram is off", () => {
+    saveTelegramBotSettings({ botToken: BOT_TOKEN, enabled: false });
+    const id = addOldChannel({ commands: false });
+    migrateTelegramSetups();
+    const { config } = getDb().select().from(notifications).where(eq(notifications.id, id)).get()!;
+    expect(JSON.parse(config)).toEqual({ chatId: "55", chatDisplayName: "Alice" });
+    expect(getTelegramBotSettings().enabled).toBe(false);
   });
 
   test("commands to a second bot go on working there", async () => {

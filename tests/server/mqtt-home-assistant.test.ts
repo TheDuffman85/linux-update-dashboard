@@ -717,6 +717,96 @@ describe("MQTT brokers and Home Assistant", () => {
     expect(await testNotification(id)).toEqual({ success: false, error: expect.stringContaining("Integrations") });
   });
 
+  test("turning MQTT off stops everything and keeps the settings", async () => {
+    const { command, deviceId, systemId } = await startWithOneSystem();
+    const before = (await request("")).body;
+    expect(before.connection?.enabled).toBe(true);
+    const topics = [...broker.retained.keys()].sort();
+
+    const off = await request("", "PATCH", { enabled: false });
+    expect(off.body).toEqual({ ...before, connection: { ...before.connection, enabled: false, status: "idle" } });
+    await until(() => expect(broker.retained.size).toBe(0));
+    await until(() => expect(broker.subscriptions()).toEqual([]));
+    broker.publish(command, "install");
+    await settle();
+    expect(installs).toEqual([]);
+    await expect(publishToBroker({ topic: "events", payload: "x", retain: false })).rejects.toThrow("turned off");
+
+    // Saving other settings does not turn it on.
+    expect((await setUp()).body.connection?.enabled).toBe(false);
+    await settle();
+    expect(broker.retained.size).toBe(0);
+
+    expect((await request("", "PATCH", { enabled: true })).body.connection?.enabled).toBe(true);
+    await until(() => expect([...broker.retained.keys()].sort()).toEqual(topics));
+    expect(read(topic(deviceId, systemId, "state"))).not.toBeNull();
+  });
+
+  describe("turning MQTT off while something is on its way", () => {
+    const turnOff = () => getDb().update(mqttBrokers).set({ enabled: 0 }).run();
+
+    test("a notification that still connects is not sent", async () => {
+      addBroker();
+      const sending = publishToBroker({ topic: "events", payload: "x" });
+      turnOff();
+      await expect(sending).rejects.toThrow("turned off");
+      expect(broker.connectionCount()).toBe(1);
+      expect(broker.published).toEqual([]);
+    });
+
+    test("a notification that waits for the permanent connection is not sent", async () => {
+      addSystem();
+      addDevice(addBroker());
+      await runtime.start();
+      const sending = publishToBroker({ topic: "events", payload: "x" });
+      turnOff();
+      await expect(sending).rejects.toThrow("turned off");
+      expect(broker.published.filter((entry) => entry.topic === "events")).toEqual([]);
+    });
+
+    test("an update of the systems that already runs publishes nothing more", async () => {
+      const { deviceId, systemId } = await startWithOneSystem();
+      await runtime.syncSystemState();
+      const count = () => broker.published.filter((entry) => entry.topic === topic(deviceId, systemId, "state")).length;
+      const before = count();
+      const read = vi.spyOn(activeOperations, "getActiveOperation").mockImplementation(() => {
+        turnOff();
+        return null;
+      });
+      await runtime.syncSystemState();
+      expect(read).toHaveBeenCalled();
+      expect(count()).toBe(before);
+    });
+  });
+
+  test("turning MQTT off stops an update of the systems between two messages", async () => {
+    const { command } = await startWithOneSystem();
+    addSystem("db");
+    await runtime.syncSystemState();
+    await settle();
+    const about: string[] = [];
+    const push = broker.published.push.bind(broker.published);
+    broker.published.push = (...entries) => {
+      for (const entry of entries) {
+        if (!entry.payload || !entry.topic.includes("system_")) continue;
+        about.push(entry.topic);
+        if (about.length === 1) void request("", "PATCH", { enabled: false });
+      }
+      return push(...entries);
+    };
+    await runtime.syncSystemState();
+    await until(() => expect(broker.retained.size).toBe(0));
+    expect(about).toHaveLength(1);
+    expect(broker.subscriptions()).not.toContain(command);
+  });
+
+  test("only MQTT that is set up can be turned on or off", async () => {
+    expect((await request("", "PATCH", { enabled: false })).status).toBe(400);
+    addBroker();
+    expect((await request("", "PATCH", { enabled: "no" })).status).toBe(400);
+    expect((await request("", "PATCH", { enabled: false })).status).toBe(200);
+  });
+
   describe("API", () => {
     test("checks the connection and never returns the password", async () => {
       expect((await request("")).body).toEqual({ connection: null, publishing: null, homeAssistant: null });

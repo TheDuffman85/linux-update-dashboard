@@ -34,7 +34,7 @@ export function rememberLeftovers(): void {
   const device = getHomeAssistantDevice();
   const broker = getMqttBroker();
   if (!device || device.brokerId !== broker?.id) return;
-  const { id: _id, ...connection } = broker;
+  const { id: _id, enabled: _enabled, ...connection } = broker;
   rememberTopics(device.id, getPublishedTopics(device), connection);
   savePublishedTopics(device.id, []);
 }

@@ -13,6 +13,7 @@ import {
   requestSync,
   resetForNewBot,
   startConnect,
+  stopTurnedOff,
   TelegramBotError,
 } from "../services/telegram/bot";
 import { clearConnectCodes, deleteConnectCode, getConnectCode } from "../services/telegram/connect";
@@ -39,6 +40,7 @@ const telegramRouter = new Hono<AuthEnv>();
 function describeSettings(): TelegramSettings {
   const settings = getTelegramBotSettings();
   return {
+    enabled: settings.enabled,
     tokenStored: !!settings.botToken,
     botUsername: settings.username,
     botStatus: getMainBotStatus(),
@@ -58,7 +60,7 @@ telegramRouter.put("/settings", async (c) => {
   if (!body) return c.json({ error: "Invalid request body" }, 400);
 
   const changes: Partial<TelegramBotSettings> = {};
-  for (const key of ["commandsEnabled", "upgradesEnabled"] as const) {
+  for (const key of ["enabled", "commandsEnabled", "upgradesEnabled"] as const) {
     if (body[key] === undefined) continue;
     if (typeof body[key] !== "boolean") return c.json({ error: `${key} must be a boolean` }, 400);
     changes[key] = body[key];
@@ -80,7 +82,7 @@ telegramRouter.put("/settings", async (c) => {
       return c.json({ error: "The bot token format is invalid" }, 400);
     } else {
       try {
-        Object.assign(changes, { botToken, username: await fetchBotUsername(botToken) });
+        Object.assign(changes, { botToken, username: await fetchBotUsername(botToken, { whileOff: true }) });
       } catch (error) {
         return isInvalidTokenError(error)
           ? c.json({ error: "Telegram rejected this token. Copy it again from @BotFather." }, 400)
@@ -89,11 +91,18 @@ telegramRouter.put("/settings", async (c) => {
     }
   }
 
-  const tokenChanged = changes.botToken !== undefined && changes.botToken !== getTelegramBotSettings().botToken;
+  const before = getTelegramBotSettings();
+  const tokenChanged = changes.botToken !== undefined && changes.botToken !== before.botToken;
+  // The first bot works right away. While channels have their own, they must stay off with it.
+  if (changes.botToken && changes.enabled === undefined && !before.botToken && listOwnBotChannels().length === 0) {
+    changes.enabled = true;
+  }
   saveTelegramBotSettings(changes);
   if (changes.commandsEnabled === false) clearConnectCodes("account");
-  if (tokenChanged) {
-    dropRedundantBotTokens();
+  if (tokenChanged) dropRedundantBotTokens();
+  if (changes.enabled === false) {
+    stopTurnedOff();
+  } else if (tokenChanged) {
     resetForNewBot();
   } else {
     requestSync();
@@ -101,6 +110,7 @@ telegramRouter.put("/settings", async (c) => {
   logger.info("Telegram settings changed", {
     actor: c.get("user").username,
     ...(tokenChanged ? { bot: changes.username ?? "removed" } : {}),
+    enabled: changes.enabled,
     commandsEnabled: changes.commandsEnabled,
     upgradesEnabled: changes.upgradesEnabled,
     accessDays: changes.accessDays === null ? "unlimited" : changes.accessDays,

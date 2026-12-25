@@ -558,7 +558,7 @@ Create a five-field cron schedule under **Schedules**. Times use the process tim
 There are two places to set up other services:
 
 - **Notifications** decides which messages are sent, when, and to whom. Email, Gotify, ntfy, and webhooks only receive messages, so everything about them is there.
-- **Settings > Integrations** has the connections that can also control the dashboard: the Telegram bot and MQTT. There is one of each. Notifications to them only choose a chat or a topic.
+- **Settings > Integrations** has the connections that can also control the dashboard: the Telegram bot and MQTT. There is one of each. Notifications to them only choose a chat or a topic. The switch of each one turns all of it off and on again: while it is off, its notifications are not sent and it takes no commands, but everything stays set up. Updates that are still available are reported after you turn it on again; other events from that time are not.
 
 Notification channels are configured from the **Notifications** page. Each channel can choose event types (`updates`, `unreachable`, `appUpdates`, and `rebootRequired`), system scope, immediate or scheduled delivery, and provider-specific settings. `rebootRequired` fires when a refresh first detects a pending reboot and includes the triggering packages when the host provides `/run/reboot-required.pkgs`; it can also be included in scheduled digests. New channels default to `updates` and `appUpdates`. Secrets such as SMTP passwords, app tokens, webhook credentials, and sensitive headers are encrypted at rest.
 
@@ -595,7 +595,7 @@ Each system has retained topics below `ludash/channels/1/system_5/`, where `luda
 
 **Publish the package list** adds the pending updates. **Publish connection details** adds the hostname, port, SSH user, jump host, and package manager settings, and is off by default. Everyone who can read the broker can see what is published.
 
-Deleted systems are also removed from the broker, and so is everything when you turn publishing off, change the broker, or remove the connection. If the old broker cannot be reached then, the dashboard tries again for 30 days.
+Deleted systems are also removed from the broker, and so is everything when you turn publishing or MQTT off, change the broker, or remove the connection. If the old broker cannot be reached then, the dashboard tries again for 30 days.
 
 #### Installing updates over MQTT
 

@@ -343,18 +343,21 @@ Administrators only; read-only users and API tokens get `403`.
 | Method | Endpoint                          | Description                                                                     |
 | ------ | --------------------------------- | ------------------------------------------------------------------------------- |
 | GET    | `/api/telegram/settings`          | Bot, status, and command settings. The token is never returned.                 |
-| PUT    | `/api/telegram/settings`          | Change `botToken`, `commandsEnabled`, `upgradesEnabled`, or `accessDays`. Omitted fields stay as they are. |
+| PUT    | `/api/telegram/settings`          | Change `enabled`, `botToken`, `commandsEnabled`, `upgradesEnabled`, or `accessDays`. Omitted fields stay as they are. |
 | POST   | `/api/telegram/chats/connect`     | Create a one-time link to find the chat for a notification. Returns `{ id, url, expiresAt }`. |
 | GET    | `/api/telegram/chats/connect/:id` | `status` is `waiting`, `found` (with the `account` that pressed Start), or `expired`. |
 | DELETE | `/api/telegram/chats/connect/:id` | Discard the link.                                                               |
 
 `botToken` is checked with Telegram before it is saved; an empty string removes the bot.
+While `enabled` is `false`, nothing is sent or received through Telegram, not even by the own bots of
+channels from earlier versions, but everything stays set up. Removing the bot does not change it.
 `accessDays` is the number of days without dashboard use after which a connection pauses,
 or `null` for no limit.
 
-`botStatus` is `"ok"`, `"not-configured"`, `"invalid-token"` (Telegram rejected the token; the bot
-is not used), `"conflict"` (another app or instance polls the same bot), `"unreachable"`, or `null`
-until the bot was checked. `"conflict"` and `"unreachable"` are retried automatically.
+`botStatus` is `"ok"`, `"not-configured"`, `"disabled"` (Telegram is turned off), `"invalid-token"`
+(Telegram rejected the token; the bot is not used), `"conflict"` (another app or instance polls the
+same bot), `"unreachable"`, or `null` until the bot was checked. `"conflict"` and `"unreachable"` are
+retried automatically.
 
 ## MQTT
 
@@ -364,11 +367,13 @@ Administrators only; read-only users and API tokens get `403`.
 | ------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | GET    | `/api/mqtt`      | `{ connection, publishing, homeAssistant }`, each `null` until it is set up. The password is never returned, only `passwordStored`. |
 | PUT    | `/api/mqtt`      | Set up `connection`, `publishing`, and `homeAssistant`. Without one of the last two, its settings stay as they are.                 |
+| PATCH  | `/api/mqtt`      | Turn MQTT off or on with `enabled`. Everything stays set up, but the broker is not used while it is off.                            |
 | DELETE | `/api/mqtt`      | Remove the connection and all of these settings, and everything that was published about systems from the broker.                   |
 | POST   | `/api/mqtt/test` | Try a connection without saving it. Without `password`, it uses the stored one.                                                     |
 
 Send all fields of what you change. Only `password` can be left out, which keeps the stored one; an
-empty one removes it. `PUT` and `DELETE` return the same as `GET`.
+empty one removes it. `PUT`, `PATCH`, and `DELETE` return the same as `GET`, where `connection` also
+says whether MQTT is `enabled`. `PUT` does not change that.
 
 - **`connection`**: `url` (`mqtt://`, `mqtts://`, `ws://`, or `wss://`, without a login), `username`,
   `password`, `clientId`, `keepaliveSeconds`, `connectTimeoutMs`, and `qos` (`0` or `1`).

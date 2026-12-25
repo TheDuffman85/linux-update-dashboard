@@ -38,13 +38,14 @@ export function useTelegramSettings(enabled = true) {
     enabled,
     // The bot can fail and recover without anybody doing something here.
     refetchInterval: (query) =>
-      query.state.data?.tokenStored ? (query.state.data.botStatus === "ok" ? 30_000 : 10_000) : false,
+      query.state.data?.tokenStored && query.state.data.enabled ? (query.state.data.botStatus === "ok" ? 30_000 : 10_000) : false,
   });
 }
 
 export interface TelegramSettingsChanges {
   /** An empty token removes the bot. */
   botToken?: string;
+  enabled?: boolean;
   commandsEnabled?: boolean;
   upgradesEnabled?: boolean;
   accessDays?: number | null;

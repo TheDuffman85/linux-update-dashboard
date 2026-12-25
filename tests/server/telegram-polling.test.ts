@@ -9,8 +9,10 @@ import {
   startConnect,
   start,
   stop,
+  stopTurnedOff,
   syncTelegram,
 } from "../../server/services/telegram/bot";
+import { sendMessage } from "../../server/services/telegram/messages";
 import { getTelegramBotSettings, saveTelegramBotSettings } from "../../server/services/telegram/settings";
 import { addLink, addUser, BOT_TOKEN, OTHER_BOT_TOKEN, setUpTelegram, telegramReply as reply } from "../helpers/telegram";
 
@@ -94,6 +96,120 @@ describe("telegram polling", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(polls()).toEqual([BOT_TOKEN, OTHER_BOT_TOKEN]);
       expect(menuBots()).toEqual(new Set([BOT_TOKEN, OTHER_BOT_TOKEN]));
+    });
+
+    test("uses no bot while Telegram is turned off, and polls again afterwards", async () => {
+      addChannel({ telegramBotToken: getEncryptor().encrypt(OTHER_BOT_TOKEN), chatId: "55" });
+      saveTelegramBotSettings({ enabled: false });
+      await start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(env.telegram.calls).toEqual([]);
+
+      saveTelegramBotSettings({ enabled: true });
+      await syncTelegram();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(new Set(polls())).toEqual(new Set([BOT_TOKEN, OTHER_BOT_TOKEN]));
+
+      saveTelegramBotSettings({ enabled: false });
+      await syncTelegram();
+      const count = env.telegram.calls.length;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(env.telegram.calls).toHaveLength(count);
+    });
+
+    describe("after Telegram was turned off and on again", () => {
+      const command = (update_id: number, text: string) => ({
+        update_id,
+        message: { text, date: Math.floor(Date.now() / 1000), from: { id: 55 }, chat: { id: 55, type: "private" } },
+      });
+      /** Telegram says what time it is, but only to the second. */
+      const answer = (updates: unknown[]) => new Response(JSON.stringify({ ok: true, result: updates }), {
+        headers: { date: new Date(Math.floor(Date.now() / 1000) * 1000).toUTCString() },
+      });
+      const turnOff = () => {
+        saveTelegramBotSettings({ enabled: false });
+        stopTurnedOff();
+      };
+      /** Turns it on, and answers the next polls with these updates. */
+      const turnOn = async (...batches: Array<() => unknown[]>) => {
+        const before = polls().length;
+        onPoll = (call) => {
+          const batch = batches[call - before - 1];
+          return batch ? answer(batch()) : idle();
+        };
+        saveTelegramBotSettings({ enabled: true });
+        await syncTelegram();
+        await vi.advanceTimersByTimeAsync(0);
+      };
+
+      beforeEach(async () => {
+        vi.setSystemTime(new Date("2026-05-01T10:00:00.200Z"));
+        await start();
+        await vi.advanceTimersByTimeAsync(0);
+        turnOff();
+      });
+
+      test("runs nothing from that time, even if it was sent in the same second", async () => {
+        const early = command(1, "/version");
+        await vi.advanceTimersByTimeAsync(550);
+        await turnOn(() => [early]);
+        expect(env.telegram.texts("55")).toEqual([]);
+      });
+
+      test("many commands from that time do not block the next one", async () => {
+        const many = Array.from({ length: 130 }, (_, i) => command(i + 1, "/version"));
+        await turnOn(() => many.slice(0, 100), () => many.slice(100), () => [command(200, "/version")]);
+        expect(env.telegram.texts("55")).toHaveLength(1);
+        expect(env.telegram.texts("55")[0]).not.toContain("Too many");
+      });
+
+      test("somebody who connects right away is not overlooked", async () => {
+        let url = "";
+        onPoll = () => reply(502, { ok: false, description: "Bad Gateway" });
+        saveTelegramBotSettings({ enabled: true });
+        await syncTelegram();
+        ({ url } = await startConnect("chat", userId));
+        const code = new URL(url).searchParams.get("start");
+        onPoll = () => {
+          onPoll = idle;
+          return answer([command(1, "/version"), command(2, "/start old"), command(3, `/start ${code}`)]);
+        };
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(env.telegram.texts("55")).toEqual([expect.stringContaining(", confirm this chat, and save the notification.")]);
+        expect(polls().length).toBeGreaterThan(1);
+      });
+    });
+
+    test("asks about no further bot once Telegram is turned off", async () => {
+      addChannel({ telegramBotToken: getEncryptor().encrypt(OTHER_BOT_TOKEN), chatId: "55" });
+      env.telegram.on.getMe = () => {
+        saveTelegramBotSettings({ enabled: false });
+        stopTurnedOff();
+        return accepted({ username: "ludash_test_bot" });
+      };
+      await start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(env.telegram.calls.map(({ method }) => method)).toEqual(["getMe"]);
+    });
+
+    test("sets no further command menu once Telegram is turned off", async () => {
+      addLink(userId, "77");
+      env.telegram.on.setMyCommands = () => {
+        saveTelegramBotSettings({ enabled: false });
+        stopTurnedOff();
+        return accepted();
+      };
+      await start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(env.telegram.calls.at(-1)?.method).toBe("setMyCommands");
+      expect(env.telegram.of("setMyCommands")).toHaveLength(1);
+    });
+
+    test("an answer that is ready after Telegram was turned off is not sent", async () => {
+      saveTelegramBotSettings({ enabled: false });
+      await sendMessage(BOT_TOKEN, "55", "Done");
+      expect(env.telegram.calls).toEqual([]);
+      expect(errorLog).not.toHaveBeenCalled();
     });
 
     test("does not use the own bot of a disabled channel", async () => {

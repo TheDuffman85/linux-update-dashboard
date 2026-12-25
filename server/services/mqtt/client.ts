@@ -1,5 +1,5 @@
 import { connect, type IClientOptions, type MqttClient } from "mqtt";
-import { decryptBrokerPassword, toQos, type MqttBrokerConnection } from "./brokers";
+import { decryptBrokerPassword, type MqttBrokerConnection } from "./brokers";
 
 type ConnectFn = (brokerUrl: string, options: IClientOptions) => MqttClient;
 
@@ -124,12 +124,6 @@ export async function withTemporaryClient(
   } finally {
     await closeMqttClient(client);
   }
-}
-
-/** Publishes with a connection of its own. */
-export function publishOnce(broker: MqttBrokerConnection, messages: Omit<MqttMessage, "qos">[]): Promise<void> {
-  const qos = toQos(broker.qos);
-  return withTemporaryClient(broker, (client) => publishMqtt(client, messages.map((message) => ({ ...message, qos }))));
 }
 
 export const __testing = {

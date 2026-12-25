@@ -5,8 +5,10 @@ import { getEncryptor, looksLikeEncryptedValue } from "../../security";
 import { DEFAULT_TELEGRAM_ACCESS_DAYS } from "../../../shared/telegram";
 
 const ROW_ID = 1;
+export const TELEGRAM_TURNED_OFF_MESSAGE = "Telegram is turned off. Turn it on under Settings → Integrations.";
 
 export interface TelegramBotSettings {
+  enabled: boolean;
   botToken: string | null;
   username: string | null;
   commandsEnabled: boolean;
@@ -15,6 +17,7 @@ export interface TelegramBotSettings {
 }
 
 const DEFAULTS: TelegramBotSettings = {
+  enabled: true,
   botToken: null,
   username: null,
   commandsEnabled: false,
@@ -50,6 +53,7 @@ export function getTelegramBotSettings(): TelegramBotSettings {
   const row = readRow();
   if (!row) return { ...DEFAULTS };
   return {
+    enabled: row.enabled === 1,
     botToken: row.encryptedToken ? decryptStored(row.encryptedToken) : null,
     username: row.username,
     commandsEnabled: row.commandsEnabled === 1,
@@ -60,6 +64,7 @@ export function getTelegramBotSettings(): TelegramBotSettings {
 
 export function saveTelegramBotSettings(changes: Partial<TelegramBotSettings>): void {
   const values = {
+    ...(changes.enabled !== undefined ? { enabled: changes.enabled ? 1 : 0 } : {}),
     ...(changes.botToken !== undefined
       ? { encryptedToken: changes.botToken ? getEncryptor().encrypt(changes.botToken) : null }
       : {}),
@@ -76,7 +81,13 @@ export function saveTelegramBotSettings(changes: Partial<TelegramBotSettings>): 
     .run();
 }
 
-/** The token of the bot set up in Settings, or null when there is none. */
+/** The token of the bot set up in Settings, or null when there is none or Telegram is turned off. */
 export function getMainBotToken(): string | null {
-  return getTelegramBotSettings().botToken;
+  const { enabled, botToken } = getTelegramBotSettings();
+  return enabled ? botToken : null;
+}
+
+/** Whether users can send commands now, and connect their accounts for that. */
+export function areCommandsAvailable({ enabled, commandsEnabled, botToken }: TelegramBotSettings): boolean {
+  return enabled && commandsEnabled && !!botToken;
 }

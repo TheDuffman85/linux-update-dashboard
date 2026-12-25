@@ -1,6 +1,6 @@
 import type { MqttClient } from "mqtt";
 import { getMqttBroker, toQos, type MqttBrokerConnection, type MqttBrokerRow } from "./brokers";
-import { publishMqtt, publishOnce, waitForMqttConnect, type MqttMessage } from "./client";
+import { publishMqtt, waitForMqttConnect, withTemporaryClient, type MqttMessage } from "./client";
 
 /** The permanent connection, which is open while systems are published. */
 export interface BrokerConnection {
@@ -41,16 +41,29 @@ export function findWorkingConnection(broker: MqttBrokerConnection): BrokerConne
   return same ? connection : undefined;
 }
 
+/** The broker to publish to. Throws if there is none, or MQTT is turned off. */
+function requireBroker(): MqttBrokerRow {
+  const broker = getMqttBroker();
+  if (!broker) throw new Error("MQTT is not set up. Do that under Settings → Integrations.");
+  if (broker.enabled !== 1) throw new Error("MQTT is turned off. Turn it on under Settings → Integrations.");
+  return broker;
+}
+
 /**
  * Publishes through the permanent connection when there is one: a broker disconnects the first
  * of two clients with the same client ID.
  */
 export async function publishToBroker(message: Omit<MqttMessage, "qos">): Promise<void> {
-  const broker = getMqttBroker();
-  if (!broker) throw new Error("MQTT is not set up. Do that under Settings → Integrations.");
+  const broker = requireBroker();
   const connection = permanent;
   // Until a changed address is applied, the connection still leads to the previous broker.
-  if (!connection || connection.broker.url !== broker.url) return publishOnce(broker, [message]);
+  if (!connection || connection.broker.url !== broker.url) {
+    return withTemporaryClient(broker, async (client) => {
+      // It may have been turned off or removed while this connected.
+      requireBroker();
+      await publishMqtt(client, [{ ...message, qos: toQos(broker.qos) }]);
+    });
+  }
   if (!connection.connected) {
     const isReplaced = () => permanent !== connection || getMqttBroker()?.url !== broker.url;
     try {
@@ -59,6 +72,7 @@ export async function publishToBroker(message: Omit<MqttMessage, "qos">): Promis
       if (!isReplaced()) throw error;
     }
     if (isReplaced()) return publishToBroker(message);
+    requireBroker();
   }
   await publishMqtt(connection.client, [{ ...message, qos: toQos(connection.broker.qos) }]);
 }

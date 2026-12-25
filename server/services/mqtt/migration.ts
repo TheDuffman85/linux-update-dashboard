@@ -283,7 +283,7 @@ function keepOneSetup(): number {
     }
     const broker = brokerOf(device);
     if (broker) {
-      const { id: _id, ...connection } = broker;
+      const { id: _id, enabled: _enabled, ...connection } = broker;
       rememberTopics(device.id, getPublishedTopics(device), connection);
     }
     db.delete(homeAssistantDevices).where(eq(homeAssistantDevices.id, device.id)).run();

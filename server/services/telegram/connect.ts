@@ -73,14 +73,22 @@ export function hasOpenConnectCode(): boolean {
   return [...codes.values()].some((entry) => !entry.account);
 }
 
-/** Records who sent a code to the bot. Returns what the code was for, or null when it is not valid. */
-export function redeemConnectCode(code: string, account: TelegramAccount): ConnectKind | null {
+function findCode(code: string): ConnectCode | undefined {
   prune();
   const given = Buffer.from(code);
-  const entry = [...codes.values()].find((candidate) => {
+  return [...codes.values()].find((candidate) => {
     const expected = Buffer.from(candidate.code);
     return expected.length === given.length && timingSafeEqual(expected, given);
   });
+}
+
+export function isConnectCode(code: string): boolean {
+  return !!findCode(code);
+}
+
+/** Records who sent a code to the bot. Returns what the code was for, or null when it is not valid. */
+export function redeemConnectCode(code: string, account: TelegramAccount): ConnectKind | null {
+  const entry = findCode(code);
   // The first account to use a code keeps it, so nobody can swap theirs in before it is confirmed.
   if (!entry || (entry.account && entry.account.id !== account.id)) return null;
   entry.account = account;
