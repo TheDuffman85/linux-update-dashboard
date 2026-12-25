@@ -18,7 +18,7 @@ import { FullUpgradeToggle } from "../components/FullUpgradeToggle";
 import { RefreshButton } from "../components/RefreshButton";
 import { UpgradeMenuButton } from "../components/UpgradeMenuButton";
 import { FULL_SYSTEM_ACTIONS, SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
-import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, ServiceRestartIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
+import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
 import {
@@ -220,6 +220,11 @@ function SystemEntry({ system, upgrading, checking }: { system: System; upgradin
   const dotColor = getSystemStatusDotClass(updateState);
   const lifecycleBadge = getLifecycleBadge(system, t, { capitalized: true });
   const proxyJump = system.proxyJumpChain?.[0];
+  // One icon stands for both: its label says whether the system, services, or both need a restart.
+  const restartLabel = [
+    system.needsReboot === 1 && t("pages.dashboard.rebootRequired"),
+    (system.serviceRestartCount ?? 0) > 0 && t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount }),
+  ].filter(Boolean).join(", ");
   const hasCustomLinks = (system.customLinks?.length ?? 0) > 0;
 
   const sectionLinks = [
@@ -303,18 +308,8 @@ function SystemEntry({ system, upgrading, checking }: { system: System; upgradin
           {(system.packageIssueCount ?? 0) > 0 && (
             <Badge variant="danger" small>{t("pages.systemsList.pkgIssue")}</Badge>
           )}
-          {(system.serviceRestartCount ?? 0) > 0 && (
-            <span
-              role="img"
-              aria-label={t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}
-              className="text-amber-600 dark:text-amber-400"
-              title={t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}
-            >
-              <ServiceRestartIcon className="w-3.5 h-3.5" />
-            </span>
-          )}
-          {system.needsReboot === 1 && (
-            <span role="img" aria-label={t("pages.dashboard.rebootRequired")} className="text-amber-600 dark:text-amber-400" title={t("pages.dashboard.rebootRequired")}>
+          {restartLabel && (
+            <span role="img" aria-label={restartLabel} className="text-amber-600 dark:text-amber-400" title={restartLabel}>
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
