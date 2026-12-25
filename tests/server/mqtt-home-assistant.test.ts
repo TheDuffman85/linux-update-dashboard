@@ -611,10 +611,13 @@ describe("MQTT brokers and Home Assistant", () => {
     test("does not use the open connection for a cleanup with another password", async () => {
       broker = await addTestBroker({ password: "right" });
       broker.publish("ludash/old", "x", true);
-      addCleanup({ username: "ops", encryptedPassword: getEncryptor().encrypt("another") });
       addSystem();
       addDevice(addBroker({ username: "ops", encryptedPassword: getEncryptor().encrypt("right") }));
       await runtime.start();
+      await until(() => expect(broker.subscriptions()).toHaveLength(1));
+      // Only now, so that there is an open connection that could be used.
+      addCleanup({ username: "ops", encryptedPassword: getEncryptor().encrypt("another") });
+      runtime.requestSync();
       await until(() => expect(logger.warn).toHaveBeenCalledWith(
         "Could not remove old Home Assistant data from an MQTT broker yet", expect.anything()));
       expect(broker.subscriptions()).toHaveLength(1);
