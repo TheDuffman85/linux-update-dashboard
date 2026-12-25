@@ -74,7 +74,8 @@ describe("service restart integration", () => {
     expect(info?.services.find((service) => service.unit === "nginx.service")?.files).toContain("/usr/sbin/nginx");
     expect(info?.otherProcesses.map((process) => process.comm)).toContain("ludash-demo-dae");
     // lxc-ludash-demo matches the default skip list, so it is listed but not counted.
-    expect(system.serviceRestartCount).toBe(3);
+    // The daemon started outside a service counts by its name.
+    expect(system.serviceRestartCount).toBe(4);
   });
 
   integrationTest.each([

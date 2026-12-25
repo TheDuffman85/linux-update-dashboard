@@ -42,7 +42,7 @@ import { deriveLiveActivitySteps } from "../../client/lib/activity-steps";
 import { RestartServicesRequestError, checkUpdates, restartServices } from "../../server/services/update-service";
 import systemsRoutes from "../../server/routes/systems";
 import { createCredential } from "../../server/services/credential-service";
-import { isNeedrestartProblem, type ServiceRestartInfo } from "../../shared/service-restart";
+import { countServicesNeedingRestart, isNeedrestartProblem, type ServiceRestartInfo } from "../../shared/service-restart";
 
 const OS_SECTION = "===OS===\nNAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 12\"\nID=debian\n";
 
@@ -117,6 +117,40 @@ describe("service restart detection", () => {
     });
   });
 
+  test("keeps every program outside a service when one has many processes", () => {
+    const lines = Array.from({ length: 60 }, (_, index) => `PROCESS\t-\t${3000 + index}\tkvm\t/usr/bin/kvm`);
+    const result = parseServiceRestartSection(
+      ["INIT=systemd", "STATUS=ok", ...lines, "PROCESS\t-\t9000\tmydaemon\t/usr/lib/libssl.so.3"].join("\n"),
+    );
+
+    expect(result.otherProcesses).toHaveLength(50);
+    expect(result.otherProcesses).toContainEqual({ pid: 9000, comm: "mydaemon" });
+    expect(countServicesNeedingRestart(result, ["kvm"])).toBe(1);
+  });
+
+  test("skips processes that exited during the scan, but not ones hidden by hidepid", () => {
+    const proc = mkdtempSync(join(tmpdir(), "ludash-fake-proc-"));
+    try {
+      const classify = () => execFileSync(
+        "awk",
+        ["-v", "self=0", "-v", `proc=${proc}`, SERVICE_RESTART_CLASSIFIER_AWK],
+        { input: [812, 907].map((pid) => `/proc/${pid}/maps:7f00-7f01 r-xp 00000000 08:01 123 /usr/lib/libssl.so.3 (deleted)`).join("\n") },
+      ).toString().trim().split("\n").map((line) => line.split("\t").slice(0, 4).join(" "));
+
+      // hidepid: no name is readable, so a missing one says nothing.
+      expect(classify()).toEqual(["PROCESS - 812 ", "PROCESS - 907 "]);
+
+      for (const [pid, comm] of [[1, "systemd"], [907, "kvm"]] as const) {
+        mkdirSync(join(proc, String(pid)));
+        writeFileSync(join(proc, String(pid), "cgroup"), "0::/qemu.slice/100.scope\n");
+        writeFileSync(join(proc, String(pid), "comm"), `${comm}\n`);
+      }
+      expect(classify()).toEqual(["PROCESS - 907 kvm"]);
+    } finally {
+      rmSync(proc, { recursive: true, force: true });
+    }
+  });
+
   test("produces a script that sh can parse", () => {
     // The classifier is single-quoted in the script; a quote in it breaks everything.
     expect(SERVICE_RESTART_CLASSIFIER_AWK).not.toContain("'");
@@ -139,6 +173,11 @@ describe("service restart detection", () => {
         [905, "crond", "1:name=openrc:/crond\n0::/"],
         [906, "bash", "0::/user.slice/user-1000.slice/session-1.scope"],
         [907, "qemu", "0::/qemu.slice/100.scope"],
+        // systemd-udevd keeps its processes in cgroups below its unit.
+        [908, "systemd-udevd", "0::/system.slice/systemd-udevd.service/udev"],
+        // Containers a unit runs in its own cgroup.
+        [909, "nginx", "0::/system.slice/web.service/libpod-payload-abc"],
+        [910, "nginx", "0::/system.slice/demo.service/payload/system.slice/nginx.service"],
       ];
       for (const [pid, comm, cgroup] of processes) {
         mkdirSync(join(proc, String(pid)));
@@ -161,6 +200,7 @@ describe("service restart detection", () => {
         "SERVICE crond 905",
         "SESSION - 906",
         "PROCESS - 907",
+        "SERVICE systemd-udevd.service 908",
       ]);
     } finally {
       rmSync(proc, { recursive: true, force: true });

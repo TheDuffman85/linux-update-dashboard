@@ -41,8 +41,8 @@ import {
 import { getDistroEolWarningDays, isDistroEolDetectionEnabled } from "./settings-service";
 import {
   countServicesNeedingRestart,
-  normalizeServiceSkipPatterns,
   parseServiceRestartInfo,
+  parseServiceRestartSkipPatterns,
   resolveServiceSkipPatterns,
   type ServiceRestartInfo,
   type ServiceRestartScanProblem,
@@ -61,7 +61,7 @@ import {
   parseServiceRestartScan,
 } from "../ssh/system-info";
 
-export { parseServiceRestartInfo };
+export { parseServiceRestartInfo, parseServiceRestartSkipPatterns };
 
 export const MAX_PROXY_JUMP_DEPTH = 10;
 const DASHBOARD_UNGROUPED_SORT_ORDER_KEY = "dashboard_ungrouped_sort_order";
@@ -1539,17 +1539,6 @@ export function deleteSystem(systemId: number): void {
   db.delete(systems).where(eq(systems.id, systemId)).run();
   // A system added later may get its id.
   forgetSystemSecrets(systemId);
-}
-
-/** The system's own skip list, or null when it uses the defaults. */
-export function parseServiceRestartSkipPatterns(value: string | null | undefined): string[] | null {
-  if (!value) return null;
-  try {
-    const normalized = normalizeServiceSkipPatterns(JSON.parse(value));
-    return "patterns" in normalized ? normalized.patterns : null;
-  } catch {
-    return null;
-  }
 }
 
 /**

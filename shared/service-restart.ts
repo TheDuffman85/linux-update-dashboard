@@ -220,6 +220,17 @@ export function isServiceSkipped(unit: string, patterns: readonly string[]): boo
   return patterns.some((pattern) => matchesGlob(pattern, unit) || matchesGlob(pattern, bare));
 }
 
+/** Reads a system's own stored skip list, or null when it uses the defaults. */
+export function parseServiceRestartSkipPatterns(value: string | null | undefined): string[] | null {
+  if (!value) return null;
+  try {
+    const normalized = normalizeServiceSkipPatterns(JSON.parse(value));
+    return "patterns" in normalized ? normalized.patterns : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Reads a stored scan; returns null for missing or malformed data. */
 export function parseServiceRestartInfo(value: string | null | undefined): ServiceRestartInfo | null {
   if (!value) return null;
@@ -240,20 +251,19 @@ export function listRestartableServices(
 }
 
 /**
- * Names of affected programs on a host whose init system the scan does not know,
- * or cannot query, such as OpenWrt without root. Its daemons cannot be matched to
- * services, so the scan reports them all as processes outside one. On other
- * hosts those are VMs or manually started programs, which no service restart
- * fixes, so this returns none.
+ * Names of affected programs outside a service, such as VMs or manually started
+ * daemons. No service restart fixes them, but they still run replaced files, so
+ * each name counts once. On a host whose init system the scan does not know, or
+ * cannot query, such as OpenWrt without root, these are all of its daemons.
  * Names on the skip list or already listed as a service are left out.
  */
 export function listRestartableProcessNames(
   info: ServiceRestartInfo | null | undefined,
   patterns: readonly string[],
 ): string[] {
-  if (info?.init !== "other") return [];
+  if (!info) return [];
   const units = new Set(info.services.map((service) => service.unit.replace(/\.service$/, "")));
-  const names = new Set(info.otherProcesses.map((process) => process.comm || String(process.pid)));
+  const names = new Set((info.otherProcesses ?? []).map((process) => process.comm || String(process.pid)));
   return [...names].filter((name) => !units.has(name) && !isServiceSkipped(name, patterns)).sort();
 }
 

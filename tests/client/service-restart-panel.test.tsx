@@ -75,13 +75,15 @@ describe("ServiceRestartPanel", () => {
 });
 
 describe("getServiceRestartPanelSeverity", () => {
-  test("warns about processes outside a service only without systemd or OpenRC", () => {
+  test("warns about processes outside a service unless they are on the skip list", () => {
     const otherProcesses = [{ pid: 1400, comm: "dnsmasq" }];
     const severity = (info: ServiceRestartInfo, serviceRestartSkipPatterns: string[] | null = null) =>
       getServiceRestartPanelSeverity({ serviceRestartInfo: info, serviceRestartSkipPatterns });
     expect(severity({ ...empty, init: "other", otherProcesses })).toBe("warning");
     expect(severity({ ...empty, init: "other", otherProcesses }, ["dnsmasq"])).toBe("info");
-    expect(severity({ ...empty, otherProcesses })).toBe("info");
+    expect(severity({ ...empty, otherProcesses })).toBe("warning");
+    expect(severity({ ...empty, otherProcesses }, ["dnsmasq"])).toBe("info");
+    expect(severity({ ...empty, managerNeedsReexec: true })).toBe("info");
   });
 });
 
@@ -94,9 +96,9 @@ describe("getServiceRestartPanelSignature", () => {
     expect(signature(service("nginx", 10, 11), service("cron", 5))).toBe(signature(service("cron", 5), service("nginx", 42, 10)));
   });
 
-  test("changes for another affected program on a host without systemd or OpenRC", () => {
+  test("changes for another affected program outside a service", () => {
     const other = (...names: string[]) => getServiceRestartPanelSignature({
-      ...empty, init: "other", otherProcesses: names.map((comm, index) => ({ pid: 100 + index, comm })),
+      ...empty, otherProcesses: names.map((comm, index) => ({ pid: 100 + index, comm })),
     });
     expect(other("odhcpd", "dnsmasq")).toBe(other("dnsmasq", "odhcpd", "odhcpd"));
     expect(other("odhcpd", "dnsmasq")).not.toBe(other("dnsmasq"));

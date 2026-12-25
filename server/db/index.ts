@@ -19,6 +19,12 @@ import {
   type CustomPackageManagerConfigDefinition,
 } from "../package-manager-configs";
 import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
+import {
+  countServicesNeedingRestart,
+  parseServiceRestartInfo,
+  parseServiceRestartSkipPatterns,
+  resolveServiceSkipPatterns,
+} from "../../shared/service-restart";
 
 type SqliteClient = BetterSqlite3.Database;
 
@@ -1182,6 +1188,7 @@ export function initDatabase(
   migrateLegacyEmailNotificationConfigs(_db);
   migrateLegacyCredentials(_db);
   _db.transaction((tx) => syncSystemCredentialUsernames(tx));
+  recountServiceRestarts(_db);
 
   migrateOidcUnmatchedRole(_db);
   migrateOidcEndSessionDefault(_db);
@@ -1206,6 +1213,30 @@ export function initDatabase(
   migrateNotificationUpdateDedupeState(_db);
 
   return _db;
+}
+
+/**
+ * Counts the stored service-restart scans again on every start. What counts can
+ * change with a release, and a restored backup may come from an older one; the
+ * system page counts for itself, so an old number would contradict it.
+ */
+function recountServiceRestarts(db: BetterSQLite3Database<typeof schema>): void {
+  const rows = db.select({
+    id: schema.systems.id,
+    info: schema.systems.serviceRestartInfo,
+    skipPatterns: schema.systems.serviceRestartSkipPatterns,
+    count: schema.systems.serviceRestartCount,
+  }).from(schema.systems).all();
+  for (const row of rows) {
+    const info = parseServiceRestartInfo(row.info);
+    if (!info) continue;
+    const count = countServicesNeedingRestart(
+      info,
+      resolveServiceSkipPatterns(parseServiceRestartSkipPatterns(row.skipPatterns)),
+    );
+    if (count === row.count) continue;
+    db.update(schema.systems).set({ serviceRestartCount: count }).where(eq(schema.systems.id, row.id)).run();
+  }
 }
 
 /**

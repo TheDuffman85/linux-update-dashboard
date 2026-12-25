@@ -94,8 +94,8 @@ describe("OpenWrt integration", () => {
     // The demo service's instance is a shell; its child runs the replaced file.
     expect(info.services[0].processes).toEqual([{ pid: expect.any(Number), comm: "sleep" }]);
     expect(info.otherProcesses.map((process) => process.comm)).toEqual(["sleep"]);
-    // "network" is on the default skip list, and the orphan is not a service.
-    expect(system.serviceRestartCount).toBe(2);
+    // "network" is on the default skip list; the orphan counts by its name.
+    expect(system.serviceRestartCount).toBe(3);
 
     const result = await restartServices(systemId, ["ludash-demo", "uhttpd"]);
     expect(result).toMatchObject({ status: "success", restarted: ["ludash-demo", "uhttpd"], failed: [] });
@@ -104,7 +104,8 @@ describe("OpenWrt integration", () => {
     const remaining = systemService.parseServiceRestartInfo(after.serviceRestartInfo)!;
     expect(remaining.stale).toBeUndefined();
     expect(remaining.services.map((service) => service.unit)).toEqual(["network"]);
-    expect(after.serviceRestartCount).toBe(0);
+    // Restarting services leaves the orphan running.
+    expect(after.serviceRestartCount).toBe(1);
   });
 
   integrationTest("keeps a stopped service stopped", async () => {

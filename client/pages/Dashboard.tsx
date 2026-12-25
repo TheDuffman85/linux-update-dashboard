@@ -18,7 +18,7 @@ import { FullUpgradeToggle } from "../components/FullUpgradeToggle";
 import { RefreshButton } from "../components/RefreshButton";
 import { UpgradeMenuButton } from "../components/UpgradeMenuButton";
 import { FULL_SYSTEM_ACTIONS, SystemActionModals, type SystemAction } from "../components/systems/SystemActions";
-import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
+import { ActivityIcon, AvailableUpdatesIcon, InstalledPackagesIcon, ServiceRestartIcon, SYSTEM_SECTION_IDS } from "../components/SystemSectionIcons";
 import { CustomLinksMenu } from "../components/systems/CustomLinksMenu";
 import { useDashboardLinkLookup, useDashboardStats, useDashboardSystems } from "../lib/dashboard";
 import {
@@ -304,7 +304,14 @@ function SystemEntry({ system, upgrading, checking }: { system: System; upgradin
             <Badge variant="danger" small>{t("pages.systemsList.pkgIssue")}</Badge>
           )}
           {(system.serviceRestartCount ?? 0) > 0 && (
-            <Badge variant="warning" small>{t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}</Badge>
+            <span
+              role="img"
+              aria-label={t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}
+              className="text-amber-600 dark:text-amber-400"
+              title={t("pages.dashboard.countServicesToRestart", { count: system.serviceRestartCount })}
+            >
+              <ServiceRestartIcon className="w-3.5 h-3.5" />
+            </span>
           )}
           {system.needsReboot === 1 && (
             <span role="img" aria-label={t("pages.dashboard.rebootRequired")} className="text-amber-600 dark:text-amber-400" title={t("pages.dashboard.rebootRequired")}>

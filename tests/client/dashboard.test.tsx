@@ -435,6 +435,22 @@ describe("Dashboard", () => {
     expect(getOpeningButtonTag(html, "Total Systems")).toContain('type="button"');
   });
 
+  test("marks service restarts and reboots with an icon each on the system card", () => {
+    const base: System = mockUseDashboardSystems().data[0];
+    const render = (system: Partial<System>) => {
+      mockUseDashboardSystems.mockReturnValue({ data: [{ ...base, ...system }], dataUpdatedAt: Date.now() });
+      return renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    };
+    const restart = 'role="img" aria-label="Service restart: 3"';
+    const reboot = 'role="img" aria-label="Reboot required"';
+
+    const both = render({ serviceRestartCount: 3, needsReboot: 1 });
+    expect(both).toContain(restart);
+    expect(both).toContain(reboot);
+    expect(render({ serviceRestartCount: 3, needsReboot: 0 })).not.toContain(reboot);
+    expect(render({ serviceRestartCount: 0, needsReboot: 1 })).not.toContain('aria-label="Service restart');
+  });
+
   test("links system cards directly to the detail page sections", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
