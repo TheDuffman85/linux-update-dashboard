@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import QRCode from "qrcode";
 import { THEME_PREFERENCES, type UserPreferences } from "../../shared/user-preferences";
 import { resolveThemePreference } from "../hooks/useTheme";
@@ -1765,12 +1765,6 @@ export default function Settings() {
 
       {activeTab === "integrations" && isAdmin && (
         <TabPanel idPrefix="settings" id="integrations">
-          <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-            {t("pages.settings.integrationsHelp")}{" "}
-            <Link to="/notifications" className="text-blue-600 dark:text-blue-400 hover:underline">
-              {t("components.telegram.bot.openNotifications")}
-            </Link>
-          </p>
           <TelegramBotSettings />
           <MqttIntegrationSettings />
         </TabPanel>

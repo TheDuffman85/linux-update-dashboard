@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "API टोकन बनाया गया",
   "pages.settings.apiTokenRevoked": "API टोकन रद्द किया गया",
   "pages.settings.integrations": "एकीकरण",
-  "pages.settings.integrationsHelp": "यहाँ वे कनेक्शन सेट करें जिनसे Telegram या Home Assistant डैशबोर्ड को नियंत्रित भी कर सकते हैं। कौन से संदेश कब भेजे जाएँ, यह सूचनाओं में तय होता है। ईमेल, Gotify, ntfy और वेबहुक केवल संदेश पाते हैं, इसलिए उनका सब कुछ वहीं सेट होता है।",
   "pages.settings.apiTokens": "API टोकन",
   "pages.settings.areYouSureYouWantToRemoveThis": "क्या आप वाकई यह पासकी हटाना चाहते हैं? आप इसे साइन इन के लिए अब इस्तेमाल नहीं कर पाएंगे.",
   "pages.settings.areYouSureYouWantToRevokeThis": "क्या आप वाकई यह API टोकन रद्द करना चाहते हैं? इसका उपयोग कर रही सभी integrations काम करना बंद कर देंगी.",

@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "API-токен создан",
   "pages.settings.apiTokenRevoked": "API-токен отозван",
   "pages.settings.integrations": "Интеграции",
-  "pages.settings.integrationsHelp": "Здесь настраиваются подключения, через которые Telegram или Home Assistant могут также управлять панелью. Какие сообщения и когда отправлять, задаётся в разделе уведомлений. Эл. почта, Gotify, ntfy и вебхуки только получают сообщения, поэтому полностью настраиваются там.",
   "pages.settings.apiTokens": "API-токены",
   "pages.settings.areYouSureYouWantToRemoveThis": "Вы уверены, что хотите удалить этот passkey? Вы больше не сможете использовать его для входа.",
   "pages.settings.areYouSureYouWantToRevokeThis": "Вы уверены, что хотите отозвать этот API-токен? Все интеграции, использующие его, перестанут работать.",

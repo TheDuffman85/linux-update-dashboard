@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "تم إنشاء رمز API",
   "pages.settings.apiTokenRevoked": "تم إلغاء رمز API",
   "pages.settings.integrations": "التكاملات",
-  "pages.settings.integrationsHelp": "أعدّ هنا الاتصالات التي يمكن لـ Telegram أو Home Assistant استخدامها أيضًا للتحكم في لوحة المعلومات. أما الرسائل التي تُرسل ومواعيدها فتُضبط ضمن الإشعارات. البريد الإلكتروني وGotify وntfy وWebhook تستقبل الرسائل فقط، لذلك تُعدّ بالكامل هناك.",
   "pages.settings.apiTokens": "رموز API",
   "pages.settings.areYouSureYouWantToRemoveThis": "هل أنت متأكد أنك تريد إزالة مفتاح المرور هذا؟ لن تتمكن من استخدامه لتسجيل الدخول.",
   "pages.settings.areYouSureYouWantToRevokeThis": "هل أنت متأكد أنك تريد إلغاء رمز API هذا؟ ستتوقف أي تكاملات تستخدمه عن العمل.",

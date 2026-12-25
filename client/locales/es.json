@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "Token de API creado",
   "pages.settings.apiTokenRevoked": "Token de API revocado",
   "pages.settings.integrations": "Integraciones",
-  "pages.settings.integrationsHelp": "Configura aquí las conexiones con las que Telegram o Home Assistant también pueden controlar el panel. Qué mensajes se envían y cuándo se configura en Notificaciones. El correo, Gotify, ntfy y los webhooks solo reciben mensajes, así que se configuran por completo allí.",
   "pages.settings.apiTokens": "Tokens de API",
   "pages.settings.areYouSureYouWantToRemoveThis": "¿Seguro que quieres eliminar esta passkey? Ya no podrás usarla para iniciar sesión.",
   "pages.settings.areYouSureYouWantToRevokeThis": "¿Seguro que quieres revocar este token de API? Cualquier integración que lo use dejará de funcionar.",

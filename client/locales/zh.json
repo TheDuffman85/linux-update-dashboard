@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "API 令牌已创建",
   "pages.settings.apiTokenRevoked": "API 令牌已撤销",
   "pages.settings.integrations": "集成",
-  "pages.settings.integrationsHelp": "在此设置 Telegram 或 Home Assistant 也可用来控制仪表板的连接。发送哪些消息以及何时发送，在“通知”中设置。电子邮件、Gotify、ntfy 和 Webhook 只接收消息，因此全部在那里设置。",
   "pages.settings.apiTokens": "API 令牌",
   "pages.settings.areYouSureYouWantToRemoveThis": "确定要移除此 passkey 吗？你将无法再使用它登录。",
   "pages.settings.areYouSureYouWantToRevokeThis": "确定要撤销此 API 令牌吗？任何使用它的集成都将停止工作。",

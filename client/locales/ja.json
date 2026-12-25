@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "API トークンを作成しました",
   "pages.settings.apiTokenRevoked": "API トークンを取り消しました",
   "pages.settings.integrations": "連携",
-  "pages.settings.integrationsHelp": "Telegram や Home Assistant からダッシュボードを操作することもできる接続を、ここで設定します。どのメッセージをいつ送るかは「通知」で設定します。メール、Gotify、ntfy、Webhook はメッセージを受け取るだけなので、すべてそちらで設定します。",
   "pages.settings.apiTokens": "API トークン",
   "pages.settings.areYouSureYouWantToRemoveThis": "このパスキーを削除しますか? これを使ってサインインできなくなります。",
   "pages.settings.areYouSureYouWantToRevokeThis": "この API トークンを取り消しますか? 使用中の連携は動作しなくなります。",

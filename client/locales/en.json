@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "API Token Created",
   "pages.settings.apiTokenRevoked": "API token revoked",
   "pages.settings.integrations": "Integrations",
-  "pages.settings.integrationsHelp": "Set up connections here that Telegram or Home Assistant can also use to control the dashboard. Which messages are sent, and when, is set up under Notifications. Email, Gotify, ntfy, and webhooks only receive messages, so everything about them is there.",
   "pages.settings.apiTokens": "API Tokens",
   "pages.settings.areYouSureYouWantToRemoveThis": "Are you sure you want to remove this passkey? You will no longer be able to use it to sign in.",
   "pages.settings.areYouSureYouWantToRevokeThis": "Are you sure you want to revoke this API token? Any integrations using it will stop working.",

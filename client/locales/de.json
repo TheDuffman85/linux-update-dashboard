@@ -1161,7 +1161,6 @@
   "pages.settings.apiTokenCreated": "API-Token erstellt",
   "pages.settings.apiTokenRevoked": "API-Token widerrufen",
   "pages.settings.integrations": "Integrationen",
-  "pages.settings.integrationsHelp": "Hier richtest du Verbindungen ein, über die Telegram oder Home Assistant das Dashboard auch steuern können. Welche Nachrichten wann gesendet werden, legst du unter Benachrichtigungen fest. E-Mail, Gotify, ntfy und Webhooks empfangen nur Nachrichten und werden deshalb vollständig dort eingerichtet.",
   "pages.settings.apiTokens": "API-Tokens",
   "pages.settings.areYouSureYouWantToRemoveThis": "Möchtest du diesen Passkey wirklich entfernen? Du kannst ihn danach nicht mehr zum Anmelden verwenden.",
   "pages.settings.areYouSureYouWantToRevokeThis": "Möchtest du dieses API-Token wirklich widerrufen? Alle Integrationen, die es verwenden, funktionieren dann nicht mehr.",
