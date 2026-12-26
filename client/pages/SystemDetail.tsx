@@ -3,6 +3,7 @@ import { useParams, useNavigate, useLocation } from "react-router";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
+import { UncheckedManagersBadge } from "../components/systems/UncheckedManagersBadge";
 import { Badge } from "../components/Badge";
 import { BannerContent, BannerStack, type StackedBanner } from "../components/BannerStack";
 import { CopyableCodeBlock } from "../components/CopyableCodeBlock";
@@ -463,7 +464,7 @@ export function AvailableUpdatesSection({
 }: {
   system: Pick<
     System,
-    "securityCount" | "keptBackCount" | "cacheTimestamp" | "isStale"
+    "securityCount" | "keptBackCount" | "cacheTimestamp" | "pkgManagerCheckedAt" | "isStale"
   >;
   updates: CachedUpdate[];
   search: string;
@@ -510,9 +511,10 @@ export function AvailableUpdatesSection({
               })}
             </Badge>
           )}
+          <UncheckedManagersBadge system={system} />
         </h2>
         {system.cacheTimestamp && (
-          <AgoLabel timestamp={system.cacheTimestamp} stale={system.isStale} />
+          <AgoLabel timestamp={system.cacheTimestamp} managers={system.pkgManagerCheckedAt} stale={system.isStale} />
         )}
       </div>
       <div className="p-4 border-b border-border space-y-2">

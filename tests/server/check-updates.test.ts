@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { randomBytes } from "crypto";
 import { eq } from "drizzle-orm";
 import { mkdtempSync, rmSync } from "fs";
@@ -6,11 +6,14 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { credentials, hiddenUpdates, installedPackageCache, systems, updateCache, updateHistory } from "../../server/db/schema";
+import dashboardRoutes from "../../server/routes/dashboard";
 import { initEncryptor, getEncryptor } from "../../server/security";
 import { initSSHManager } from "../../server/ssh/connection";
-import { checkUpdates } from "../../server/services/update-service";
+import { applyAutoremove, checkUpdates, getLatestCompletedCheck } from "../../server/services/update-service";
+import { replaceInstalledPackagesForManager } from "../../server/services/installed-package-service";
 import { getVisibleCachedUpdates, getVisibleUpdateSummary } from "../../server/services/hidden-update-service";
-import { createSystem } from "../../server/services/system-service";
+import { areResultsStale, isCacheStale } from "../../server/services/cache-service";
+import { createSystem, updateSystem, updateSystemPackageManagers } from "../../server/services/system-service";
 import { SYSTEM_INFO_CMD } from "../../server/ssh/system-info";
 import {
   buildOperationKey,
@@ -19,11 +22,12 @@ import {
   resolveRuntimeSteps,
   setSystemOverrides,
 } from "../../server/services/script-service";
+import * as scriptService from "../../server/services/script-service";
 import { APK_READ_WORLD_COMMAND } from "../../server/ssh/parsers/apk";
 import { createCredential } from "../../server/services/credential-service";
 import type { RunCommandOptions } from "../../server/ssh/connection";
 import { APK_FAILED_SIMULATION, APK_PINNED_LIST, APK_PINNED_WORLD } from "../fixtures/apk-pins";
-import { invalidateCache } from "../../server/services/cache-service";
+import { getPkgManagerChecks, invalidateCache } from "../../server/services/cache-service";
 import * as outputStream from "../../server/services/output-stream";
 import { validateSelectedPackageUpgradeRequest } from "../../server/services/update-service";
 import {
@@ -71,6 +75,7 @@ describe("checkUpdates", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     closeDatabase();
     rmSync(tempDir, { recursive: true, force: true });
   });
@@ -858,6 +863,314 @@ describe("checkUpdates", () => {
         status: "failed",
       },
     ]);
+  });
+
+  describe("limited to some package managers", () => {
+    function mockHost() {
+      const host = { snapFails: false, apt: "curl/stable 8.0 amd64 [upgradable from: 7.0]\n", commands: [] as string[], onSystemInfo: () => {}, onSnap: () => {} };
+      const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+      (sshManager as any).connect = async () => ({});
+      (sshManager as any).disconnect = () => {};
+      (sshManager as any).runPersistentCommand = async () => ({ stdout: "removed", stderr: "", exitCode: 0 });
+      (sshManager as any).runCommand = async (_conn: unknown, command: string) => {
+        host.commands.push(command);
+        // Checks of the same system never start in the millisecond the last one ended in.
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        if (command === SYSTEM_INFO_CMD) {
+          host.onSystemInfo();
+          return { stdout: SYSTEM_INFO_OUTPUT, stderr: "", exitCode: 0 };
+        }
+        if (command.includes("apt list --upgradable")) return { stdout: host.apt, stderr: "", exitCode: 0 };
+        if (command.includes("snap refresh --list")) {
+          host.onSnap();
+          return host.snapFails
+            ? { stdout: "", stderr: "cannot communicate with snapd\n", exitCode: 1 }
+            : { stdout: "Name  Version  Rev  Size  Publisher  Notes\nfirefox  130  1  1MB  mozilla  -\n", stderr: "", exitCode: 0 };
+        }
+        return { stdout: "", stderr: "", exitCode: 0 };
+      };
+      return host;
+    }
+    const cachedNames = (systemId: number) =>
+      getVisibleCachedUpdates(systemId).map((entry) => `${entry.pkgManager}:${entry.packageName}`).toSorted();
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+    test("keeps the updates of the others and records when each was checked", async () => {
+      const systemId = createAptAndSnapSystem();
+      const host = mockHost();
+      await checkUpdates(systemId);
+      expect(cachedNames(systemId)).toEqual(["apt:curl", "snap:firefox"]);
+      const before = getPkgManagerChecks(systemId)!;
+      expect(Object.keys(before)).toEqual(["apt", "snap"]);
+
+      await pause();
+      host.apt = "";
+      host.commands = [];
+      expect(await checkUpdates(systemId, { onlyPkgManagers: ["apt", "gone"] })).toEqual([]);
+      expect(host.commands.some((command) => command.includes("snap"))).toBe(false);
+      expect(cachedNames(systemId)).toEqual(["snap:firefox"]);
+      const after = getPkgManagerChecks(systemId)!;
+      expect(after.snap).toEqual(before.snap);
+      expect(after.apt.checkedAt > before.apt.checkedAt).toBe(true);
+      const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all().at(-1);
+      expect(history).toMatchObject({ action: "check", pkgManager: "apt", status: "success", packageCount: 0 });
+    });
+
+    test("does not hide what failed in the last check of the others", async () => {
+      const systemId = createAptAndSnapSystem();
+      const host = mockHost();
+      host.snapFails = true;
+      await checkUpdates(systemId);
+      await pause();
+      await checkUpdates(systemId, { onlyPkgManagers: ["apt"] });
+      expect(getLatestCompletedCheck(systemId)).toMatchObject({
+        status: "warning", error: expect.stringContaining("[snap] cannot communicate with snapd"),
+      });
+
+      host.snapFails = false;
+      await pause();
+      await checkUpdates(systemId, { onlyPkgManagers: ["snap"] });
+      expect(getLatestCompletedCheck(systemId)).toMatchObject({ status: "success", error: null });
+    });
+
+    test.each([true, false])("reports what fails when it checks again after an autoremove (checked before: %s)", async (checkedBefore) => {
+      const systemId = createAptAndSnapSystem();
+      const host = mockHost();
+      host.apt = "";
+      if (checkedBefore) await checkUpdates(systemId);
+      await pause();
+      host.snapFails = true;
+      expect(await applyAutoremove(systemId)).toMatchObject({ success: true });
+      const failed = { status: "warning", error: expect.stringContaining("[snap] cannot communicate with snapd") };
+      expect(getLatestCompletedCheck(systemId)).toMatchObject(failed);
+      expect((await (await dashboardRoutes.request("/stats")).json()).stats).toMatchObject({ upToDate: 0, checkIssues: 1 });
+
+      // The same error again is not listed twice.
+      await checkUpdates(systemId);
+      await pause();
+      await applyAutoremove(systemId);
+      expect(getLatestCompletedCheck(systemId)!.error!.split("cannot communicate")).toHaveLength(2);
+
+      host.snapFails = false;
+      await checkUpdates(systemId);
+      expect(getLatestCompletedCheck(systemId)).toMatchObject({ status: "success", error: null });
+    });
+
+    test("does not mark a package manager as checked that has no update check", async () => {
+      const systemId = createAptSystem();
+      createCustomPackageManager({ name: "release-tool", label: "release-tool" });
+      getDb().update(systems).set({ detectedPkgManagers: '["apt","release-tool"]' }).where(eq(systems.id, systemId)).run();
+      const host = mockHost();
+      host.apt = "";
+      await checkUpdates(systemId);
+      expect(Object.keys(getPkgManagerChecks(systemId))).toEqual(["apt"]);
+      expect((await (await dashboardRoutes.request("/stats")).json()).stats.upToDate).toBe(0);
+      const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all().at(-1);
+      expect(history?.output).toContain("No update check is set up for release-tool");
+      // Checking again would find nothing out about it, so schedules do not connect each time they run.
+      expect(isCacheStale(systemId)).toBe(false);
+      expect(areResultsStale(systemId, 12, ["release-tool"])).toBe(false);
+
+      createScript({
+        name: "Check release-tool", type: "package_manager", operation: "check_updates", pkgManager: "release-tool", isDefault: true,
+        steps: [{ label: "Check release-tool", command: "release-tool-check" }],
+        parserConfig: { updateRegex: "^LUDASH_UPDATE\\s+(?<packageName>\\S+)\\s+(?<newVersion>\\S+)$" },
+      });
+      expect(isCacheStale(systemId)).toBe(true);
+      await checkUpdates(systemId);
+      expect(Object.keys(getPkgManagerChecks(systemId))).toEqual(["apt", "release-tool"]);
+      expect(isCacheStale(systemId)).toBe(false);
+      expect((await (await dashboardRoutes.request("/stats")).json()).stats.upToDate).toBe(1);
+    });
+
+    test("changes nothing when the system has none of them", async () => {
+      const systemId = createAptAndSnapSystem();
+      mockHost();
+      await checkUpdates(systemId);
+      const before = getPkgManagerChecks(systemId);
+      await checkUpdates(systemId, { onlyPkgManagers: ["docker"] });
+      expect(cachedNames(systemId)).toEqual(["apt:curl", "snap:firefox"]);
+      expect(getPkgManagerChecks(systemId)).toEqual(before);
+      expect(before).toHaveProperty("snap");
+      const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all().at(-1);
+      expect(history?.output).toContain("None of the selected package managers (docker) is active");
+    });
+
+    /** Answers detection as a host that has only these package managers. */
+    function detectOnly(names: string[]) {
+      return vi.spyOn(scriptService, "detectPackageManagersWithScripts").mockResolvedValue({ detected: names, unanswered: [] });
+    }
+    const move = (systemId: number, hostname: string, extra: object = {}) => {
+      const { credentialId, name, port } = getSystem(systemId)!;
+      updateSystem(systemId, { name, port, hostname, credentialId: credentialId!, hostKeyVerificationEnabled: false, ...extra });
+    };
+
+    test("keeps nothing of the host that the system pointed at before", async () => {
+      const systemId = createAptAndSnapSystem();
+      const behind = getDb().insert(systems).values({
+        name: "Behind", hostname: "behind.local", username: "root", proxyJumpSystemId: systemId, detectedPkgManagers: '["apt"]',
+      }).returning({ id: systems.id }).get().id;
+      getDb().insert(updateCache).values({ systemId: behind, pkgManager: "apt", packageName: "old", newVersion: "2" }).run();
+      mockHost();
+      await checkUpdates(systemId);
+      replaceInstalledPackagesForManager(systemId, "apt", [
+        { pkgManager: "apt", packageName: "curl", currentVersion: "7", architecture: "amd64", repository: null },
+      ]);
+
+      // The form can bring the detection of the new host, so the next check detects nothing.
+      move(systemId, "127.0.0.2", { detectedPkgManagers: ["apt", "snap"] });
+      expect(cachedNames(systemId)).toEqual([]);
+      expect(cachedNames(behind)).toEqual([]);
+      expect(getPkgManagerChecks(systemId)).toEqual({});
+      expect(getDb().select().from(installedPackageCache).where(eq(installedPackageCache.systemId, systemId)).all()).toEqual([]);
+
+      detectOnly(["apt", "snap"]);
+      await checkUpdates(systemId, { onlyPkgManagers: ["snap"] });
+      expect(cachedNames(systemId)).toEqual(["snap:firefox"]);
+    });
+
+    test("discards what a check finds on a host that the system no longer points at", async () => {
+      const systemId = createAptAndSnapSystem();
+      const host = mockHost();
+      host.onSnap = () => move(systemId, "127.0.0.2");
+      expect(await checkUpdates(systemId)).toEqual([]);
+      expect(cachedNames(systemId)).toEqual([]);
+      expect(getPkgManagerChecks(systemId)).toEqual({});
+      expect(getLatestCompletedCheck(systemId)).toMatchObject({
+        status: "failed", error: "The system now points at another host, so the results were discarded.",
+      });
+    });
+
+    test.each(["before", "during"])("does not store the package managers of the old host when the system moves %s detection", async (when) => {
+      const systemId = createAptSystem();
+      getDb().update(systems).set({ pkgManagersDetectionStale: 1 }).where(eq(systems.id, systemId)).run();
+      const host = mockHost();
+      const detection = detectOnly(["snap"]);
+      if (when === "before") host.onSystemInfo = () => move(systemId, "127.0.0.2");
+      else detection.mockImplementation(async () => {
+        move(systemId, "127.0.0.2");
+        return { detected: ["snap"], unanswered: [] };
+      });
+
+      expect(await checkUpdates(systemId)).toEqual([]);
+      expect(detection).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+      expect(getSystem(systemId)).toMatchObject({
+        hostname: "127.0.0.2", detectedPkgManagers: '["apt"]', pkgManagersDetectionStale: 1, pkgManagersFromOldTarget: 1,
+      });
+      expect(host.commands.some((command) => command.includes("snap refresh"))).toBe(false);
+      expect(getPkgManagerChecks(systemId)).toEqual({});
+      expect(getLatestCompletedCheck(systemId)).toMatchObject({
+        status: "failed", error: "The system now points at another host, so the results were discarded.",
+      });
+    });
+
+    test.each([false, true])("stores nothing of a package manager that is turned off meanwhile (its check fails: %s)", async (snapFails) => {
+      const systemId = createAptAndSnapSystem();
+      const host = mockHost();
+      host.snapFails = snapFails;
+      host.onSnap = () => updateSystemPackageManagers(systemId, { disabledPkgManagers: ["snap"] });
+      expect((await checkUpdates(systemId)).map((update) => update.pkgManager)).toEqual(["apt"]);
+      expect(cachedNames(systemId)).toEqual(["apt:curl"]);
+      expect(Object.keys(getPkgManagerChecks(systemId))).toEqual(["apt"]);
+      expect(getLatestCompletedCheck(systemId)).toMatchObject({ status: "success", error: null });
+
+      // Turned on again, it is still to be checked.
+      updateSystemPackageManagers(systemId, { disabledPkgManagers: [] });
+      expect(isCacheStale(systemId)).toBe(true);
+    });
+
+    test("does not check a package manager that is turned off before its turn", async () => {
+      const systemId = createAptAndSnapSystem();
+      const host = mockHost();
+      host.onSystemInfo = () => updateSystemPackageManagers(systemId, { disabledPkgManagers: ["snap"] });
+      await checkUpdates(systemId);
+      expect(host.commands.some((command) => command.includes("snap refresh"))).toBe(false);
+      expect(Object.keys(getPkgManagerChecks(systemId))).toEqual(["apt"]);
+    });
+
+    test("finishes when the only package manager it checks is turned off meanwhile", async () => {
+      const systemId = createAptAndSnapSystem();
+      const host = mockHost();
+      await checkUpdates(systemId);
+      const { apt } = getPkgManagerChecks(systemId);
+      host.onSnap = () => updateSystemPackageManagers(systemId, { disabledPkgManagers: ["snap"] });
+      expect(await checkUpdates(systemId, { onlyPkgManagers: ["snap"] })).toEqual([]);
+      expect(cachedNames(systemId)).toEqual(["apt:curl"]);
+      expect(getPkgManagerChecks(systemId)).toEqual({ apt });
+      const history = getDb().select().from(updateHistory).where(eq(updateHistory.systemId, systemId)).all().at(-1);
+      expect(history).toMatchObject({ pkgManager: "snap", status: "success", packageCount: 0 });
+    });
+
+    test("keeps the updates of the others when it detects another package manager", async () => {
+      const systemId = createAptSystem();
+      mockHost();
+      await checkUpdates(systemId);
+      const { apt } = getPkgManagerChecks(systemId);
+      getDb().update(systems).set({ pkgManagersDetectionStale: 1 }).where(eq(systems.id, systemId)).run();
+      detectOnly(["apt", "snap"]);
+      await checkUpdates(systemId, { onlyPkgManagers: ["snap"] });
+      expect(cachedNames(systemId)).toEqual(["apt:curl", "snap:firefox"]);
+      expect(getPkgManagerChecks(systemId).apt).toEqual(apt);
+
+      // One that is gone takes its updates with it.
+      getDb().update(systems).set({ pkgManagersDetectionStale: 1 }).where(eq(systems.id, systemId)).run();
+      detectOnly(["snap"]);
+      await checkUpdates(systemId, { onlyPkgManagers: ["snap"] });
+      expect(cachedNames(systemId)).toEqual(["snap:firefox"]);
+    });
+
+    test("does not make package managers look checked that it only detected", async () => {
+      const systemId = createAptSystem();
+      getDb().update(systems).set({ pkgManager: null, detectedPkgManagers: null }).where(eq(systems.id, systemId)).run();
+      mockHost();
+      detectOnly(["apt", "snap"]);
+      await checkUpdates(systemId, { onlyPkgManagers: ["docker"] });
+      expect(getSystem(systemId)?.lastSeenAt).toBeTruthy();
+      expect(areResultsStale(systemId, 12)).toBe(true);
+      expect(areResultsStale(systemId, 12, ["apt"])).toBe(true);
+      const stats = async () => (await (await dashboardRoutes.request("/stats")).json()).stats;
+      expect(await stats()).toMatchObject({ total: 1, upToDate: 0 });
+      // Docker is not there, so its schedule does not connect again right away.
+      expect(areResultsStale(systemId, 12, ["docker"])).toBe(false);
+
+      await checkUpdates(systemId, { onlyPkgManagers: ["apt"] });
+      expect(areResultsStale(systemId, 12, ["apt"])).toBe(false);
+      expect(isCacheStale(systemId)).toBe(true);
+      await checkUpdates(systemId, { onlyPkgManagers: ["snap"] });
+      expect(isCacheStale(systemId)).toBe(false);
+    });
+
+    test("only loses the updates of a package manager that is turned off", async () => {
+      const systemId = createAptAndSnapSystem();
+      mockHost();
+      await checkUpdates(systemId);
+      updateSystemPackageManagers(systemId, { disabledPkgManagers: ["snap"] });
+      expect(cachedNames(systemId)).toEqual(["apt:curl"]);
+      expect(isCacheStale(systemId)).toBe(false);
+      updateSystemPackageManagers(systemId, { disabledPkgManagers: [] });
+      expect(cachedNames(systemId)).toEqual(["apt:curl"]);
+      expect(isCacheStale(systemId)).toBe(true);
+
+      // APT leaves out the packages of deb-get, so it has to be checked again without it.
+      getDb().update(systems).set({ detectedPkgManagers: '["apt","deb-get"]' }).where(eq(systems.id, systemId)).run();
+      updateSystemPackageManagers(systemId, { disabledPkgManagers: ["deb-get"] });
+      expect(getPkgManagerChecks(systemId)).toEqual({});
+    });
+
+    test("leaves out apt updates of apps that deb-get owns", async () => {
+      const systemId = createAptSystem();
+      getDb().update(systems).set({ detectedPkgManagers: '["apt","deb-get"]' }).where(eq(systems.id, systemId)).run();
+      const cache = (pkgManager: string, packageName: string) =>
+        getDb().insert(updateCache).values({ systemId, pkgManager, packageName, newVersion: "2" }).run();
+      cache("deb-get", "obsidian");
+      replaceInstalledPackagesForManager(systemId, "deb-get", [
+        { pkgManager: "deb-get", packageName: "drawio", currentVersion: "1", architecture: "amd64", repository: null },
+      ]);
+      const host = mockHost();
+      host.apt = ["curl", "obsidian", "drawio"].map((name) => `${name}/stable 8.0 amd64 [upgradable from: 7.0]\n`).join("");
+      await checkUpdates(systemId, { onlyPkgManagers: ["apt"] });
+      expect(cachedNames(systemId)).toEqual(["apt:curl", "deb-get:obsidian"]);
+    });
   });
 
   test("keeps kept-back apt packages when filtering is disabled", async () => {

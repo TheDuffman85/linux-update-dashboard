@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "../db";
 import { systems } from "../db/schema";
 import * as bulkMaintenanceService from "./bulk-maintenance-service";
+import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import * as notificationService from "./notification-service";
 import * as scheduleService from "./schedule-service";
@@ -27,6 +28,7 @@ let schedulerGeneration = 0;
 let scheduleCrons: Cron[] = [];
 
 const STARTUP_REFRESH_DELAY_MS = 30_000;
+const CONFIG_UNREADABLE_MESSAGE = "the stored configuration cannot be read. Edit the schedule to correct it";
 
 function isRefreshConfig(config: SerializedSchedule["config"]): config is RefreshScheduleConfig {
   return "cron" in config && "cacheDurationHours" in config;
@@ -70,7 +72,20 @@ function getScheduleSystemIds(schedule: SerializedSchedule): number[] {
   return filterExistingSystemIds(scheduleService.getScopedSystemIds(schedule.systemIds));
 }
 
-async function checkSystemsAndNotify(systemIds: number[]): Promise<{
+/**
+ * Whether a check limited to these package managers has something to do on a system. One whose
+ * package managers are still to be detected counts, as the check detects them.
+ */
+function hasPkgManagersToCheck(systemId: number, pkgManagers: string[]): boolean {
+  const system = systemService.getSystem(systemId);
+  return !!system && (
+    systemService.needsPkgManagerDetection(system) ||
+    systemService.getActivePkgManagers(system).some((name) => pkgManagers.includes(name))
+  );
+}
+
+/** Checks the systems, limited to some package managers or not, and sends what is new. */
+async function checkSystemsAndNotify(systemIds: number[], onlyPkgManagers?: string[]): Promise<{
   checkedIds: number[];
   failedIds: number[];
 }> {
@@ -97,7 +112,7 @@ async function checkSystemsAndNotify(systemIds: number[]): Promise<{
   }
 
   const results = await Promise.allSettled(
-    systemIds.map((id) => updateService.checkUpdates(id)),
+    systemIds.map((id) => updateService.checkUpdates(id, { onlyPkgManagers })),
   );
   const completedChecks = updateService.getLatestCompletedChecks(systemIds);
   const checkedIds = systemIds.filter((id, index) =>
@@ -154,13 +169,12 @@ async function runRefreshSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
-    const config = schedule.config;
-    const scopedIds = getScheduleSystemIds(schedule);
+    const { cacheDurationHours, pkgManagers } = schedule.config;
+    const scopedIds = getScheduleSystemIds(schedule)
+      .filter((id) => !pkgManagers || hasPkgManagersToCheck(id, pkgManagers));
     const refreshIds = forceAll
       ? scopedIds
-      : scopedIds.filter((id) =>
-          scheduleService.isSystemCacheStale(id, config.cacheDurationHours),
-        );
+      : scopedIds.filter((id) => cacheService.areResultsStale(id, cacheDurationHours, pkgManagers));
 
     logger.debug("Refresh schedule running", {
       scheduleId: schedule.id,
@@ -169,7 +183,7 @@ async function runRefreshSchedule(
       forceAll,
     });
 
-    const { checkedIds, failedIds } = await checkSystemsAndNotify(refreshIds);
+    const { checkedIds, failedIds } = await checkSystemsAndNotify(refreshIds, pkgManagers);
     const status =
       failedIds.length === 0
         ? "success"
@@ -178,7 +192,9 @@ async function runRefreshSchedule(
           : "failed";
     const message =
       refreshIds.length === 0
-        ? "No stale systems to refresh"
+        ? pkgManagers && scopedIds.length === 0
+          ? "No system has the selected package managers"
+          : "No stale systems to refresh"
         : `Refreshed ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}${
             failedIds.length ? `, ${failedIds.length} failed` : ""
           }`;
@@ -209,8 +225,14 @@ async function runUpdateSchedule(
 ): Promise<void> {
   if (generation !== schedulerGeneration || !isUpdateConfig(schedule.config)) return;
 
+  const { pkgManagers } = schedule.config;
   scheduleService.markScheduleStarted(schedule.id);
   try {
+    // A limit without package managers stands for one that cannot be read.
+    if (schedule.configUnreadable || pkgManagers?.length === 0) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No system upgraded: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     // Before the refresh, which fails on a system that is restarting.
     let waited = await upgradeBatchService.waitForRebootsBeforeUpgrade(getScheduleSystemIds(schedule));
     const isOutdated = () => {
@@ -235,12 +257,10 @@ async function runUpdateSchedule(
     // batch is created, as later reboots only wait for batches that exist.
     waited = await upgradeBatchService.waitForRebootsBeforeUpgrade(checkedIds) || waited;
     if (isOutdated()) return;
-    // Read-only systems are checked like the others but never upgraded.
-    const upgradeIds = checkedIds.filter((id) => {
-      if (systemService.isSystemReadOnly(id)) return false;
-      const summary = hiddenUpdateService.getVisibleUpdateSummary(id);
-      return summary.updateCount > 0;
-    });
+    // Read-only systems are checked like the others but never upgraded. The check also covers
+    // package managers that the schedule does not upgrade, so their updates are still reported.
+    const upgradeIds = checkedIds.filter((id) =>
+      !systemService.isSystemReadOnly(id) && upgradeBatchService.countVisibleUpdates(id, pkgManagers) > 0);
 
     let upgraded = 0;
     let upgradeWarnings = 0;
@@ -252,7 +272,7 @@ async function runUpdateSchedule(
     const batchIds = upgradeIds.filter((id) => !upgradeBatchService.getQueuedUpgrade(id));
     if (batchIds.length > 0) {
       const { batchId } = upgradeBatchService.createUpgradeBatch(
-        batchIds.map((systemId) => ({ systemId })),
+        batchIds.map((systemId) => ({ systemId, pkgManagers })),
         { autoRun: false, scheduled: true },
       );
       await upgradeBatchService.waitForUpgradeBatch(batchId);
@@ -313,8 +333,14 @@ async function runAutoremoveSchedule(
 ): Promise<void> {
   if (generation !== schedulerGeneration || !isAutoremoveConfig(schedule.config)) return;
 
+  const { pkgManagers } = schedule.config;
   scheduleService.markScheduleStarted(schedule.id);
   try {
+    // A limit without package managers stands for one that cannot be read.
+    if (schedule.configUnreadable || pkgManagers?.length === 0) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No packages removed: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const scheduledIds = getScheduleSystemIds(schedule);
     const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
     const readOnlySkipped = scheduledIds.length - scopedIds.length;
@@ -328,9 +354,14 @@ async function runAutoremoveSchedule(
     let completed = 0;
     let warnings = 0;
     let failed = 0;
+    let skipped = 0;
     for (const id of scopedIds) {
       try {
-        const result = await updateService.applyAutoremove(id);
+        if (updateService.getAutoremoveManagers(id, pkgManagers).length === 0) {
+          skipped += 1;
+          continue;
+        }
+        const result = await updateService.applyAutoremove(id, { onlyPkgManagers: pkgManagers });
         if (result.success) {
           completed += 1;
           if (result.warning) warnings += 1;
@@ -359,6 +390,8 @@ async function runAutoremoveSchedule(
       `Ran autoremove on ${completed} system${completed === 1 ? "" : "s"}${
         failed ? `, ${failed} failed` : ""
       }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}${
+        skipped ? `, skipped ${skipped} without autoremove${pkgManagers ? " for the selected package managers" : ""}` : ""
+      }${
         formatReadOnlySkipped(readOnlySkipped)
       }`,
     );
@@ -392,6 +425,10 @@ async function runRebootSchedule(
 
   try {
     scheduleService.markScheduleStarted(schedule.id);
+    if (schedule.configUnreadable) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No system rebooted: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const { onlyIfRequired } = schedule.config;
     // Before the check below, as an upgrade can be what makes a reboot necessary.
     const waited = await upgradeBatchService.waitForBatchesBeforeReboot(getScheduleSystemIds(schedule));
@@ -481,6 +518,10 @@ async function runCustomActionSchedule(
   scheduleService.markScheduleStarted(schedule.id);
 
   try {
+    if (schedule.configUnreadable) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No action run: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const { scriptId } = schedule.config;
     const script = scriptService.getScriptById(scriptId);
     if (script?.operation !== "custom_action") {
@@ -554,6 +595,10 @@ async function runNotificationSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
+    if (schedule.configUnreadable) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No notifications sent: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const notificationIds = schedule.config.notificationIds;
     logger.info("Notification schedule running", {
       scheduleId: schedule.id,
@@ -741,6 +786,8 @@ export function stop(): void {
 }
 
 export const schedulerTesting = {
+  runRefreshSchedule: (schedule: SerializedSchedule, forceAll = false) =>
+    runRefreshSchedule(schedule, schedulerGeneration, forceAll),
   runUpdateSchedule: (schedule: SerializedSchedule) =>
     runUpdateSchedule(schedule, schedulerGeneration),
   runAutoremoveSchedule: (schedule: SerializedSchedule) =>
@@ -749,4 +796,6 @@ export const schedulerTesting = {
     runRebootSchedule(schedule, schedulerGeneration),
   runCustomActionSchedule: (schedule: SerializedSchedule) =>
     runCustomActionSchedule(schedule, schedulerGeneration),
+  runNotificationSchedule: (schedule: SerializedSchedule) =>
+    runNotificationSchedule(schedule, schedulerGeneration),
 };

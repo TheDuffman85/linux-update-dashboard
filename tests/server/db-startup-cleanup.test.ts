@@ -12,6 +12,7 @@ import {
   hiddenUpdates,
   settings,
   systems,
+  updateCache,
   updateHistory,
   upgradeBatchItems,
   upgradeBatches,
@@ -20,6 +21,7 @@ import {
   getUngroupedDashboardGroupUpdatePriority,
   listSystems,
 } from "../../server/services/system-service";
+import { getPkgManagerChecks } from "../../server/services/cache-service";
 import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
 describe("database startup cleanup", () => {
@@ -112,6 +114,38 @@ describe("database startup cleanup", () => {
     const mark = (id: number) => getDb().select().from(systems).where(eq(systems.id, id)).get()!;
     expect(mark(pending)).toMatchObject({ pkgManagersFromOldTarget: 1, pkgManagersDetectionStale: 1 });
     expect(mark(settled)).toMatchObject({ pkgManagersFromOldTarget: 0, pkgManagersDetectionStale: 1 });
+  });
+
+  test("takes over when the package managers of existing systems were checked", () => {
+    const insert = (values: Partial<typeof systems.$inferInsert> & { name: string }) => getDb().insert(systems).values({
+      hostname: `${values.name}.local`, username: "root", detectedPkgManagers: '["apt","snap"]',
+      lastSeenAt: "2026-01-02 08:00:00", ...values,
+    }).returning({ id: systems.id }).get().id;
+    const cached = insert({ name: "cached", disabledPkgManagers: '["snap"]' });
+    const upToDate = insert({ name: "up-to-date" });
+    const legacy = insert({ name: "legacy", detectedPkgManagers: null, pkgManager: "dnf" });
+    const neverSeen = insert({ name: "never-seen", lastSeenAt: null });
+    const moved = insert({ name: "moved", pkgManagersFromOldTarget: 1 });
+    for (const systemId of [cached, moved]) {
+      getDb().insert(updateCache).values({
+        systemId, pkgManager: "apt", packageName: "curl", newVersion: "2",
+      }).run();
+    }
+    closeDatabase();
+    const sqlite = new Database(dbPath);
+    sqlite.exec("ALTER TABLE systems DROP COLUMN pkg_manager_checks");
+    sqlite.close();
+    initDatabase(dbPath);
+
+    expect([cached, upToDate, legacy, neverSeen, moved].map(getPkgManagerChecks)).toEqual([
+      { apt: { checkedAt: "2026-01-02 08:00:00" } },
+      { apt: { checkedAt: "2026-01-02 08:00:00" }, snap: { checkedAt: "2026-01-02 08:00:00" } },
+      { dnf: { checkedAt: "2026-01-02 08:00:00" } },
+      {},
+      {},
+    ]);
+    // Those of a machine that the system no longer points at are not taken over.
+    expect(getDb().select().from(updateCache).all().map((row) => row.systemId)).toEqual([cached]);
   });
 
   test("marks orphaned SSH-safe maintenance rows as warning after restart", () => {

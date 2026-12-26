@@ -99,14 +99,21 @@ dashboard.get("/stats", (c) => {
     lastCheck: lastChecks.get(s.id) ?? null,
     cacheAge: cacheService.getCacheAge(s.id),
     cacheTimestamp: cacheService.getCacheTimestamp(s.id),
+    pkgManagerCheckedAt: cacheService.getPkgManagerCheckedAt(s.id),
     isStale: cacheService.isCacheStale(s.id),
     activeOperation: updateService.getActiveOperation(s.id) ?? upgradeBatchService.getQueuedOrRunningOperation(s.id),
   }));
 
   const total = systemsWithMeta.length;
   // Patch status, not support status: only EOL keeps a patched system out of this count.
+  // A package manager that was never checked may have updates that nobody knows of yet.
   const upToDate = systemsWithMeta.filter(
-    (s) => s.updateCount === 0 && s.isReachable === 1 && !hasCheckIssue(s.lastCheck) && s.osLifecycleStatus !== "eol"
+    (s) =>
+      s.updateCount === 0 &&
+      s.isReachable === 1 &&
+      !hasCheckIssue(s.lastCheck) &&
+      s.osLifecycleStatus !== "eol" &&
+      !Object.values(s.pkgManagerCheckedAt).includes(null)
   ).length;
   const needsUpdates = systemsWithMeta.filter(
     (s) => s.updateCount > 0 && !hasCheckIssue(s.lastCheck)
@@ -175,6 +182,7 @@ dashboard.get("/systems", (c) => {
     lastCheck: lastChecks.get(s.id) ?? null,
     cacheAge: cacheService.getCacheAge(s.id),
     cacheTimestamp: cacheService.getCacheTimestamp(s.id),
+    pkgManagerCheckedAt: cacheService.getPkgManagerCheckedAt(s.id),
     isStale: cacheService.isCacheStale(s.id),
     activeOperation: updateService.getActiveOperation(s.id) ?? upgradeBatchService.getQueuedOrRunningOperation(s.id),
   }));

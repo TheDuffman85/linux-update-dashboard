@@ -230,6 +230,8 @@ export const systems = sqliteTable("systems", {
   systemInfoUpdatedAt: text("system_info_updated_at"),
   isReachable: integer("is_reachable").notNull().default(0),
   lastSeenAt: text("last_seen_at"),
+  /** JSON `{ [pkgManager]: PkgManagerCheck }`, see cache-service. Null when none was checked. */
+  pkgManagerChecks: text("pkg_manager_checks"),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
@@ -509,8 +511,10 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   defaultUpgradeModeOverride: text("default_upgrade_mode_override"),
   /** JSON `[{ pkgManager, packageName }]`: the updates an "upgrade" leaves out, or null for none. */
   excludedPackages: text("excluded_packages"),
-  /** The one package manager an "upgrade" is limited to, or null for all of them. */
+  /** Replaced by `onlyPkgManagers`. Still read for batches that were queued before it existed. */
   onlyPkgManager: text("only_pkg_manager"),
+  /** JSON `["apt"]`: the package managers an "upgrade" is limited to, or null for all of them. */
+  onlyPkgManagers: text("only_pkg_managers"),
   status: text("status").notNull().default("queued"),
   command: text("command"),
   pkgManager: text("pkg_manager").notNull().default("system"),

@@ -6,7 +6,7 @@ import { join } from "path";
 import { randomBytes } from "crypto";
 import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { apiTokens, credentials, systems, users } from "../../server/db/schema";
+import { apiTokens, credentials, systems, updateCache, users } from "../../server/db/schema";
 import credentialsRoutes from "../../server/routes/credentials";
 import { hashToken } from "../../server/auth/api-token";
 import { createSession, initSession } from "../../server/auth/session";
@@ -240,7 +240,12 @@ describe("credentials routes", () => {
       serviceRestartInfo: "{}", serviceRestartCount: 1, serviceRestartNeedrestart: 1, pkgManagersDetectionStale: 0,
       needsReboot: 1, rebootDismissedAt: "2026-04-14 12:00:00",
       bootId: "boot-a", uptime: "up 3 days", uptimeSeconds: 259200, lastSeenAt: "2026-04-14 12:00:00",
+      pkgManagerChecks: '{"apt":{"checkedAt":"2026-04-14 12:00:00"}}',
     }).run();
+    getDb().insert(updateCache).values([jump, target].map((systemId) => (
+      { systemId, pkgManager: "apt", packageName: "curl", newVersion: "2" }
+    ))).run();
+    const countUpdates = () => getDb().select().from(updateCache).all().length;
     const edit = (username: string) => app.request(`/api/credentials/${credentialId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -254,12 +259,16 @@ describe("credentials routes", () => {
       });
     }
 
+    expect(countUpdates()).toBe(2);
     expect((await edit("renamed")).status).toBe(200);
+    // Nor do the packages of the old machine apply to the new one.
+    expect(countUpdates()).toBe(0);
     expect(getSystem(target)?.username).toBe("target");
     for (const id of [jump, target]) {
       expect(getSystem(id)).toMatchObject({
         serviceRestartInfo: null, serviceRestartCount: 0, serviceRestartNeedrestart: 0, pkgManagersDetectionStale: 1,
         needsReboot: 0, rebootDismissedAt: null, bootId: null, uptime: null, uptimeSeconds: null, lastSeenAt: null,
+        pkgManagerChecks: null,
       });
     }
   });

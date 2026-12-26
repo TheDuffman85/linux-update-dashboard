@@ -639,7 +639,7 @@ function RowEditor({
   );
 }
 
-function NotificationForm({
+export function NotificationForm({
   initial,
   onSubmit,
   onCancel,
@@ -736,11 +736,12 @@ function NotificationForm({
   );
   const [showScheduleForm, setShowScheduleForm] = useState(false);
   const [localScheduleOptions, setLocalScheduleOptions] = useState<Array<{ id: number; name: string; cron: string }>>([]);
-  const scheduleOptions = [
+  const scheduleOptions: Array<{ id: number; name: string; cron: string; configUnreadable?: boolean }> = [
     ...notificationSchedules.map((schedule) => ({
       id: schedule.id,
       name: schedule.name,
       cron: isNotificationScheduleConfig(schedule.config) ? schedule.config.cron : "",
+      configUnreadable: schedule.configUnreadable,
     })),
     ...localScheduleOptions.filter(
       (localSchedule) => !notificationSchedules.some((schedule) => schedule.id === localSchedule.id),
@@ -1065,18 +1066,26 @@ function NotificationForm({
                 scheduleOptions.map((schedule) => (
                   <label
                     key={schedule.id}
-                    title={schedule.cron}
+                    title={schedule.configUnreadable ? t("pages.schedules.configUnreadableTitle") : schedule.cron}
                     className="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-50 dark:hover:bg-slate-700/50"
                   >
                     <input
                       type="checkbox"
                       checked={selectedScheduleIds.includes(schedule.id)}
+                      // The server refuses damaged ones. One that is still selected can be deselected.
+                      disabled={schedule.configUnreadable && !selectedScheduleIds.includes(schedule.id)}
                       onChange={() => toggleSchedule(schedule.id)}
                       className={checkboxClass}
                     />
                     <span className="text-sm">{schedule.name}</span>
-                    <span className="text-xs text-slate-400">{describeCron(schedule.cron, t)}</span>
-                    <ScheduleMinimumWarning cron={schedule.cron} />
+                    {schedule.configUnreadable ? (
+                      <span className="text-xs text-amber-600 dark:text-amber-400">{t("pages.schedules.invalidConfig")}</span>
+                    ) : (
+                      <>
+                        <span className="text-xs text-slate-400">{describeCron(schedule.cron, t)}</span>
+                        <ScheduleMinimumWarning cron={schedule.cron} />
+                      </>
+                    )}
                   </label>
                 ))
               )}

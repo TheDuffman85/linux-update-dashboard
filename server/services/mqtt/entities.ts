@@ -5,8 +5,10 @@ import { parsePackageManagerConfigs } from "../../package-manager-configs";
 import { getActiveOperation } from "../active-operation-store";
 import { getAppUpdateStatus } from "../app-update-service";
 import { getAppName, getPublicBranding } from "../branding-service";
+import { getPkgManagerCheckedAt } from "../cache-service";
 import * as hiddenUpdateService from "../hidden-update-service";
 import * as systemService from "../system-service";
+import { getLatestCompletedChecks, type LastCheckSummary } from "../update-service";
 import { getDeviceSystemIds, type HomeAssistantDeviceRow } from "./home-assistant";
 
 type SystemRow = typeof systems.$inferSelect;
@@ -105,13 +107,40 @@ export function isMutatingOperation(type: string | undefined): boolean {
   );
 }
 
+function getUncheckedManagers(systemId: number): string[] {
+  return Object.entries(getPkgManagerCheckedAt(systemId))
+    .filter(([, checkedAt]) => checkedAt === null)
+    .map(([name]) => name);
+}
+
+/** Without what went wrong, as the error can hold command output. */
+function describeCheckIssue(lastCheck: LastCheckSummary | undefined): string {
+  if (lastCheck?.status === "failed") return "The last check failed, see the dashboard for details.";
+  if (lastCheck?.status === "warning") return "The last check had problems, see the dashboard for details.";
+  return "";
+}
+
+/** Without known updates, a system is only up to date once all its package managers were checked without problems. */
+function describeNoKnownUpdates(systemId: number, checkIssue: string): string {
+  const unchecked = getUncheckedManagers(systemId);
+  const activeCount = Object.keys(getPkgManagerCheckedAt(systemId)).length;
+  if (!checkIssue && unchecked.length === 0) return "System up to date";
+  if (!checkIssue && unchecked.length === activeCount) return "Not checked for updates yet";
+  const partlyChecked = unchecked.length > 0 && unchecked.length < activeCount;
+  return ["No known updates.", checkIssue, partlyChecked ? `Not checked yet: ${unchecked.join(", ")}` : ""]
+    .filter(Boolean).join(" ");
+}
+
 function buildSystemReleaseSummary(
+  systemId: number,
   updateCount: number,
   securityCount: number,
   keptBackCount: number,
   packageNames: string[],
+  lastCheck: LastCheckSummary | undefined,
 ): string {
-  if (updateCount === 0) return "System up to date";
+  const checkIssue = describeCheckIssue(lastCheck);
+  if (updateCount === 0) return describeNoKnownUpdates(systemId, checkIssue);
 
   let summary = `${updateCount} update${updateCount === 1 ? "" : "s"}`;
   if (securityCount > 0) {
@@ -123,7 +152,7 @@ function buildSystemReleaseSummary(
   if (packageNames.length > 0) {
     summary += `: ${packageNames.join(", ")}`;
   }
-  return summary;
+  return checkIssue ? `${summary}. ${checkIssue}` : summary;
 }
 
 function buildSyntheticUpdateFingerprintVersion(
@@ -250,6 +279,7 @@ function buildSystemAttributes(
   device: HomeAssistantDeviceRow,
   system: SystemRow,
   updates: UpdateRow[],
+  lastCheck: LastCheckSummary | undefined,
 ): Record<string, unknown> {
   const activeOperation = getActiveOperation(system.id);
 
@@ -257,6 +287,9 @@ function buildSystemAttributes(
     update_count: updates.length,
     security_update_count: updates.filter((entry) => entry.isSecurity === 1).length,
     kept_back_update_count: updates.filter((entry) => entry.isKeptBack === 1).length,
+    // Home Assistant cannot set a version back to unknown, so the state does not show these two.
+    unchecked_pkg_managers: getUncheckedManagers(system.id),
+    last_check_status: lastCheck?.status ?? null,
     needs_reboot: system.needsReboot === 1,
     services_needing_restart: system.serviceRestartCount ?? 0,
     reachable: system.isReachable === 1,
@@ -331,17 +364,24 @@ function describeInstallResult(result: InstallResult | undefined): string {
   return `${result.message ?? "The last installation failed. See the dashboard for details."} `;
 }
 
-function buildSystemEntity(context: EntityContext, system: SystemRow, updates: UpdateRow[]): Entity {
+function buildSystemEntity(
+  context: EntityContext,
+  system: SystemRow,
+  updates: UpdateRow[],
+  lastCheck: LastCheckSummary | undefined,
+): Entity {
   const { device } = context;
   const installResult = context.getInstallResult(system.id);
   const packageNames = device.publishPackages === 1
     ? updates.map((entry) => entry.packageName).sort((left, right) => left.localeCompare(right)).slice(0, 3)
     : [];
   const summary = buildSystemReleaseSummary(
+    system.id,
     updates.length,
     updates.filter((entry) => entry.isSecurity === 1).length,
     updates.filter((entry) => entry.isKeptBack === 1).length,
     packageNames,
+    lastCheck,
   );
 
   return buildEntity(context, `system_${system.id}`, {
@@ -357,7 +397,7 @@ function buildSystemEntity(context: EntityContext, system: SystemRow, updates: U
       in_progress: isMutatingOperation(getActiveOperation(system.id)?.type),
     },
     attributes: {
-      ...buildSystemAttributes(device, system, updates),
+      ...buildSystemAttributes(device, system, updates, lastCheck),
       last_install: installResult ?? null,
     },
     available: system.isReachable === 1,
@@ -371,11 +411,14 @@ export async function buildEntities(context: EntityContext): Promise<Entity[]> {
   const { device } = context;
   const appStatus = device.publishApp === 1 ? await getAppUpdateStatus() : null;
   const systemIds = getDeviceSystemIds(device);
+  const published = systemService
+    .listVisibleSystems()
+    .filter((system) => systemIds === null || systemIds.includes(system.id));
+  const lastChecks = getLatestCompletedChecks(published.map((system) => system.id));
   return [
     ...(appStatus ? [buildAppEntity(context, appStatus)] : []),
-    ...systemService
-      .listVisibleSystems()
-      .filter((system) => systemIds === null || systemIds.includes(system.id))
-      .map((system) => buildSystemEntity(context, system, hiddenUpdateService.getVisibleCachedUpdates(system.id))),
+    ...published.map((system) => buildSystemEntity(
+      context, system, hiddenUpdateService.getVisibleCachedUpdates(system.id), lastChecks.get(system.id),
+    )),
   ];
 }

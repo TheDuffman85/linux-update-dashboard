@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
+import type { System } from "./systems";
+import { getActiveManagers } from "./upgrade-mode";
 
 export type ScheduleType =
   | "refresh"
@@ -13,14 +15,20 @@ export type ScheduleRunStatus = "success" | "warning" | "failed";
 export interface RefreshScheduleConfig {
   cron: string;
   cacheDurationHours: number;
+  /** Checks only the updates of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface UpdateScheduleConfig {
   cron: string;
+  /** Upgrades only the packages of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface AutoremoveScheduleConfig {
   cron: string;
+  /** Removes only unused packages of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface RebootScheduleConfig {
@@ -54,6 +62,8 @@ export interface Schedule {
   enabled: boolean;
   systemIds: number[] | null;
   config: ScheduleConfig;
+  /** The stored configuration is damaged, and `config` holds stand-in values. */
+  configUnreadable: boolean;
   lastStartedAt: string | null;
   lastRunAt: string | null;
   lastRunStatus: ScheduleRunStatus | string | null;
@@ -91,6 +101,30 @@ export function isNotificationScheduleConfig(
   config: ScheduleConfig,
 ): config is NotificationScheduleConfig {
   return "cron" in config && "notificationIds" in config;
+}
+
+/** The schedule types that can be limited to some package managers. */
+export type ManagerScheduleType = "refresh" | "update" | "autoremove";
+
+export function isManagerScheduleType(type: ScheduleType): type is ManagerScheduleType {
+  return type === "refresh" || type === "update" || type === "autoremove";
+}
+
+/**
+ * The package managers a schedule can be limited to: the active ones of the systems in its
+ * scope, for Autoremove only those that support it, and any other in `chosen`, as those still
+ * apply once a system has them again.
+ */
+export function getSelectableManagers(
+  type: ManagerScheduleType,
+  systems: Pick<System, "id" | "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers" | "autoremoveSupport">[],
+  systemIds: number[] | null,
+  chosen: readonly string[],
+): string[] {
+  const inScope = systemIds === null ? systems : systems.filter((system) => systemIds.includes(system.id));
+  const available = inScope.flatMap((system) =>
+    type === "autoremove" ? system.autoremoveSupport?.supportedManagers ?? [] : getActiveManagers(system));
+  return [...new Set([...available, ...chosen])].toSorted();
 }
 
 export function useSchedules() {

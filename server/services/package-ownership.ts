@@ -11,11 +11,16 @@ const PACKAGE_OWNERSHIP_CLAIMS: ReadonlyArray<{ owner: string; claimsFrom: strin
   { owner: "deb-get", claimsFrom: "apt" },
 ];
 
-export function applyPackageOwnershipClaims(
+/** The package managers whose results leave out packages because of these owners. */
+export function getManagersClaimedFrom(owners: string[]): string[] {
+  return PACKAGE_OWNERSHIP_CLAIMS.filter((claim) => owners.includes(claim.owner)).map((claim) => claim.claimsFrom);
+}
+
+export function applyPackageOwnershipClaims<T extends Pick<ParsedUpdate, "pkgManager" | "packageName">>(
   systemId: number,
   activeManagers: string[],
-  updates: ParsedUpdate[],
-): ParsedUpdate[] {
+  updates: T[],
+): T[] {
   let result = updates;
   for (const claim of PACKAGE_OWNERSHIP_CLAIMS) {
     if (!activeManagers.includes(claim.owner) || !activeManagers.includes(claim.claimsFrom)) continue;

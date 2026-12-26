@@ -120,6 +120,30 @@ describe("available update search", () => {
   });
 });
 
+describe("package manager checks on the system page", () => {
+  const render = (pkgManagerCheckedAt: Record<string, string | null>) => renderToStaticMarkup(
+    <AvailableUpdatesSection
+      system={{ securityCount: 0, keptBackCount: 0, cacheTimestamp: "2026-01-01 03:00:00", pkgManagerCheckedAt, isStale: false }}
+      updates={[]} managers={Object.keys(pkgManagerCheckedAt)}
+      search="" onSearchChange={() => {}} manager={null} onManagerChange={() => {}}
+      onHide={() => {}} onTogglePackage={() => {}} onToggleAllPackages={() => {}}
+      selectedPackageNames={[]} selectionDisabled={false} hideBusy={false}
+    />,
+  );
+
+  test("lists when each was checked and names the one that was not", () => {
+    const html = render({ apt: "2026-01-02 03:00:00", docker: "2026-01-01 03:00:00", snap: null });
+    expect(html).toContain(">snap not checked<");
+    expect(html).toMatch(/title="apt: [^"]*Jan 2, 2026[^"]*\ndocker: [^"]*Jan 1, 2026[^"]*\nsnap: not checked yet"/);
+  });
+
+  test("keeps the plain time for a single package manager", () => {
+    const html = render({ apt: "2026-01-01 03:00:00" });
+    expect(html).toMatch(/title="Jan 1, 2026/);
+    expect(html).not.toContain("not checked");
+  });
+});
+
 describe("preselected updates", () => {
   const curl = { packageName: "curl", pkgManager: "apt", isKeptBack: 0 };
   const kernel = { packageName: "linux", pkgManager: "apt", isKeptBack: 1 };

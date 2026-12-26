@@ -12,6 +12,7 @@ import schedulesRoutes from "../../server/routes/schedules";
 import { authMiddleware } from "../../server/middleware/auth";
 import { hashToken } from "../../server/auth/api-token";
 import * as scheduler from "../../server/services/scheduler";
+import { createSchedule } from "../../server/services/schedule-service";
 import { initEncryptor } from "../../server/security";
 
 describe("schedules routes and migration", () => {
@@ -307,6 +308,86 @@ describe("schedules routes and migration", () => {
     expect(row?.type).toBe("update");
     expect(row?.systemIds).toBe("[1,2]");
     expect(JSON.parse(row?.config || "{}")).toEqual({ cron: "0 3 * * 0" });
+  });
+
+  test.each(["update", "autoremove", "refresh"])("limits %s schedules to selected package managers", async (type) => {
+    const send = (method: string, path: string, body: object) => app.request(`/api/schedules${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const cron = "0 3 * * 0";
+    const base = type === "refresh" ? { cron, cacheDurationHours: 6 } : { cron };
+    for (const pkgManagers of [[], "apt", [""], [1]]) {
+      const res = await send("POST", "", { name: "Bad", type, config: { ...base, pkgManagers } });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "pkgManagers must be null or a non-empty array of package manager names" });
+    }
+
+    const res = await send("POST", "", {
+      name: "Only some", type, config: { ...base, pkgManagers: ["apt", "removed-manager", "apt"] },
+    });
+    expect(res.status).toBe(201);
+    const { id } = await res.json() as { id: number };
+    const config = () => JSON.parse(getDb().select().from(schedules).where(eq(schedules.id, id)).get()!.config);
+    expect(config()).toEqual({ ...base, pkgManagers: ["apt", "removed-manager"] });
+
+    // Turning it off and on keeps the limit.
+    expect((await send("PUT", `/${id}`, { enabled: false })).status).toBe(200);
+    expect(config()).toEqual({ ...base, pkgManagers: ["apt", "removed-manager"] });
+    expect((await send("PUT", `/${id}`, { config: { ...base, pkgManagers: null } })).status).toBe(200);
+    expect(config()).toEqual(base);
+
+    // A stored limit that cannot be read must not turn into all package managers, except for a
+    // check, which changes nothing.
+    getDb().update(schedules).set({ config: JSON.stringify({ ...base, pkgManagers: "apt" }) }).where(eq(schedules.id, id)).run();
+    const listed = await (await app.request(`/api/schedules/${id}`)).json() as { config: unknown };
+    expect(listed.config).toEqual(type === "refresh" ? base : { cron, pkgManagers: [] });
+  });
+
+  test("an update that repeats the type keeps the configuration", async () => {
+    const put = (id: number, body: object) => app.request(`/api/schedules/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const read = (id: number) => getDb().select().from(schedules).where(eq(schedules.id, id)).get()!;
+    for (const [type, config] of [
+      ["update", { cron: "30 4 * * *", pkgManagers: ["apt"] }],
+      ["reboot", { cron: "30 4 * * *", onlyIfRequired: true }],
+    ] as const) {
+      const id = createSchedule({ name: "Nightly", type, enabled: false, systemIds: [1], config });
+      expect((await put(id, { type, enabled: true })).status).toBe(200);
+      expect(read(id)).toMatchObject({ type, enabled: 1, systemIds: "[1]", config: JSON.stringify(config) });
+    }
+
+    // Another type still starts with its own defaults.
+    const id = createSchedule({ name: "Nightly", type: "update", config: { cron: "30 4 * * *", pkgManagers: ["apt"] } });
+    expect((await put(id, { type: "autoremove" })).status).toBe(200);
+    expect(JSON.parse(read(id).config)).toEqual({ cron: "0 3 * * 0" });
+  });
+
+  test("an update schedule whose configuration cannot be read is limited to nothing until it is corrected", async () => {
+    const put = (id: number, body: object) => app.request(`/api/schedules/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const id = createSchedule({ name: "Nightly", type: "update", config: { cron: "30 4 * * *", pkgManagers: ["apt"] } });
+    const read = () => getDb().select().from(schedules).where(eq(schedules.id, id)).get()!;
+    for (const broken of ['{"cron":"30 4 * * *","pkgMana', "null", "[]"]) {
+      getDb().update(schedules).set({ config: broken }).where(eq(schedules.id, id)).run();
+      const res = await app.request(`/api/schedules/${id}`);
+      expect((await res.json() as { config: unknown }).config).toEqual({ cron: "0 3 * * 0", pkgManagers: [] });
+      // It can still be turned off and on, which neither corrects nor replaces what is stored.
+      expect((await put(id, { type: "update", enabled: false })).status).toBe(200);
+      expect((await put(id, { enabled: true })).status).toBe(200);
+      expect(read()).toMatchObject({ enabled: 1, config: broken });
+    }
+
+    const config = { cron: "30 4 * * *", pkgManagers: ["apt"] };
+    expect((await put(id, { config })).status).toBe(200);
+    expect(JSON.parse(read().config)).toEqual(config);
   });
 
   test("creates autoremove schedules with selected system scope", async () => {

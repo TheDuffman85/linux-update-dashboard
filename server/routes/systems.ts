@@ -485,6 +485,7 @@ function serializeSystem(s: Record<string, unknown>) {
     trustedHostKey,
     pkgManagersDetectionVersion,
     pkgManagersFromOldTarget,
+    pkgManagerChecks,
     ...safe
   } = s;
   return {
@@ -842,8 +843,10 @@ systems.get("/", (c) => {
     lastCheck: lastChecks.get(s.id) ?? null,
     cacheAge: cacheService.getCacheAge(s.id),
     cacheTimestamp: cacheService.getCacheTimestamp(s.id),
+    pkgManagerCheckedAt: cacheService.getPkgManagerCheckedAt(s.id),
     activeOperation: updateService.getActiveOperation(s.id) ?? upgradeBatchService.getQueuedOrRunningOperation(s.id),
     supportsFullUpgrade: updateService.supportsFullUpgrade(s.id),
+    autoremoveSupport: updateService.getAutoremoveSupport(s.id),
     packageIssueCount: issueCounts.get(s.id) ?? 0,
   }));
   return c.json({ systems: systemsWithMeta });
@@ -881,6 +884,7 @@ systems.get("/:id", (c) => {
       lastCheck: updateService.getLatestCompletedCheck(id),
       cacheAge: cacheService.getCacheAge(id),
       cacheTimestamp: cacheService.getCacheTimestamp(id),
+      pkgManagerCheckedAt: cacheService.getPkgManagerCheckedAt(id),
       isStale: cacheService.isCacheStale(id),
       activeOperation: updateService.getActiveOperation(id) ?? upgradeBatchService.getQueuedOrRunningOperation(id),
       supportsFullUpgrade: updateService.supportsFullUpgrade(id),

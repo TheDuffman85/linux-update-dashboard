@@ -31,8 +31,8 @@ describe("maintenance schedules", () => {
     return getDb()
       .insert(systems)
       .values([
-        { name: "Alpha", hostname: "alpha.local", username: "root" },
-        { name: "Bravo", hostname: "bravo.local", username: "root" },
+        { name: "Alpha", hostname: "alpha.local", username: "root", pkgManager: "apt", detectedPkgManagers: '["apt","docker"]' },
+        { name: "Bravo", hostname: "bravo.local", username: "root", pkgManager: "apt", detectedPkgManagers: '["apt","flatpak"]' },
       ])
       .returning({ id: systems.id })
       .all()
@@ -60,6 +60,129 @@ describe("maintenance schedules", () => {
     expect(row?.lastRunMessage).toBe("Ran autoremove on 1 system, 1 failed");
   });
 
+  test("an autoremove schedule skips systems without a package manager to run it with", async () => {
+    const systemIds = insertSystems();
+    const [alpha, bravo] = systemIds;
+    const [apk] = getDb().insert(systems)
+      .values({ name: "Alpine", hostname: "alpine.local", username: "root", pkgManager: "apk", detectedPkgManagers: '["apk"]' })
+      .returning({ id: systems.id }).all().map((row) => row.id);
+    const applyAutoremove = vi.spyOn(updateService, "applyAutoremove").mockResolvedValue({ success: true, output: "clean" });
+    const run = async (pkgManagers?: string[]) => {
+      applyAutoremove.mockClear();
+      const id = scheduleService.createSchedule({
+        name: "Cleanup", type: "autoremove", systemIds: [...systemIds, apk], config: { cron: "0 3 * * 0", pkgManagers },
+      });
+      await schedulerTesting.runAutoremoveSchedule(scheduleService.getSchedule(id)!);
+      return scheduleService.getSchedule(id);
+    };
+
+    expect(await run()).toMatchObject({
+      lastRunStatus: "success", lastRunMessage: "Ran autoremove on 2 systems, skipped 1 without autoremove",
+    });
+    expect(applyAutoremove.mock.calls).toEqual([[alpha, {}], [bravo, {}]]);
+
+    expect(await run(["flatpak", "docker"])).toMatchObject({
+      lastRunStatus: "success",
+      lastRunMessage: "Ran autoremove on 1 system, skipped 2 without autoremove for the selected package managers",
+    });
+    expect(applyAutoremove.mock.calls).toEqual([[bravo, { onlyPkgManagers: ["flatpak", "docker"] }]]);
+  });
+
+  test("an autoremove schedule reports a system whose scripts cannot be resolved as failed", async () => {
+    const [alpha] = insertSystems();
+    vi.spyOn(updateService, "getAutoremoveManagers").mockImplementation(() => { throw new Error("broken script"); });
+    const id = scheduleService.createSchedule({
+      name: "Cleanup", type: "autoremove", systemIds: [alpha], config: { cron: "0 3 * * 0" },
+    });
+    await schedulerTesting.runAutoremoveSchedule(scheduleService.getSchedule(id)!);
+    expect(scheduleService.getSchedule(id)).toMatchObject({
+      lastRunStatus: "failed", lastRunMessage: "Ran autoremove on 0 systems, 1 failed",
+    });
+  });
+
+  describe("a refresh schedule limited to some package managers", () => {
+    const HOUR = 60 * 60 * 1000;
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString().replace("T", " ").replace("Z", "");
+
+    async function run(systemIds: number[], pkgManagers?: string[], forceAll = false) {
+      const checkUpdates = vi.spyOn(updateService, "checkUpdates").mockResolvedValue([]);
+      checkUpdates.mockClear();
+      const id = scheduleService.createSchedule({
+        name: "Refresh", type: "refresh", systemIds, config: { cron: "0 * * * *", cacheDurationHours: 6, pkgManagers },
+      });
+      await schedulerTesting.runRefreshSchedule(scheduleService.getSchedule(id)!, forceAll);
+      return { calls: checkUpdates.mock.calls, message: scheduleService.getSchedule(id)?.lastRunMessage };
+    }
+
+    test("checks only the systems that have them, also at startup", async () => {
+      const systemIds = insertSystems();
+      for (const forceAll of [false, true]) {
+        const { calls, message } = await run(systemIds, ["docker"], forceAll);
+        expect(calls).toEqual([[systemIds[0], { onlyPkgManagers: ["docker"] }]]);
+        expect(message).toBe("Refreshed 1 system");
+      }
+      expect(await run(systemIds, ["pacman"])).toEqual({
+        calls: [], message: "No system has the selected package managers",
+      });
+    });
+
+    test("goes by the age of their own results", async () => {
+      const [alpha] = insertSystems();
+      getDb().update(systems).set({
+        lastSeenAt: ago(0),
+        pkgManagerChecks: JSON.stringify({ apt: { checkedAt: ago(HOUR) }, docker: { checkedAt: ago(7 * HOUR) } }),
+      }).where(eq(systems.id, alpha)).run();
+
+      expect((await run([alpha], ["apt"])).message).toBe("No stale systems to refresh");
+      expect((await run([alpha], ["docker"])).calls).toHaveLength(1);
+      // One that covers all package managers is due as well, as not all results are recent.
+      expect((await run([alpha])).calls).toEqual([[alpha, {}]]);
+    });
+
+    test("still checks a system whose package managers are not known yet", async () => {
+      const [alpha] = insertSystems();
+      getDb().update(systems).set({ pkgManager: null, detectedPkgManagers: null }).where(eq(systems.id, alpha)).run();
+      expect((await run([alpha], ["docker"])).calls).toHaveLength(1);
+      // But not again right away when it turns out to have none of them.
+      getDb().update(systems).set({ lastSeenAt: ago(HOUR) }).where(eq(systems.id, alpha)).run();
+      expect((await run([alpha], ["docker"])).calls).toHaveLength(0);
+    });
+  });
+
+  test("an autoremove schedule fails without removing packages when its configuration cannot be read", async () => {
+    const applyAutoremove = vi.spyOn(updateService, "applyAutoremove").mockResolvedValue({ success: true, output: "clean" });
+    // Without systems in its scope it must not report success either.
+    for (const systemIds of [insertSystems(), []]) {
+      const id = scheduleService.createSchedule({
+        name: "Nightly cleanup", type: "autoremove", systemIds, config: { cron: "30 4 * * *" },
+      });
+      getDb().update(schedules).set({ config: '{"cron":"30 4 *' }).where(eq(schedules.id, id)).run();
+
+      await schedulerTesting.runAutoremoveSchedule(scheduleService.getSchedule(id)!);
+      expect(scheduleService.getSchedule(id)).toMatchObject({
+        lastRunStatus: "failed",
+        lastRunMessage: "No packages removed: the stored configuration cannot be read. Edit the schedule to correct it",
+      });
+      expect(applyAutoremove).not.toHaveBeenCalled();
+    }
+  });
+
+  test("a notification schedule fails instead of reporting success when its configuration cannot be read", async () => {
+    const deliver = vi.spyOn(notificationService, "processScheduledNotificationDeliveries")
+      .mockResolvedValue({ sent: 0, skipped: 0, failed: 0 });
+    const id = scheduleService.createSchedule({
+      name: "Digest", type: "notification_digest", config: { cron: "30 4 * * *", notificationIds: [] },
+    });
+    getDb().update(schedules).set({ config: '{"cron":"30 4 *' }).where(eq(schedules.id, id)).run();
+
+    await schedulerTesting.runNotificationSchedule(scheduleService.getSchedule(id)!);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(scheduleService.getSchedule(id)).toMatchObject({
+      lastRunStatus: "failed",
+      lastRunMessage: "No notifications sent: the stored configuration cannot be read. Edit the schedule to correct it",
+    });
+  });
+
   test("keeps recurring reboot schedules enabled across runs", async () => {
     const [systemId] = insertSystems();
     const rebootSystem = vi
@@ -83,6 +206,45 @@ describe("maintenance schedules", () => {
     expect(row?.enabled).toBe(1);
     expect(row?.lastRunStatus).toBe("success");
     expect(row?.lastRunMessage).toBe("Sent reboot to 1 system");
+  });
+
+  test("a reboot schedule fails without reboots when its configuration cannot be read", async () => {
+    const systemIds = insertSystems();
+    const reboot = vi.spyOn(updateService, "rebootSystem").mockResolvedValue({ success: true, message: "sent" });
+    const check = vi.spyOn(updateService, "checkUpdates").mockResolvedValue([]);
+    const id = scheduleService.createSchedule({
+      name: "Nightly reboot", type: "reboot", systemIds, config: { cron: "30 4 * * *", onlyIfRequired: true },
+    });
+    const store = (config: string) =>
+      getDb().update(schedules).set({ config, lastRunStatus: null }).where(eq(schedules.id, id)).run();
+
+    for (const broken of ['{"cron":"30 4 * * *","onlyIfReq', "null", "[]"]) {
+      store(broken);
+      const schedule = scheduleService.getSchedule(id)!;
+      // The form opens with the restriction on, so saving it does not drop it unnoticed.
+      expect(schedule).toMatchObject({ configUnreadable: true, config: { onlyIfRequired: true } });
+      await schedulerTesting.runRebootSchedule(schedule);
+      expect(getDb().select().from(schedules).where(eq(schedules.id, id)).get()).toMatchObject({
+        config: broken,
+        lastRunStatus: "failed",
+        lastRunMessage: "No system rebooted: the stored configuration cannot be read. Edit the schedule to correct it",
+      });
+    }
+    expect(check).not.toHaveBeenCalled();
+    expect(reboot).not.toHaveBeenCalled();
+
+    // A value that is not a boolean keeps the restriction, too. Without one, there never was any.
+    for (const [stored, onlyIfRequired] of [
+      ['"yes"', true], ["null", true], ["0", true], ["true", true], ["false", false], [undefined, false],
+    ] as const) {
+      store(`{"cron":"30 4 * * *"${stored === undefined ? "" : `,"onlyIfRequired":${stored}`}}`);
+      expect(scheduleService.getSchedule(id)).toMatchObject({ configUnreadable: false, config: { onlyIfRequired } });
+    }
+
+    // Once corrected, it runs again.
+    scheduleService.updateSchedule(id, { config: { cron: "30 4 * * *", onlyIfRequired: false } });
+    await schedulerTesting.runRebootSchedule(scheduleService.getSchedule(id)!);
+    expect(reboot.mock.calls.map(([systemId]) => systemId)).toEqual(systemIds);
   });
 
   test("does not start a reboot schedule again before its last run has finished", async () => {

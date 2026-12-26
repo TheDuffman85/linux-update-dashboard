@@ -121,6 +121,8 @@ export interface System {
   lastCheck: LastCheckSummary | null;
   cacheAge: string | null;
   cacheTimestamp?: string | null;
+  /** When each active package manager was last checked. Null for those that never were. */
+  pkgManagerCheckedAt?: Record<string, string | null>;
   isStale?: boolean;
   activeOperation?: ActiveOperation | null;
   supportsFullUpgrade?: boolean;

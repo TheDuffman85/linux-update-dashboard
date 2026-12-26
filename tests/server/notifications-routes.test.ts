@@ -329,6 +329,33 @@ describe("notifications routes validation", () => {
     ]);
   });
 
+  test("changes to channels leave a schedule with a damaged configuration alone", async () => {
+    const send = (method: string, path: string, body?: object) => app.request(`/api/notifications${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const channel = getDb().insert(notifications).values({
+      name: "Ops", type: "email", enabled: 1, notifyOn: '["updates"]', systemIds: null, config: "{}",
+    }).returning({ id: notifications.id }).get();
+    const broken = `{"cron":"0 8 * * 1","notificationIds":[${channel.id}`;
+    const [damaged, intact] = getDb().insert(schedules).values([
+      { sortOrder: 0, name: "Damaged digest", type: "notification_digest", config: broken },
+      { sortOrder: 1, name: "Intact digest", type: "notification_digest", config: '{"cron":"0 9 * * 1","notificationIds":[]}' },
+    ]).returning({ id: schedules.id }).all();
+    const stored = (id: number) => getDb().select().from(schedules).where(eq(schedules.id, id)).get()?.config;
+
+    const refused = await send("PUT", `/${channel.id}`, { scheduleIds: [damaged.id, intact.id] });
+    expect(refused.status).toBe(400);
+    expect((await refused.json() as { error: string }).error).toContain("Damaged digest");
+    expect(stored(intact.id)).toContain('"notificationIds":[]');
+
+    expect((await send("PUT", `/${channel.id}`, { scheduleIds: [intact.id] })).status).toBe(200);
+    expect(stored(intact.id)).toContain(`"notificationIds":[${channel.id}]`);
+    expect((await send("DELETE", `/${channel.id}`)).status).toBe(200);
+    expect(stored(damaged.id)).toBe(broken);
+  });
+
   test("creates gotify notifications", async () => {
     const res = await app.request("/api/notifications", {
       method: "POST",

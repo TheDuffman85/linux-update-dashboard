@@ -24,7 +24,7 @@ export type DashboardStatusFilter =
   | "pkg-issue";
 
 type FilterableSystem = Pick<System, "updateCount" | "isReachable" | "needsReboot" | "osLifecycleStatus" | "lastCheck"> &
-  Partial<Pick<System, "serviceRestartCount" | "hidden" | "hostKeyStatus" | "packageIssueCount">>;
+  Partial<Pick<System, "serviceRestartCount" | "hidden" | "hostKeyStatus" | "packageIssueCount" | "pkgManagerCheckedAt">>;
 
 const FILTER_ALIASES: Record<string, DashboardStatusFilter> = {
   uptodate: "uptodate",

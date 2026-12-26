@@ -6,8 +6,13 @@ import { join } from "path";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { settings, systems } from "../../server/db/schema";
 import {
+  areResultsStale,
   getCacheAge,
+  getCacheTimestamp,
+  getPkgManagerCheckedAt,
+  getPkgManagerChecks,
   getStaleSystemIds,
+  invalidateCache,
   isCacheStale,
 } from "../../server/services/cache-service";
 
@@ -60,6 +65,47 @@ describe("cache-service", () => {
     expect(isCacheStale(systemId)).toBe(true);
     expect(getStaleSystemIds()).toContain(systemId);
     expect(getCacheAge(systemId)).toBe("13h ago");
+  });
+
+  test("is as old as the results of the package manager that was checked first", () => {
+    const systemId = createSystem(formatTimestamp(new Date()));
+    getDb().update(systems).set({ detectedPkgManagers: '["apt","docker"]', pkgManagerChecks: JSON.stringify({
+      docker: { checkedAt: "2026-01-01 08:00:00.123", error: "[docker] failed" },
+      apt: { checkedAt: "2026-01-02 08:00:00.123" },
+    }) }).where(eq(systems.id, systemId)).run();
+    expect(getCacheTimestamp(systemId)).toBe("2026-01-01 08:00:00");
+    expect(isCacheStale(systemId)).toBe(true);
+    // A failed check counts as one: it is reported as a check issue instead.
+    expect(getPkgManagerCheckedAt(systemId)).toEqual({ apt: "2026-01-02 08:00:00", docker: "2026-01-01 08:00:00" });
+
+    invalidateCache(systemId, (name) => name !== "docker");
+    expect(getPkgManagerCheckedAt(systemId)).toEqual({ apt: "2026-01-02 08:00:00", docker: null });
+    expect(getPkgManagerChecks(systemId)).toEqual({ apt: { checkedAt: "2026-01-02 08:00:00.123" } });
+    invalidateCache(systemId);
+    expect(getPkgManagerChecks(systemId)).toEqual({});
+    expect(getCacheTimestamp(systemId)).toBeNull();
+    expect(isCacheStale(systemId)).toBe(true);
+  });
+
+  test("is stale for the dashboard and for schedules while a package manager was never checked", () => {
+    const now = formatTimestamp(new Date());
+    const systemId = createSystem(now);
+    const store = (names: string[]) => getDb().update(systems).set({
+      detectedPkgManagers: '["apt","snap","docker"]',
+      disabledPkgManagers: '["docker"]',
+      pkgManagerChecks: JSON.stringify(Object.fromEntries(names.map((name) => [name, { checkedAt: now }]))),
+    }).where(eq(systems.id, systemId)).run();
+
+    store(["apt"]);
+    expect(isCacheStale(systemId)).toBe(true);
+    expect(areResultsStale(systemId, 12)).toBe(true);
+    expect(areResultsStale(systemId, 12, ["apt"])).toBe(false);
+    expect(areResultsStale(systemId, 12, ["snap"])).toBe(true);
+
+    // One that is turned off does not count.
+    store(["apt", "snap"]);
+    expect(isCacheStale(systemId)).toBe(false);
+    expect(areResultsStale(systemId, 12)).toBe(false);
   });
 
   test("respects the configured cache duration for last successful checks", () => {

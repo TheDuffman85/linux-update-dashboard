@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation, useSearchParams } from "react-router";
 import { Layout } from "../components/Layout";
 import { SearchField } from "../components/SearchField";
 import { AgoLabel } from "../components/AgoLabel";
+import { UncheckedManagersBadge } from "../components/systems/UncheckedManagersBadge";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
 import { DashboardSummary } from "../components/dashboard/DashboardSummary";
@@ -270,7 +271,7 @@ function SystemEntry({ system, upgrading, checking }: { system: System; upgradin
             <Badge variant="warning" small>{t("pages.dashboard.checkWarning")}</Badge>
           ) : updateState === "updates_available" ? (
             <Badge variant="warning" small>{t("pages.dashboard.countUpdates", { count: system.updateCount })}</Badge>
-          ) : updateState === "eol" ? null : updateState === "up_to_date" ? (
+          ) : updateState === "eol" || updateState === "partly_checked" ? null : updateState === "up_to_date" ? (
             <Badge variant="success" small>{t("pages.dashboard.upToDate")}</Badge>
           ) : (
             <Badge variant="muted" small>{t("pages.dashboard.unchecked")}</Badge>
@@ -284,6 +285,7 @@ function SystemEntry({ system, upgrading, checking }: { system: System; upgradin
           {system.keptBackCount > 0 && (
             <Badge variant="muted" small>{t("pages.dashboard.countKeptBack", { count: system.keptBackCount })}</Badge>
           )}
+          <UncheckedManagersBadge system={system} />
           {system.hidden === 1 && (
             <Badge variant="muted" small>{t("pages.systemsList.hidden")}</Badge>
           )}

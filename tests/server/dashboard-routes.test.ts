@@ -439,6 +439,29 @@ describe("dashboard routes", () => {
     });
   });
 
+  test("excludes systems with a package manager that was never checked from up to date", async () => {
+    const checkedAt = "2026-01-01 10:00:00";
+    const values = { port: 22, authType: "password", username: "root", isReachable: 1, detectedPkgManagers: '["apt","snap"]' };
+    getDb().insert(systems).values([
+      { ...values, name: "Checked", hostname: "checked.local", pkgManagerChecks: JSON.stringify({ apt: { checkedAt }, snap: { checkedAt } }) },
+      { ...values, name: "Partly", hostname: "partly.local", pkgManagerChecks: JSON.stringify({ apt: { checkedAt } }) },
+      { ...values, name: "Off", hostname: "off.local", disabledPkgManagers: '["snap"]', pkgManagerChecks: JSON.stringify({ apt: { checkedAt } }) },
+      { ...values, name: "New", hostname: "new.local" },
+    ]).run();
+
+    const app = new Hono();
+    app.route("/api/dashboard", dashboardRoutes);
+    const { stats } = await (await app.request("/api/dashboard/stats")).json();
+    expect(stats.upToDate).toBe(2);
+    const { systems: listed } = await (await app.request("/api/dashboard/systems")).json();
+    expect(Object.fromEntries(listed.map((s: { name: string; pkgManagerCheckedAt: unknown }) => [s.name, s.pkgManagerCheckedAt]))).toEqual({
+      Checked: { apt: checkedAt, snap: checkedAt },
+      Partly: { apt: checkedAt, snap: null },
+      Off: { apt: checkedAt },
+      New: { apt: null, snap: null },
+    });
+  });
+
   test("excludes EOL systems from up to date", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2029-01-01T12:00:00Z"));

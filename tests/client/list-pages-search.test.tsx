@@ -186,6 +186,19 @@ describe("list page search", () => {
     });
   }
 
+  test("the schedule list shows the package managers an update schedule is limited to", () => {
+    const update = { ...schedules[0], type: "update", config: { cron: "0 3 * * *", pkgManagers: ["apt", "snap"] } };
+    state.items = [update];
+    expect(renderToStaticMarkup(<Schedules />)).toContain("apt, snap · Daily at 03:00");
+    // The stand-in values of a damaged configuration are not shown as if they were its own.
+    state.items = [{ ...update, configUnreadable: true }];
+    const damaged = renderToStaticMarkup(<Schedules />);
+    expect(damaged).toContain("Invalid config");
+    expect(damaged).not.toContain("Daily at 03:00");
+    state.items = [{ ...update, config: { cron: "0 3 * * *" } }];
+    expect(renderToStaticMarkup(<Schedules />)).not.toContain(" · Daily at 03:00");
+  });
+
   test("credential cards shorten long reference lists, which the list view keeps in full", () => {
     const names = Array.from({ length: 8 }, (_, index) => `Host ${index + 1}`);
     state.items = [{ ...credentials[0], referenceCount: 8, references: names.map((name, id) => ({ type: "system", id, name })) }];

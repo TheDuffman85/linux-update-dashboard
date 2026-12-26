@@ -986,6 +986,27 @@ describe("Dashboard", () => {
     expect(status).not.toContain("Up to date");
   });
 
+  test.each([
+    [0, { apt: "2026-05-18 10:00:00", snap: null }, ["snap not checked"], ["Up to date", "Unchecked", "Not checked yet"]],
+    [0, { apt: "2026-05-18 10:00:00", docker: null, snap: null }, ["2 not checked", 'title="Not checked yet: docker, snap"'], ["Up to date", "Unchecked"]],
+    [3, { apt: "2026-05-18 10:00:00", snap: null }, ["3 updates", "snap not checked"], ["Up to date"]],
+    [0, { apt: null, snap: null }, ["Unchecked"], ["Up to date", "not checked"]],
+    [0, { apt: "2026-05-18 10:00:00", snap: "2026-05-18 10:00:00" }, ["Up to date"], ["not checked"]],
+  ])("names the package managers that were not checked (%i updates, %j)", (updateCount, pkgManagerCheckedAt, shown, hidden) => {
+    mockUseDashboardSystems.mockReturnValue({
+      data: [{
+        id: 1, name: "Alpha", hostname: "alpha.local", port: 22, isReachable: 1, updateCount, securityCount: 0,
+        keptBackCount: 0, lastCheck: null, excludeFromUpgradeAll: 0, dashboardGroupId: null, dashboardOrder: 1,
+        pkgManager: "apt", detectedPkgManagers: Object.keys(pkgManagerCheckedAt), activeOperation: null, pkgManagerCheckedAt,
+      }],
+      dataUpdatedAt: Date.now(),
+    });
+    const html = renderToStaticMarkup(<MemoryRouter><Dashboard /></MemoryRouter>);
+    const status = html.slice(html.indexOf('class="system-status')).split("</a>")[0];
+    for (const text of shown) expect(status).toContain(text);
+    for (const text of hidden) expect(status).not.toContain(text);
+  });
+
   test("keeps the Upgrade All launcher available when the only updated system is busy", () => {
     mockUseDashboardSystems.mockReturnValue({
       data: [

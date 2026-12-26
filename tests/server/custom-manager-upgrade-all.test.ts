@@ -237,13 +237,29 @@ describe("upgrading everything with a custom package manager", () => {
     addUpdates(systemId, ["radarr"]);
     addUpdates(systemId, ["curl"], "apt");
 
-    expect((await applyUpgradeAll(systemId, { onlyPkgManager: "dockcheck" })).success).toBe(true);
+    expect((await applyUpgradeAll(systemId, { onlyPkgManagers: ["dockcheck"] })).success).toBe(true);
     expect(commands).toEqual(["dockcheck upgrade radarr"]);
     expect(getUpgradeHistory(systemId)).toMatchObject([{ pkgManager: "dockcheck", status: "success" }]);
 
     commands = [];
-    const result = await applyUpgradeAll(systemId, { onlyPkgManager: "snap" });
+    const result = await applyUpgradeAll(systemId, { onlyPkgManagers: ["snap"] });
     expect(result).toMatchObject({ success: false, output: "No snap updates are left to upgrade" });
+    expect(commands).toEqual([]);
+  });
+
+  test("runs several package managers and leaves out the others", async () => {
+    importDockcheck("upgrade_selected");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["apt", "dockcheck", "snap"]);
+    addUpdates(systemId, ["radarr"]);
+    addUpdates(systemId, ["curl"], "apt");
+    addUpdates(systemId, ["lxd"], "snap");
+
+    expect((await applyUpgradeAll(systemId, { onlyPkgManagers: ["apt", "snap"] })).success).toBe(true);
+    expect(getUpgradeHistory(systemId).map((entry) => entry.pkgManager).toSorted()).toEqual(["apt", "snap"]);
+    expect(commands.join()).not.toContain("dockcheck");
+
+    commands = [];
+    expect((await applyUpgradeAll(systemId, { onlyPkgManagers: [] })).success).toBe(false);
     expect(commands).toEqual([]);
   });
 

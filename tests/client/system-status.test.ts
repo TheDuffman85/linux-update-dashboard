@@ -2,9 +2,11 @@ import { describe, expect, test } from "vitest";
 import {
   deriveSystemUpdateState,
   getSystemStatusDotClass,
+  getUncheckedManagers,
   getUpdatesPanelState,
   hasHostKeyVerificationError,
   isHostKeyVerificationErrorMessage,
+  isSystemUpToDate,
   omitHostKeyVerificationErrorFromUpdatesPanelState,
   shouldClearLocalUpgrade,
 } from "../../client/lib/system-status";
@@ -25,6 +27,7 @@ function makeSystem(overrides?: {
   osLifecycleStatus?: "supported" | "support_ending" | "support_ended" | "approaching_eol" | "eol" | "unknown";
   lastCheck?: LastCheckSummary | null;
   activeOperation?: ActiveOperation | null;
+  pkgManagerCheckedAt?: Record<string, string | null>;
 }) {
   return {
     isReachable: overrides?.isReachable ?? 1,
@@ -32,8 +35,32 @@ function makeSystem(overrides?: {
     osLifecycleStatus: overrides?.osLifecycleStatus,
     lastCheck: overrides?.lastCheck ?? null,
     activeOperation: overrides?.activeOperation ?? null,
+    pkgManagerCheckedAt: overrides?.pkgManagerCheckedAt,
   };
 }
+
+describe("package managers that were not checked", () => {
+  const at = "2026-01-01 10:00:00";
+
+  test.each([
+    ["all checked", { apt: at, snap: at }, "up_to_date", true, []],
+    ["some checked", { apt: at, docker: null, snap: null }, "partly_checked", false, ["docker", "snap"]],
+    ["none checked", { apt: null, snap: null }, "unchecked", false, []],
+    ["no package managers", {}, "up_to_date", true, []],
+    ["not reported by the server", undefined, "up_to_date", true, []],
+  ])("%s", (_name, pkgManagerCheckedAt, state, upToDate, unchecked) => {
+    const system = makeSystem({ lastCheck: makeLastCheck("success"), pkgManagerCheckedAt });
+    expect(deriveSystemUpdateState(system)).toBe(state);
+    expect(isSystemUpToDate(system)).toBe(upToDate);
+    expect(getUncheckedManagers(system)).toEqual(unchecked);
+  });
+
+  test("do not hide updates that are known, and are not shown as a problem", () => {
+    const pkgManagerCheckedAt = { apt: at, snap: null };
+    expect(deriveSystemUpdateState(makeSystem({ updateCount: 3, pkgManagerCheckedAt }))).toBe("updates_available");
+    expect(getSystemStatusDotClass("partly_checked")).toBe("bg-slate-400");
+  });
+});
 
 describe("deriveSystemUpdateState", () => {
   test("returns failed when the latest check failed", () => {

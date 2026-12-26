@@ -530,6 +530,8 @@ In **Edit mode**, turn on **Group badges** to see counts for up-to-date systems,
 
 The dashboard search also accepts status filters: `is:uptodate`, `is:updates`, `is:reboot`, `is:restart`, `is:os-warning`, `is:issues`, `is:unreachable`, `is:hidden`, `is:hostkey` (a host key that needs approval or has verification turned off), and `is:pkg-issue` (a package manager issue). Prefix a filter with `-` to exclude those systems. `host:<hostname>` shows the systems whose hostname or `hostname:port` matches exactly, ignoring case.
 
+When only some of a system's package managers have been checked, for example because a schedule is limited to the others, a grey badge such as **snap not checked** names what is missing. Such a system does not count as up to date. On the system page, hover over the time next to **Available updates** to see when each package manager was last checked.
+
 Hidden systems are left out of the dashboard and its counts, but a text or `host:` search finds them, and `is:hidden` lists them all. Edit mode shows them too, so they can be grouped, moved, and given an upgrade priority. Their rows and cards have a dashed border.
 
 Click a status count to apply its filter or click it again to remove it. Choosing a different count replaces the current status filters. **Total Systems** clears all status filters while keeping text and `host:` terms. Hover over a count for a description. **Needs Reboot**, **Need Service Restart**, and **OS Warnings** appear when at least one system matches or the filter is active.
@@ -546,9 +548,9 @@ API tokens can enable this mode but cannot disable it. Blocked operations return
 
 Create a five-field cron schedule under **Schedules**. Times use the process timezone (`TZ` in Docker). The minimum interval defaults to five minutes, configurable with `LUDASH_MIN_SCHEDULE_INTERVAL_MINUTES`.
 
-- **Refresh** checks systems with stale results. Set cache duration to `0` to always refresh.
-- **Update** refreshes first, then upgrades systems with pending updates using [dashboard priorities](#dashboard-groups-and-upgrade-priorities) and [group scripts](#group-scripts). Systems already queued are skipped. If a bulk or scheduled reboot is restarting a system in one of their groups, the upgrades wait until it is back online. Hidden and excluded systems require explicit inclusion.
-- **Autoremove** removes unused packages on selected systems.
+- **Refresh** checks systems with stale results. Set cache duration to `0` to always refresh. Under **Package managers**, limit the schedule to **Selected package managers**, for example to check containers less often than system packages. The cache duration then only applies to those, and the results of the others stay until they are checked again. A schedule for **All package managers** still checks everything once any of them is stale, so limit each schedule if they should run at different intervals. An Update schedule always checks all of them.
+- **Update** refreshes first, then upgrades systems with pending updates using [dashboard priorities](#dashboard-groups-and-upgrade-priorities) and [group scripts](#group-scripts). Systems already queued are skipped. If a bulk or scheduled reboot is restarting a system in one of their groups, the upgrades wait until it is back online. A schedule for **All systems** also upgrades hidden systems and those with **Preselect** turned off. Choose **Selected systems** to limit it. Under **Package managers**, limit the schedule to **Selected package managers** to leave the updates of all others, such as containers, for a manual upgrade. They are still checked and reported, and package managers added later are not upgraded until you select them.
+- **Autoremove** removes unused packages on selected systems. Under **Package managers**, it can be limited to **Selected package managers**, for example to clean up Flatpak runtimes but not APT packages. Systems where there is nothing to run it with are skipped.
 - **Reboot** restarts all selected systems unless **Only reboot if required** is enabled. That option refreshes first and skips dismissed warnings. Systems restart by [dashboard priorities](#dashboard-groups-and-upgrade-priorities), and each priority waits until the systems before it are back online, as for a bulk reboot from the dashboard. If a bulk upgrade or an Update schedule is still working on one of their groups, the reboots wait until it has finished with that group. A Reboot schedule that is due again before its last run has finished is skipped. An Update schedule that is still refreshing does not count yet: start the Reboot schedule a few minutes after it, or the reboots may come first.
 - **Custom action** runs an [assigned action](#custom-actions) one system at a time.
 - **Notification** sends pending digests for assigned channels.
@@ -590,7 +592,7 @@ Set `LUDASH_BASE_URL`, so that links and pictures work. Notification schedules d
 Each system has retained topics below `ludash/channels/1/system_5/`, where `ludash` is the **Base topic** and `5` the ID of the system, which is in the address of its page (`/systems/5`):
 
 - **`state`** is a summary of the pending updates. Its version stands for the set of pending updates, not for a package version.
-- **`attributes`** include update counts, reboot state, the number of services and other programs that need a restart (`services_needing_restart`), reachability, the active operation, host details, and the last installation started over MQTT (`last_install`).
+- **`attributes`** include update counts, the package managers that were never checked (`unchecked_pkg_managers`), how the last check went (`last_check_status`: `success`, `warning`, `failed`, or `null`), reboot state, the number of services and other programs that need a restart (`services_needing_restart`), reachability, the active operation, host details, and the last installation started over MQTT (`last_install`).
 - **`availability`** says whether the system is reachable, and `ludash/channels/1/status` whether the dashboard is connected.
 
 **Publish the package list** adds the pending updates. **Publish connection details** adds the hostname, port, SSH user, jump host, and package manager settings, and is off by default. Everyone who can read the broker can see what is published.
@@ -612,7 +614,7 @@ If an installation fails, `last_install` and the summary say so; the output stay
 
 #### Home Assistant
 
-With Home Assistant's MQTT integration on the same broker, turn on **Publish systems** and then **Home Assistant**. It gets one device with an update entity per published system, and optionally one for the dashboard itself, which cannot be installed from there. All entities become unavailable when the dashboard stops or loses the broker. Turning it off removes them, but the systems stay published for other apps. The discovery prefix only matters if you changed it in Home Assistant.
+With Home Assistant's MQTT integration on the same broker, turn on **Publish systems** and then **Home Assistant**. It gets one device with an update entity per published system, and optionally one for the dashboard itself, which cannot be installed from there. The release text of a system also says when its last check failed or had problems, and, without known updates, which package managers were never checked. All entities become unavailable when the dashboard stops or loses the broker. Turning it off removes them, but the systems stay published for other apps. The discovery prefix only matters if you changed it in Home Assistant.
 
 #### Upgrading from a broker per notification
 

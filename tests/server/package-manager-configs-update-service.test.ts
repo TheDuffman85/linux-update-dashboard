@@ -368,6 +368,34 @@ describe("update service package manager configs", () => {
     )).toBe(true);
   });
 
+  test("applyAutoremove can be limited to some package managers", async () => {
+    const systemId = insertSystem({ pkgManager: "apt" });
+    getDb().update(systems)
+      .set({ detectedPkgManagers: JSON.stringify(["apt", "flatpak"]) })
+      .where(eq(systems.id, systemId))
+      .run();
+    const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+    const persistentCommands: string[] = [];
+    (sshManager as any).connect = async () => ({});
+    (sshManager as any).disconnect = () => {};
+    (sshManager as any).runPersistentCommand = async (_conn: unknown, command: string) => {
+      persistentCommands.push(command);
+      return { stdout: "removed", stderr: "", exitCode: 0 };
+    };
+    (sshManager as any).runCommand = async (_conn: unknown, command: string) => ({
+      stdout: command === SYSTEM_INFO_CMD ? SYSTEM_INFO_OUTPUT : "", stderr: "", exitCode: 0,
+    });
+
+    expect((await applyAutoremove(systemId, { onlyPkgManagers: ["flatpak", "docker"] })).success).toBe(true);
+    expect(persistentCommands).toHaveLength(1);
+    expect(persistentCommands[0]).toContain("flatpak uninstall --unused -y");
+
+    expect(await applyAutoremove(systemId, { onlyPkgManagers: ["docker"] })).toMatchObject({
+      success: false, output: "Autoremove is not supported for docker on this system",
+    });
+    expect(persistentCommands).toHaveLength(1);
+  });
+
   test("applyAutoremove continues after one manager command fails", async () => {
     const systemId = insertSystem({ pkgManager: "apt" });
     getDb().update(systems)

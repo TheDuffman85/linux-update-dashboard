@@ -81,6 +81,7 @@ describe("dashboard status search", () => {
       system(6, { osLifecycleStatus: "eol" }),
       system(7, { isReachable: 0 }),
       system(8, { osLifecycleStatus: "support_ended" }),
+      system(9, { pkgManagerCheckedAt: { apt: "2026-01-01 10:00:00", snap: null } }),
     ];
     const run = (search: string) => ids(filterSystemsByStatus(systems, parseDashboardSearch(search).filters));
 
@@ -92,8 +93,8 @@ describe("dashboard status search", () => {
     expect(run("is:os-warning")).toEqual([6, 8]);
     expect(run("is:uptodate is:os-warning")).toEqual([8]);
     expect(run("is:updates is:issues")).toEqual([]);
-    expect(run("-is:uptodate -is:unreachable")).toEqual([2, 3, 6, 7]);
-    expect(run("")).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(run("-is:uptodate -is:unreachable")).toEqual([2, 3, 6, 7, 9]);
+    expect(run("")).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
   test("filters host key and package manager problems, which have no card", () => {
