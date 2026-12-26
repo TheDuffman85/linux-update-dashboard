@@ -15,6 +15,8 @@ export type ScheduleRunStatus = "success" | "warning" | "failed";
 export interface RefreshScheduleConfig {
   cron: string;
   cacheDurationHours: number;
+  /** Checks only the updates of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface UpdateScheduleConfig {
@@ -25,6 +27,8 @@ export interface UpdateScheduleConfig {
 
 export interface AutoremoveScheduleConfig {
   cron: string;
+  /** Removes only unused packages of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface RebootScheduleConfig {
@@ -99,17 +103,28 @@ export function isNotificationScheduleConfig(
   return "cron" in config && "notificationIds" in config;
 }
 
+/** The schedule types that can be limited to some package managers. */
+export type ManagerScheduleType = "refresh" | "update" | "autoremove";
+
+export function isManagerScheduleType(type: ScheduleType): type is ManagerScheduleType {
+  return type === "refresh" || type === "update" || type === "autoremove";
+}
+
 /**
- * The package managers an Update schedule can be limited to: the active ones of the systems in
- * its scope, and any other in `chosen`, as those still apply once a system has them again.
+ * The package managers a schedule can be limited to: the active ones of the systems in its
+ * scope, for Autoremove only those that support it, and any other in `chosen`, as those still
+ * apply once a system has them again.
  */
 export function getSelectableManagers(
-  systems: Pick<System, "id" | "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers">[],
+  type: ManagerScheduleType,
+  systems: Pick<System, "id" | "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers" | "autoremoveSupport">[],
   systemIds: number[] | null,
   chosen: readonly string[],
 ): string[] {
   const inScope = systemIds === null ? systems : systems.filter((system) => systemIds.includes(system.id));
-  return [...new Set([...inScope.flatMap(getActiveManagers), ...chosen])].toSorted();
+  const available = inScope.flatMap((system) =>
+    type === "autoremove" ? system.autoremoveSupport?.supportedManagers ?? [] : getActiveManagers(system));
+  return [...new Set([...available, ...chosen])].toSorted();
 }
 
 export function useSchedules() {

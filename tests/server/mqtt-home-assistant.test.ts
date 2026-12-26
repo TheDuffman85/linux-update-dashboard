@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import mqtt from "mqtt";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { homeAssistantDevices, mqttBrokers, mqttCleanups, notifications, systems, updateCache } from "../../server/db/schema";
+import { homeAssistantDevices, mqttBrokers, mqttCleanups, notifications, systems, updateCache, updateHistory } from "../../server/db/schema";
 import { logger } from "../../server/logger";
 import mqttRoutes from "../../server/routes/mqtt";
 import { getEncryptor, initEncryptor } from "../../server/security";
@@ -201,6 +201,65 @@ describe("MQTT brokers and Home Assistant", () => {
       getDb().delete(updateCache).run();
       await runtime.syncSystemState();
       expect(read(topic(deviceId, systemId, "state")).release_summary).toBe("System up to date");
+    });
+
+    test("a system is not called up to date before all its package managers were checked", async () => {
+      const { systemId, deviceId } = await startWithOneSystem();
+      getDb().delete(updateCache).run();
+      const summaryAfter = async (checked: string[], disabled: string[] = []) => {
+        getDb().update(systems).set({
+          detectedPkgManagers: '["apt","docker","snap"]',
+          disabledPkgManagers: JSON.stringify(disabled),
+          pkgManagerChecks: JSON.stringify(Object.fromEntries(checked.map((name) => [name, { checkedAt: "2026-01-01 10:00:00" }]))),
+        }).where(eq(systems.id, systemId)).run();
+        await runtime.syncSystemState();
+        return read(topic(deviceId, systemId, "state")).release_summary;
+      };
+      expect(await summaryAfter([])).toBe("Not checked for updates yet");
+      expect(await summaryAfter(["apt"])).toBe("No known updates. Not checked yet: docker, snap");
+      expect(read(topic(deviceId, systemId, "attributes"))).toMatchObject({
+        unchecked_pkg_managers: ["docker", "snap"], last_check_status: null,
+      });
+      expect(await summaryAfter(["apt", "docker"], ["snap"])).toBe("System up to date");
+      expect(await summaryAfter(["apt", "docker", "snap"])).toBe("System up to date");
+
+      getDb().insert(updateCache).values({ systemId, pkgManager: "apt", packageName: "bash", newVersion: "2" }).run();
+      expect(await summaryAfter(["apt"])).toBe("1 update: bash");
+    });
+
+    test("a failed check is mentioned, without its error", async () => {
+      const { systemId, deviceId } = await startWithOneSystem();
+      const checkedAt = "2026-01-01 10:00:00";
+      const summaryAfter = async (status: string, checks: object) => {
+        getDb().delete(updateHistory).run();
+        getDb().insert(updateHistory).values({
+          systemId, action: "check", pkgManager: "apt", status, error: status === "success" ? null : "secret output",
+          startedAt: "2026-01-01 09:59:00", completedAt: checkedAt,
+        }).run();
+        getDb().update(systems).set({ detectedPkgManagers: '["apt","snap"]', pkgManagerChecks: JSON.stringify(checks) })
+          .where(eq(systems.id, systemId)).run();
+        await runtime.syncSystemState();
+        return read(topic(deviceId, systemId, "state")).release_summary;
+      };
+      const failed = "The last check failed, see the dashboard for details.";
+      const warned = "The last check had problems, see the dashboard for details.";
+      const all = { apt: { checkedAt }, snap: { checkedAt } };
+      expect(await summaryAfter("success", all)).toBe("1 update: bash");
+      expect(await summaryAfter("warning", all)).toBe(`1 update: bash. ${warned}`);
+
+      getDb().delete(updateCache).run();
+      expect(await summaryAfter("failed", all)).toBe(`No known updates. ${failed}`);
+      expect(await summaryAfter("warning", all)).toBe(`No known updates. ${warned}`);
+      expect(read(topic(deviceId, systemId, "attributes"))).toMatchObject({
+        unchecked_pkg_managers: [], last_check_status: "warning",
+      });
+      expect(await summaryAfter("failed", { apt: { checkedAt } })).toBe(`No known updates. ${failed} Not checked yet: snap`);
+      expect(await summaryAfter("failed", {})).toBe(`No known updates. ${failed}`);
+      expect(await summaryAfter("success", all)).toBe("System up to date");
+      // Snap failed earlier, and the last check did not cover it.
+      expect(await summaryAfter("success", { apt: { checkedAt }, snap: { checkedAt: "2026-01-01 08:00:00", error: "secret output" } }))
+        .toBe(`No known updates. ${warned}`);
+      expect([...broker.retained.values()].join()).not.toContain("secret output");
     });
 
     test("commands that were just turned off run nothing", async () => {

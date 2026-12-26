@@ -13,11 +13,15 @@ import {
   isRebootConfig,
   isUpdateConfig,
   getSelectableManagers,
+  isManagerScheduleType,
   useCreateSchedule,
   useDeleteSchedule,
   useReorderSchedules,
   useSchedules,
   useUpdateSchedule,
+  type AutoremoveScheduleConfig,
+  type ManagerScheduleType,
+  type RefreshScheduleConfig,
   type Schedule,
   type ScheduleConfig,
   type ScheduleType,
@@ -57,6 +61,11 @@ const TYPE_LABEL_KEYS: Record<ScheduleType, string> = {
   reboot: "pages.schedules.type.reboot",
   custom_action: "pages.schedules.type.customAction",
   notification_digest: "pages.schedules.type.notification",
+};
+const MANAGERS_HINT_KEYS: Record<ManagerScheduleType, string> = {
+  refresh: "pages.schedules.packageManagersHintRefresh",
+  update: "pages.schedules.packageManagersHint",
+  autoremove: "pages.schedules.packageManagersHintAutoremove",
 };
 
 const CRON_PRESETS: { label: string; labelKey: string; value: string }[] = [
@@ -170,16 +179,24 @@ function describeSchedule(
     });
   }
 
+  const withManagers = (description: string, pkgManagers: string[] | undefined) =>
+    pkgManagers
+      ? t("pages.schedules.descriptionWithManagers", {
+          managers: pkgManagers.join(", ") || t("pages.schedules.none"),
+          schedule: description,
+        })
+      : description;
+
   if (schedule.type === "refresh" && isRefreshConfig(schedule.config)) {
     const config = schedule.config;
     const cache =
       config.cacheDurationHours === 0
         ? t("pages.schedules.noCacheReuse")
         : t("pages.schedules.hoursCache", { hours: config.cacheDurationHours });
-    return t("pages.schedules.descriptionWithCache", {
+    return withManagers(t("pages.schedules.descriptionWithCache", {
       schedule: describeCronExpression(config.cron, t, language, use24HourTimeFormat),
       cache,
-    });
+    }), config.pkgManagers);
   }
 
   if (schedule.type === "reboot" && isRebootConfig(schedule.config)) {
@@ -189,19 +206,12 @@ function describeSchedule(
       : description;
   }
 
-  if (schedule.type === "update" && isUpdateConfig(schedule.config)) {
-    const description = describeCronExpression(schedule.config.cron, t, language, use24HourTimeFormat);
-    const { pkgManagers } = schedule.config;
-    return pkgManagers
-      ? t("pages.schedules.descriptionWithManagers", {
-          managers: pkgManagers.join(", ") || t("pages.schedules.none"),
-          schedule: description,
-        })
-      : description;
-  }
-
-  if (schedule.type === "autoremove" && isAutoremoveConfig(schedule.config)) {
-    return describeCronExpression(schedule.config.cron, t, language, use24HourTimeFormat);
+  if (
+    (schedule.type === "update" && isUpdateConfig(schedule.config)) ||
+    (schedule.type === "autoremove" && isAutoremoveConfig(schedule.config))
+  ) {
+    const { cron, pkgManagers }: UpdateScheduleConfig | AutoremoveScheduleConfig = schedule.config;
+    return withManagers(describeCronExpression(cron, t, language, use24HourTimeFormat), pkgManagers);
   }
 
   if (schedule.type === "notification_digest" && isNotificationScheduleConfig(schedule.config)) {
@@ -333,7 +343,7 @@ export function ScheduleForm({
     .filter((script) => script.operation === "custom_action")
     .sort((left, right) => left.name.localeCompare(right.name));
   const initialType = initial?.type ?? "refresh";
-  const initialRefreshConfig =
+  const initialRefreshConfig: RefreshScheduleConfig =
     initial?.config && isRefreshConfig(initial.config)
       ? initial.config
       : { cron: "*/15 * * * *", cacheDurationHours: 12 };
@@ -341,7 +351,7 @@ export function ScheduleForm({
     initial?.type === "update" && isUpdateConfig(initial.config)
       ? initial.config
       : { cron: "0 3 * * 0" };
-  const initialAutoremoveConfig =
+  const initialAutoremoveConfig: AutoremoveScheduleConfig =
     initial?.type === "autoremove" && isAutoremoveConfig(initial.config)
       ? initial.config
       : { cron: "0 3 * * 0" };
@@ -387,17 +397,20 @@ export function ScheduleForm({
   const [cacheDurationHours, setCacheDurationHours] = useState(String(initialRefreshConfig.cacheDurationHours));
   const [rebootOnlyIfRequired, setRebootOnlyIfRequired] = useState(initialRebootConfig.onlyIfRequired);
   const [customActionScriptId, setCustomActionScriptId] = useState(initialCustomActionConfig.scriptId);
-  const initialManagers = initialUpdateConfig.pkgManagers ?? [];
-  const [managerScope, setManagerScope] = useState<"all" | "selected">(
-    initialUpdateConfig.pkgManagers ? "selected" : "all",
-  );
-  const [selectedManagers, setSelectedManagers] = useState<string[]>(initialManagers);
+  const savedManagers =
+    initialUpdateConfig.pkgManagers ?? initialAutoremoveConfig.pkgManagers ?? initialRefreshConfig.pkgManagers;
+  const [managerScope, setManagerScope] = useState<"all" | "selected">(savedManagers ? "selected" : "all");
+  const [selectedManagers, setSelectedManagers] = useState<string[]>(savedManagers ?? []);
   // The saved ones stay listed after they are unchecked, so that can be undone.
-  const selectableManagers = getSelectableManagers(
-    allSystems ?? [],
-    scope === "all" ? null : selectedSystemIds,
-    [...initialManagers, ...selectedManagers],
-  );
+  const selectableManagers = isManagerScheduleType(type)
+    ? getSelectableManagers(
+        type,
+        allSystems ?? [],
+        scope === "all" ? null : selectedSystemIds,
+        [...(type === initialType ? savedManagers ?? [] : []), ...selectedManagers],
+      )
+    : [];
+  const pkgManagers = isManagerScheduleType(type) && managerScope === "selected" ? selectedManagers : undefined;
   const [cronPreset, setCronPreset] = useState(initialCronPreset);
   const [customCron, setCustomCron] = useState(initialCronPreset === "custom" ? initialCron : "");
   const [error, setError] = useState("");
@@ -423,6 +436,10 @@ export function ScheduleForm({
 
   const handleTypeChange = (nextType: ScheduleType) => {
     setType(nextType);
+    // Types differ in what the limit means and in the package managers they support.
+    const nextManagers = nextType === initialType ? savedManagers : undefined;
+    setManagerScope(nextManagers ? "selected" : "all");
+    setSelectedManagers(nextManagers ?? []);
     if (configUnreadable) return;
     const nextCron =
       nextType === "refresh"
@@ -481,6 +498,7 @@ export function ScheduleForm({
         ? {
             cron,
             cacheDurationHours: parseBoundedInteger(cacheDurationHours, 0, 168, 12),
+            ...(pkgManagers ? { pkgManagers } : {}),
           }
         : type === "notification_digest"
           ? {
@@ -491,11 +509,9 @@ export function ScheduleForm({
             ? { cron, onlyIfRequired: rebootOnlyIfRequired }
             : type === "custom_action"
               ? { cron, scriptId: customActionScriptId }
-              : type === "update" && managerScope === "selected"
-                ? { cron, pkgManagers: selectedManagers }
-                : { cron };
+              : { cron, ...(pkgManagers ? { pkgManagers } : {}) };
 
-    if (type === "update" && managerScope === "selected" && selectedManagers.length === 0) {
+    if (pkgManagers?.length === 0) {
       setError(t("pages.schedules.packageManagerRequired"));
       return;
     }
@@ -676,7 +692,7 @@ export function ScheduleForm({
         </div>
       )}
 
-      {type === "update" && (
+      {isManagerScheduleType(type) && (
         <div role="group" aria-labelledby="schedule-package-managers">
           <div id="schedule-package-managers" className={labelClass}>{t("pages.schedules.packageManagers")}</div>
           <div className="flex flex-wrap gap-3">
@@ -720,12 +736,14 @@ export function ScheduleForm({
                 ))}
                 {allSystems && selectableManagers.length === 0 && (
                   <div className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">
-                    {t("pages.schedules.noPackageManagers")}
+                    {t(type === "autoremove"
+                      ? "pages.schedules.noAutoremovePackageManagers"
+                      : "pages.schedules.noPackageManagers")}
                   </div>
                 )}
               </div>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {t("pages.schedules.packageManagersHint")}
+                {t(MANAGERS_HINT_KEYS[type])}
               </p>
             </>
           )}

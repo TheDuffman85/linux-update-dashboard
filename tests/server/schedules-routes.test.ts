@@ -310,37 +310,39 @@ describe("schedules routes and migration", () => {
     expect(JSON.parse(row?.config || "{}")).toEqual({ cron: "0 3 * * 0" });
   });
 
-  test("limits update schedules to selected package managers", async () => {
+  test.each(["update", "autoremove", "refresh"])("limits %s schedules to selected package managers", async (type) => {
     const send = (method: string, path: string, body: object) => app.request(`/api/schedules${path}`, {
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const cron = "0 3 * * 0";
+    const base = type === "refresh" ? { cron, cacheDurationHours: 6 } : { cron };
     for (const pkgManagers of [[], "apt", [""], [1]]) {
-      const res = await send("POST", "", { name: "Bad", type: "update", config: { cron, pkgManagers } });
+      const res = await send("POST", "", { name: "Bad", type, config: { ...base, pkgManagers } });
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: "pkgManagers must be null or a non-empty array of package manager names" });
     }
 
     const res = await send("POST", "", {
-      name: "Only some", type: "update", config: { cron, pkgManagers: ["apt", "removed-manager", "apt"] },
+      name: "Only some", type, config: { ...base, pkgManagers: ["apt", "removed-manager", "apt"] },
     });
     expect(res.status).toBe(201);
     const { id } = await res.json() as { id: number };
     const config = () => JSON.parse(getDb().select().from(schedules).where(eq(schedules.id, id)).get()!.config);
-    expect(config()).toEqual({ cron, pkgManagers: ["apt", "removed-manager"] });
+    expect(config()).toEqual({ ...base, pkgManagers: ["apt", "removed-manager"] });
 
     // Turning it off and on keeps the limit.
     expect((await send("PUT", `/${id}`, { enabled: false })).status).toBe(200);
-    expect(config()).toEqual({ cron, pkgManagers: ["apt", "removed-manager"] });
-    expect((await send("PUT", `/${id}`, { config: { cron, pkgManagers: null } })).status).toBe(200);
-    expect(config()).toEqual({ cron });
+    expect(config()).toEqual({ ...base, pkgManagers: ["apt", "removed-manager"] });
+    expect((await send("PUT", `/${id}`, { config: { ...base, pkgManagers: null } })).status).toBe(200);
+    expect(config()).toEqual(base);
 
-    // A stored limit that cannot be read must not turn into all package managers.
-    getDb().update(schedules).set({ config: JSON.stringify({ cron, pkgManagers: "apt" }) }).where(eq(schedules.id, id)).run();
+    // A stored limit that cannot be read must not turn into all package managers, except for a
+    // check, which changes nothing.
+    getDb().update(schedules).set({ config: JSON.stringify({ ...base, pkgManagers: "apt" }) }).where(eq(schedules.id, id)).run();
     const listed = await (await app.request(`/api/schedules/${id}`)).json() as { config: unknown };
-    expect(listed.config).toEqual({ cron, pkgManagers: [] });
+    expect(listed.config).toEqual(type === "refresh" ? base : { cron, pkgManagers: [] });
   });
 
   test("an update that repeats the type keeps the configuration", async () => {

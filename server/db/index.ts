@@ -1134,6 +1134,26 @@ export function initDatabase(
   if (addColumnIfMissing("systems", "pkg_managers_from_old_target", "INTEGER NOT NULL DEFAULT 0")) {
     _db.run(sql`UPDATE systems SET pkg_managers_from_old_target = 1 WHERE pkg_managers_detection_stale = 1`);
   }
+  // When each package manager was last checked, as Refresh schedules can be limited to some.
+  // Until now every check covered all of them.
+  if (addColumnIfMissing("systems", "pkg_manager_checks", "TEXT")) {
+    for (const table of ["update_cache", "installed_package_cache"]) {
+      _sqlite.exec(`DELETE FROM ${table}
+        WHERE system_id IN (SELECT id FROM systems WHERE pkg_managers_from_old_target = 1)`);
+    }
+    _db.run(sql`UPDATE systems SET pkg_manager_checks = (
+        SELECT json_group_object(active.value, json_object('checkedAt', systems.last_seen_at))
+        FROM json_each(CASE
+          WHEN json_valid(systems.detected_pkg_managers) THEN systems.detected_pkg_managers
+          WHEN systems.pkg_manager IS NOT NULL THEN json_array(systems.pkg_manager)
+          ELSE '[]'
+        END) AS active
+        WHERE active.value NOT IN (SELECT value FROM json_each(
+          CASE WHEN json_valid(systems.disabled_pkg_managers) THEN systems.disabled_pkg_managers ELSE '[]' END
+        ))
+      )
+      WHERE pkg_managers_from_old_target = 0 AND last_seen_at IS NOT NULL`);
+  }
 
   // Cleanup: if the dashboard restarted mid-operation, SSH-safe maintenance is
   // expected to continue remotely and should show a warning instead of failure.
@@ -2400,9 +2420,9 @@ export function syncSystemCredentialUsernames(
   `);
   if (!changed.length) return;
 
-  // As with editing a system directly, scans, needrestart consent, the need for a
-  // reboot and the last boot belong to the old SSH target. A jump login can also change the hosts behind it.
-  db.run(sql`
+  // As with editing a system directly, scans, needrestart consent, the need for a reboot, the
+  // last boot and the packages belong to the old SSH target. A jump login can also change the hosts behind it.
+  const affected = db.all<{ id: number }>(sql`
     WITH RECURSIVE affected(id) AS (
       SELECT value FROM json_each(${JSON.stringify(changed.map(({ id }) => id))})
       UNION
@@ -2418,6 +2438,7 @@ export function syncSystemCredentialUsernames(
       uptime = NULL,
       uptime_seconds = NULL,
       last_seen_at = NULL,
+      pkg_manager_checks = NULL,
       reboot_dismissed_boot_id = NULL,
       reboot_dismissed_uptime_seconds = NULL,
       reboot_dismissed_at = NULL,
@@ -2425,7 +2446,11 @@ export function syncSystemCredentialUsernames(
       pkg_managers_detection_stale = 1,
       pkg_managers_detection_version = lower(hex(randomblob(16)))
     WHERE id IN (SELECT id FROM affected)
+    RETURNING id
   `);
+  const affectedIds = JSON.stringify(affected.map(({ id }) => id));
+  db.run(sql`DELETE FROM update_cache WHERE system_id IN (SELECT value FROM json_each(${affectedIds}))`);
+  db.run(sql`DELETE FROM installed_package_cache WHERE system_id IN (SELECT value FROM json_each(${affectedIds}))`);
 }
 
 function migrateLegacyCredentials(

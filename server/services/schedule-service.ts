@@ -2,7 +2,6 @@ import { asc, eq, inArray } from "drizzle-orm";
 import { Cron } from "croner";
 import { getDb } from "../db";
 import { notifications, schedules, systems } from "../db/schema";
-import * as cacheService from "./cache-service";
 import * as systemService from "./system-service";
 import { getScriptById } from "./script-service";
 
@@ -18,6 +17,8 @@ export type ScheduleRunStatus = "success" | "warning" | "failed";
 export interface RefreshScheduleConfig {
   cron: string;
   cacheDurationHours: number;
+  /** Checks only the updates of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface UpdateScheduleConfig {
@@ -28,6 +29,8 @@ export interface UpdateScheduleConfig {
 
 export interface AutoremoveScheduleConfig {
   cron: string;
+  /** Removes only unused packages of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface RebootScheduleConfig {
@@ -169,7 +172,7 @@ function normalizePositiveIntegerArray(value: unknown): number[] {
 }
 
 /**
- * The package managers an Update schedule is limited to, or undefined for all of them. A limit
+ * The package managers a schedule is limited to, or undefined for all of them. A limit
  * that cannot be read stays one without managers, so it never extends to all of them.
  */
 function normalizePkgManagers(value: unknown): string[] | undefined {
@@ -201,6 +204,7 @@ function normalizeScheduleConfig(
               15,
             ),
           );
+    const pkgManagers = normalizePkgManagers(source.pkgManagers);
     return {
       cron,
       cacheDurationHours: normalizeInteger(
@@ -209,6 +213,8 @@ function normalizeScheduleConfig(
         168,
         DEFAULT_REFRESH_CONFIG.cacheDurationHours,
       ),
+      // A check changes nothing, so a limit that cannot be read is dropped instead of stopping all checks.
+      ...(pkgManagers?.length ? { pkgManagers } : {}),
     };
   }
 
@@ -236,29 +242,23 @@ function normalizeScheduleConfig(
     };
   }
 
-  if (type === "update") {
-    const pkgManagers = normalizePkgManagers(source.pkgManagers);
-    return {
-      cron: cron || DEFAULT_UPDATE_CONFIG.cron,
-      ...(pkgManagers ? { pkgManagers } : {}),
-    };
-  }
-
+  const pkgManagers = normalizePkgManagers(source.pkgManagers);
   return {
     cron:
       cron ||
       (type === "autoremove"
         ? DEFAULT_AUTOREMOVE_CONFIG.cron
         : DEFAULT_UPDATE_CONFIG.cron),
+    ...(pkgManagers ? { pkgManagers } : {}),
   };
 }
 
 /**
- * What stands in for an unreadable configuration. Those of Update and Reboot schedules could
- * have been restricted, so they get the restriction instead of the unrestricted default.
+ * What stands in for an unreadable configuration. Those of Update, Autoremove, and Reboot
+ * schedules could have been restricted, so they get the restriction instead of the unrestricted default.
  */
 function getUnreadableConfigFallback(type: ScheduleType): Record<string, unknown> {
-  if (type === "update") return { pkgManagers: [] };
+  if (type === "update" || type === "autoremove") return { pkgManagers: [] };
   if (type === "reboot") return { onlyIfRequired: true };
   return {};
 }
@@ -376,7 +376,7 @@ export function validateScheduleConfig(type: ScheduleType, config: unknown): str
     return `cron must not run more often than every ${minScheduleIntervalMinutes} minute${minScheduleIntervalMinutes === 1 ? "" : "s"}`;
   }
 
-  if (type === "update") {
+  if (type === "refresh" || type === "update" || type === "autoremove") {
     const pkgManagers = (config as Record<string, unknown>).pkgManagers;
     // Unknown names are fine, as a chosen package manager can be deleted later on.
     if (
@@ -720,20 +720,6 @@ export function getScopedSystemIds(systemIds: number[] | null): number[] {
     .from(systems)
     .all()
     .map((row) => row.id);
-}
-
-export function isSystemCacheStale(systemId: number, cacheDurationHours: number): boolean {
-  if (cacheDurationHours === 0) return true;
-  const lastCheckedAt = cacheService.getCacheTimestamp(systemId);
-  if (!lastCheckedAt) return true;
-
-  try {
-    const cachedDate = new Date(`${lastCheckedAt}Z`);
-    const threshold = new Date(Date.now() - cacheDurationHours * 60 * 60 * 1000);
-    return cachedDate < threshold;
-  } catch {
-    return true;
-  }
 }
 
 export function getKnownSystemIds(): Set<number> {

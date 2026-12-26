@@ -2,7 +2,7 @@ import { containerConfig, isContainerEngine } from "../../shared/containers";
 import { createHash } from "crypto";
 import { and, asc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb, isSystemConnectionUniqueConstraintError } from "../db";
-import { dashboardGroups, settings, systems, updateCache, upgradeBatchItems, upgradeBatches } from "../db/schema";
+import { dashboardGroups, settings, systems, upgradeBatchItems, upgradeBatches } from "../db/schema";
 import { disabledOsLifecycle, resolveOsLifecycle } from "../distro-lifecycle";
 import { getEncryptor } from "../security";
 import { logger } from "../logger";
@@ -11,8 +11,11 @@ import { forgetSystemSecrets, rememberSystemSecret } from "./secret-registry";
 import { MIN_REDACTED_SECRET_LENGTH } from "../ssh/secret-input";
 import { sanitizeAndMask } from "../utils/sanitize";
 import { OperationCancelledError } from "./active-operation-store";
+import { getActivePkgManagers } from "./active-pkg-managers";
 import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
+import * as installedPackageService from "./installed-package-service";
+import { getManagersClaimedFrom } from "./package-ownership";
 import { copySystemCustomLinks } from "./custom-link-service";
 import type { ApprovedHostKeyInput } from "./system-connection-validation";
 import type { SSHConnectionManager } from "../ssh/connection";
@@ -61,7 +64,7 @@ import {
   parseServiceRestartScan,
 } from "../ssh/system-info";
 
-export { parseServiceRestartInfo, parseServiceRestartSkipPatterns };
+export { getActivePkgManagers, parseServiceRestartInfo, parseServiceRestartSkipPatterns };
 
 export const MAX_PROXY_JUMP_DEPTH = 10;
 const DASHBOARD_UNGROUPED_SORT_ORDER_KEY = "dashboard_ungrouped_sort_order";
@@ -1142,6 +1145,7 @@ function clearedMachineState() {
     uptime: null,
     uptimeSeconds: null,
     lastSeenAt: null,
+    pkgManagerChecks: null,
     rebootDismissedBootId: null,
     rebootDismissedUptimeSeconds: null,
     rebootDismissedAt: null,
@@ -1301,10 +1305,9 @@ export function updateSystem(
       .set(values as Partial<typeof systems.$inferInsert>)
       .where(eq(systems.id, systemId))
       .run();
-    if (targetChanged) resetMachineStateBehindJumpHost(systemId);
-    if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
-      cacheService.invalidateCache(systemId);
-    } else if (data.pkgManagerConfigs !== undefined) {
+    if (targetChanged) discardResultsOfOldTarget(systemId);
+    if (disabledPkgManagersChanged || detectedPkgManagersChanged) discardResultsOfInactiveManagers(systemId, existing);
+    if (data.pkgManagerConfigs !== undefined) {
       clearDisabledWatchtowerUpdates(systemId, existing.pkgManagerConfigs, data.pkgManagerConfigs);
     }
   } catch (error) {
@@ -1319,9 +1322,22 @@ function clearDisabledWatchtowerUpdates(systemId: number, previous: string | nul
   const before = parsePackageManagerConfigs(previous);
   for (const engine of ["docker", "podman"] as const) {
     if (containerConfig(before?.[engine]).watchtowerEnabled && !containerConfig(next?.[engine]).watchtowerEnabled) {
-      getDb().delete(updateCache).where(and(eq(updateCache.systemId, systemId), eq(updateCache.pkgManager, engine))).run();
+      cacheService.invalidateCache(systemId, (name) => name !== engine);
     }
   }
+}
+
+/**
+ * Discards what was found with package managers that a system no longer uses. `before` is the
+ * system before its package managers changed. The results of the others still apply, except
+ * where they left out packages that one of those owned.
+ */
+function discardResultsOfInactiveManagers(systemId: number, before: Parameters<typeof getActivePkgManagers>[0]): void {
+  const system = getSystem(systemId);
+  if (!system) return;
+  const active = getActivePkgManagers(system);
+  const claimed = getManagersClaimedFrom(getActivePkgManagers(before).filter((name) => !active.includes(name)));
+  cacheService.invalidateCache(systemId, (name) => active.includes(name) && !claimed.includes(name));
 }
 
 /**
@@ -1388,9 +1404,8 @@ export function updateSystemPackageManagers(
     removeSystemOverridesForPackageManagers(systemId, data.disabledPkgManagers.filter((manager) => !previouslyDisabled.has(manager)));
   }
   if (removed.length > 0) removeSystemOverridesForPackageManagers(systemId, removed);
-  if (disabledPkgManagersChanged || detectedPkgManagersChanged) {
-    cacheService.invalidateCache(systemId);
-  } else if (data.pkgManagerConfigs !== undefined) {
+  if (disabledPkgManagersChanged || detectedPkgManagersChanged) discardResultsOfInactiveManagers(systemId, existing);
+  if (data.pkgManagerConfigs !== undefined) {
     clearDisabledWatchtowerUpdates(systemId, existing.pkgManagerConfigs, data.pkgManagerConfigs);
   }
 }
@@ -1589,13 +1604,21 @@ function needrestartOffValues(
   return values;
 }
 
+/** Discards the updates and installed packages of a machine that a system no longer points at. */
+export function discardMachinePackages(systemId: number): void {
+  cacheService.invalidateCache(systemId);
+  installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, []);
+}
+
 /**
- * Discards the machine state of every system that connects through `systemId`,
- * directly or further down the chain. Their own target fields name the jump host
- * only by ID, so a new address for it can lead them to another machine, which the
- * state does not describe.
+ * Discards what was found on the old machine after a system's SSH target changed. This
+ * includes the machine state of every system that connects through it, directly or further
+ * down the chain. Their own target fields name the jump host only by ID, so a new address
+ * for it can lead them to another machine, which the state does not describe.
+ * `syncSystemCredentialUsernames` does the same.
  */
-function resetMachineStateBehindJumpHost(systemId: number): void {
+function discardResultsOfOldTarget(systemId: number): void {
+  discardMachinePackages(systemId);
   const seen = new Set<number>([systemId]);
   const queue = [systemId];
   while (queue.length > 0) {
@@ -1608,6 +1631,7 @@ function resetMachineStateBehindJumpHost(systemId: number): void {
         .set(clearedMachineState())
         .where(eq(systems.id, dependent.id))
         .run();
+      discardMachinePackages(dependent.id);
     }
   }
 }
@@ -2416,7 +2440,8 @@ export function previouslyDetectedManagers(system: {
  * Detects the system's package managers and stores what was found, also when that is
  * fewer than before or none. A manager whose detection could not finish keeps its
  * earlier answer, and the system is marked so its next check tries again: a manager
- * added since could otherwise go unnoticed for good.
+ * added since could otherwise go unnoticed for good. Nothing is stored if the system was
+ * pointed at another machine meanwhile, as `conn` still leads to the old one.
  */
 export async function detectAndStorePkgManager(
   systemId: number,
@@ -2428,6 +2453,7 @@ export async function detectAndStorePkgManager(
 ): Promise<string[]> {
   const db = getDb();
   const system = getSystem(systemId);
+  const route = system && connectionRouteKey(system);
   const detectedBefore = normalizeStringList(system?.detectedPkgManagers);
   const listedBefore = detectedBefore.length === 0 && system?.pkgManager ? [system.pkgManager] : detectedBefore;
   // Taken before detection runs, so a detection script changed meanwhile keeps the mark.
@@ -2436,12 +2462,14 @@ export async function detectAndStorePkgManager(
     systemId, sshManager, conn, previouslyDetectedManagers(system), system?.pkgManagerConfigs, reporter, signal,
   );
   if (signal?.aborted) throw new OperationCancelledError();
+  const current = getSystem(systemId);
+  if (system && current && connectionRouteKey(current) !== route) return [];
 
   db.update(systems)
     .set({
       pkgManager: detected[0] ?? null,
       detectedPkgManagers: JSON.stringify(detected),
-      ...detectionState(unanswered.length > 0 || revision !== currentDetectionRevision(getSystem(systemId))),
+      ...detectionState(unanswered.length > 0 || revision !== currentDetectionRevision(current)),
     })
     .where(eq(systems.id, systemId))
     .run();
@@ -2452,7 +2480,7 @@ export async function detectAndStorePkgManager(
     });
   }
   if (JSON.stringify(normalizeStringList(detected)) !== JSON.stringify(normalizeStringList(listedBefore))) {
-    cacheService.invalidateCache(systemId);
+    if (system) discardResultsOfInactiveManagers(systemId, system);
   }
 
   return detected;
@@ -2504,22 +2532,6 @@ export function needsPkgManagerDetection(system: {
 /** Whether a detection found at least one package manager for the system. */
 export function hasDetectedPkgManagers(system: { detectedPkgManagers: string | null }): boolean {
   return normalizeStringList(system.detectedPkgManagers).length > 0;
-}
-
-export function getActivePkgManagers(system: {
-  detectedPkgManagers: string | null;
-  disabledPkgManagers: string | null;
-  pkgManager: string | null;
-}): string[] {
-  const detected: string[] = system.detectedPkgManagers
-    ? JSON.parse(system.detectedPkgManagers)
-    : system.pkgManager
-      ? [system.pkgManager]
-      : [];
-  const disabled: string[] = system.disabledPkgManagers
-    ? JSON.parse(system.disabledPkgManagers)
-    : [];
-  return detected.filter((m) => !disabled.includes(m));
 }
 
 /**
@@ -2747,7 +2759,7 @@ export function persistTrustedHostKey(
     .where(eq(systems.id, systemId))
     .run();
   if (existing && existing.trustedHostKeyFingerprintSha256 !== approvedHostKey.fingerprintSha256) {
-    resetMachineStateBehindJumpHost(systemId);
+    discardResultsOfOldTarget(systemId);
   }
 }
 
@@ -2766,5 +2778,5 @@ export function clearTrustedHostKey(systemId: number): void {
     })
     .where(eq(systems.id, systemId))
     .run();
-  if (existing?.trustedHostKeyFingerprintSha256) resetMachineStateBehindJumpHost(systemId);
+  if (existing?.trustedHostKeyFingerprintSha256) discardResultsOfOldTarget(systemId);
 }

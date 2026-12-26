@@ -31,8 +31,8 @@ describe("maintenance schedules", () => {
     return getDb()
       .insert(systems)
       .values([
-        { name: "Alpha", hostname: "alpha.local", username: "root" },
-        { name: "Bravo", hostname: "bravo.local", username: "root" },
+        { name: "Alpha", hostname: "alpha.local", username: "root", pkgManager: "apt", detectedPkgManagers: '["apt","docker"]' },
+        { name: "Bravo", hostname: "bravo.local", username: "root", pkgManager: "apt", detectedPkgManagers: '["apt","flatpak"]' },
       ])
       .returning({ id: systems.id })
       .all()
@@ -58,6 +58,95 @@ describe("maintenance schedules", () => {
     const row = getDb().select().from(schedules).where(eq(schedules.id, id)).get();
     expect(row?.lastRunStatus).toBe("warning");
     expect(row?.lastRunMessage).toBe("Ran autoremove on 1 system, 1 failed");
+  });
+
+  test("an autoremove schedule skips systems without a package manager to run it with", async () => {
+    const systemIds = insertSystems();
+    const [alpha, bravo] = systemIds;
+    const [apk] = getDb().insert(systems)
+      .values({ name: "Alpine", hostname: "alpine.local", username: "root", pkgManager: "apk", detectedPkgManagers: '["apk"]' })
+      .returning({ id: systems.id }).all().map((row) => row.id);
+    const applyAutoremove = vi.spyOn(updateService, "applyAutoremove").mockResolvedValue({ success: true, output: "clean" });
+    const run = async (pkgManagers?: string[]) => {
+      applyAutoremove.mockClear();
+      const id = scheduleService.createSchedule({
+        name: "Cleanup", type: "autoremove", systemIds: [...systemIds, apk], config: { cron: "0 3 * * 0", pkgManagers },
+      });
+      await schedulerTesting.runAutoremoveSchedule(scheduleService.getSchedule(id)!);
+      return scheduleService.getSchedule(id);
+    };
+
+    expect(await run()).toMatchObject({
+      lastRunStatus: "success", lastRunMessage: "Ran autoremove on 2 systems, skipped 1 without autoremove",
+    });
+    expect(applyAutoremove.mock.calls).toEqual([[alpha, {}], [bravo, {}]]);
+
+    expect(await run(["flatpak", "docker"])).toMatchObject({
+      lastRunStatus: "success",
+      lastRunMessage: "Ran autoremove on 1 system, skipped 2 without autoremove for the selected package managers",
+    });
+    expect(applyAutoremove.mock.calls).toEqual([[bravo, { onlyPkgManagers: ["flatpak", "docker"] }]]);
+  });
+
+  test("an autoremove schedule reports a system whose scripts cannot be resolved as failed", async () => {
+    const [alpha] = insertSystems();
+    vi.spyOn(updateService, "getAutoremoveManagers").mockImplementation(() => { throw new Error("broken script"); });
+    const id = scheduleService.createSchedule({
+      name: "Cleanup", type: "autoremove", systemIds: [alpha], config: { cron: "0 3 * * 0" },
+    });
+    await schedulerTesting.runAutoremoveSchedule(scheduleService.getSchedule(id)!);
+    expect(scheduleService.getSchedule(id)).toMatchObject({
+      lastRunStatus: "failed", lastRunMessage: "Ran autoremove on 0 systems, 1 failed",
+    });
+  });
+
+  describe("a refresh schedule limited to some package managers", () => {
+    const HOUR = 60 * 60 * 1000;
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString().replace("T", " ").replace("Z", "");
+
+    async function run(systemIds: number[], pkgManagers?: string[], forceAll = false) {
+      const checkUpdates = vi.spyOn(updateService, "checkUpdates").mockResolvedValue([]);
+      checkUpdates.mockClear();
+      const id = scheduleService.createSchedule({
+        name: "Refresh", type: "refresh", systemIds, config: { cron: "0 * * * *", cacheDurationHours: 6, pkgManagers },
+      });
+      await schedulerTesting.runRefreshSchedule(scheduleService.getSchedule(id)!, forceAll);
+      return { calls: checkUpdates.mock.calls, message: scheduleService.getSchedule(id)?.lastRunMessage };
+    }
+
+    test("checks only the systems that have them, also at startup", async () => {
+      const systemIds = insertSystems();
+      for (const forceAll of [false, true]) {
+        const { calls, message } = await run(systemIds, ["docker"], forceAll);
+        expect(calls).toEqual([[systemIds[0], { onlyPkgManagers: ["docker"] }]]);
+        expect(message).toBe("Refreshed 1 system");
+      }
+      expect(await run(systemIds, ["pacman"])).toEqual({
+        calls: [], message: "No system has the selected package managers",
+      });
+    });
+
+    test("goes by the age of their own results", async () => {
+      const [alpha] = insertSystems();
+      getDb().update(systems).set({
+        lastSeenAt: ago(0),
+        pkgManagerChecks: JSON.stringify({ apt: { checkedAt: ago(HOUR) }, docker: { checkedAt: ago(7 * HOUR) } }),
+      }).where(eq(systems.id, alpha)).run();
+
+      expect((await run([alpha], ["apt"])).message).toBe("No stale systems to refresh");
+      expect((await run([alpha], ["docker"])).calls).toHaveLength(1);
+      // One that covers all package managers is due as well, as not all results are recent.
+      expect((await run([alpha])).calls).toEqual([[alpha, {}]]);
+    });
+
+    test("still checks a system whose package managers are not known yet", async () => {
+      const [alpha] = insertSystems();
+      getDb().update(systems).set({ pkgManager: null, detectedPkgManagers: null }).where(eq(systems.id, alpha)).run();
+      expect((await run([alpha], ["docker"])).calls).toHaveLength(1);
+      // But not again right away when it turns out to have none of them.
+      getDb().update(systems).set({ lastSeenAt: ago(HOUR) }).where(eq(systems.id, alpha)).run();
+      expect((await run([alpha], ["docker"])).calls).toHaveLength(0);
+    });
   });
 
   test("an autoremove schedule fails without removing packages when its configuration cannot be read", async () => {

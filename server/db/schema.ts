@@ -230,6 +230,8 @@ export const systems = sqliteTable("systems", {
   systemInfoUpdatedAt: text("system_info_updated_at"),
   isReachable: integer("is_reachable").notNull().default(0),
   lastSeenAt: text("last_seen_at"),
+  /** JSON `{ [pkgManager]: PkgManagerCheck }`, see cache-service. Null when none was checked. */
+  pkgManagerChecks: text("pkg_manager_checks"),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),

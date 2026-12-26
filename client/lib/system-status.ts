@@ -15,6 +15,7 @@ export type SystemUpdateState =
   | "updates_available"
   | "eol"
   | "up_to_date"
+  | "partly_checked"
   | "unchecked";
 
 type SystemStatusInput = {
@@ -22,6 +23,7 @@ type SystemStatusInput = {
   updateCount: number;
   osLifecycleStatus?: OsLifecycleStatus;
   lastCheck: LastCheckSummary | null;
+  pkgManagerCheckedAt?: Record<string, string | null>;
   activeOperation?: ActiveOperation | null;
 };
 
@@ -52,20 +54,38 @@ export function hasLifecycleWarning(system: { osLifecycleStatus?: OsLifecycleSta
   );
 }
 
+type ManagerChecks = Pick<SystemStatusInput, "pkgManagerCheckedAt">;
+
+function hasUncheckedManager(system: ManagerChecks): boolean {
+  return Object.values(system.pkgManagerCheckedAt ?? {}).includes(null);
+}
+
+/**
+ * The package managers that are still to be checked on a system where others were. Empty when
+ * none was checked, as the whole system is unchecked then.
+ */
+export function getUncheckedManagers(system: ManagerChecks): string[] {
+  const checks = Object.entries(system.pkgManagerCheckedAt ?? {});
+  const unchecked = checks.filter(([, checkedAt]) => checkedAt === null).map(([name]) => name);
+  return unchecked.length < checks.length ? unchecked : [];
+}
+
 /**
  * Patch status, not support status: a release that still receives updates counts as
  * up to date even with a lifecycle warning. Only EOL is excluded, because a system
- * with no updates available may simply have no more patches coming.
+ * with no updates available may simply have no more patches coming. A package manager
+ * that was never checked may have updates that nobody knows of yet.
  * Mirrors the `upToDate` count in `/api/dashboard/stats`.
  */
 export function isSystemUpToDate(
-  system: Pick<SystemStatusInput, "isReachable" | "updateCount" | "osLifecycleStatus" | "lastCheck">,
+  system: Pick<SystemStatusInput, "isReachable" | "updateCount" | "osLifecycleStatus" | "lastCheck" | "pkgManagerCheckedAt">,
 ): boolean {
   return (
     system.updateCount === 0 &&
     system.isReachable === 1 &&
     !hasCheckIssue(system) &&
-    system.osLifecycleStatus !== "eol"
+    system.osLifecycleStatus !== "eol" &&
+    !hasUncheckedManager(system)
   );
 }
 
@@ -121,8 +141,9 @@ export function deriveSystemUpdateState(
   if (system.lastCheck?.status === "warning") return "check_warning";
   if (system.updateCount > 0) return "updates_available";
   if (system.osLifecycleStatus === "eol") return "eol";
-  if (system.isReachable === 1) return "up_to_date";
-  return "unchecked";
+  if (system.isReachable !== 1) return "unchecked";
+  if (!hasUncheckedManager(system)) return "up_to_date";
+  return getUncheckedManagers(system).length > 0 ? "partly_checked" : "unchecked";
 }
 
 export function getSystemStatusDotClass(state: SystemUpdateState): string {

@@ -4,6 +4,7 @@ import { updateCache, updateHistory } from "../db/schema";
 import {
   ConnectionSettingsChangedError,
   getSSHManager,
+  isHostKeyAutoApproveEnabled,
   isSSHAuthenticationError,
   EXIT_MONITORING_LOST,
   EXIT_FILES_GONE,
@@ -278,6 +279,24 @@ export function getLatestCompletedChecks(systemIds: number[]): Map<number, LastC
       error: row.error,
       startedAt: row.startedAt,
       completedAt: row.completedAt,
+    });
+  }
+
+  // What went wrong in the last check of a package manager also counts when the entry above does
+  // not cover it: a check limited to others says nothing about it, and the check that follows an
+  // upgrade or autoremove has no entry of its own.
+  for (const [systemId, checks] of cacheService.getPkgManagerChecksBySystem(uniqueIds)) {
+    const latest = latestChecks.get(systemId);
+    if (latest?.status === "failed") continue;
+    const others = Object.values(checks).filter(({ error, checkedAt }) =>
+      error && !(latest && checkedAt >= latest.startedAt && checkedAt <= (latest.completedAt ?? checkedAt))
+      && !latest?.error?.includes(error));
+    if (others.length === 0) continue;
+    const { checkedAt } = others[0];
+    latestChecks.set(systemId, {
+      ...(latest ?? { startedAt: checkedAt, completedAt: checkedAt }),
+      status: "warning",
+      error: [latest?.error, ...others.map((check) => check.error)].filter(Boolean).join("\n\n"),
     });
   }
 
@@ -1521,6 +1540,8 @@ async function checkUpdatesUnlocked(
     onRoute?: (route: string) => void;
     /** Receives the managers whose updates are known now. A failed one leaves no updates in the cache either. */
     onChecked?: (pkgManagers: string[]) => void;
+    /** Checks only these package managers. What is known about the others stays. */
+    onlyPkgManagers?: string[];
   },
 ): Promise<ParsedUpdate[]> {
   const pub = silent
@@ -1541,15 +1562,35 @@ async function checkUpdatesUnlocked(
   let allUpdates: ParsedUpdate[] = [];
   const allCommands: string[] = [];
   const allSteps: ActivityStep[] = [];
-  const checkErrors: string[] = [];
+  let checkErrors: { pkgManager: string; message: string }[] = [];
   let checkOutput = "";
-  let successfulChecks = 0;
-  const successfulPkgManagers: string[] = [];
+  let successfulPkgManagers: string[] = [];
 
   let conn;
+  let route = systemService.connectionRouteKey(system);
+  let activeManagers: string[] = [];
+  // Those of them that this check covers.
   let pkgManagers: string[] = [];
+  // Those of them that have no update check to run.
+  const withoutCheck: string[] = [];
   // Whether system info, a service restart scan, or detection failed or warned.
   let preparationProblem = false;
+  // Whether the system was pointed at another host since the check connected.
+  const hasMoved = () => {
+    const current = systemService.getSystem(systemId);
+    return !!current && systemService.connectionRouteKey(current) !== route;
+  };
+  const discardForMovedSystem = (): ParsedUpdate[] => {
+    // The change discarded what was known, but this check may have stored packages since.
+    systemService.discardMachinePackages(systemId);
+    const message = "The system now points at another host, so the results were discarded.";
+    pub({ type: "error", message });
+    pub({ type: "done", success: false, completedAt: getCurrentTimestamp() });
+    if (!silent) {
+      logHistory(systemId, "check", pkgManagers.join(",") || system.pkgManager || "unknown", "failed", { steps: allSteps, error: message });
+    }
+    return [];
+  };
   try {
     throwIfActiveOperationCancelled(systemId);
     publishSshConnectionStep(
@@ -1558,8 +1599,16 @@ async function checkUpdatesUnlocked(
     );
     conn = await sshManager.connect(system as Record<string, unknown>, {
       systemId,
-      beforeConnect: () => options?.onRoute?.(systemService.connectionRouteKey(system)),
+      beforeConnect: () => {
+        // The jump hosts may have changed while the check waited for its turn.
+        route = systemService.connectionRouteKey(system);
+        options?.onRoute?.(route);
+      },
     });
+    // In that test mode, connecting may have stored the host key that is part of the route.
+    if (isHostKeyAutoApproveEnabled()) {
+      route = systemService.connectionRouteKey(systemService.getSystem(systemId) ?? system);
+    }
     throwIfActiveOperationCancelled(systemId);
 
     // Update system info
@@ -1582,6 +1631,7 @@ async function checkUpdatesUnlocked(
     // Detect package managers while none are on record, or after a detection script
     // changed. An empty list counts too: a detection that failed or found nothing must
     // not leave the system without any for good.
+    if (hasMoved()) return discardForMovedSystem();
     if (systemService.needsPkgManagerDetection(system)) {
       await systemService.detectAndStorePkgManager(
         systemId,
@@ -1591,24 +1641,25 @@ async function checkUpdatesUnlocked(
         signal,
       );
       throwIfActiveOperationCancelled(systemId);
-      // Re-read system to get updated detected list
-      const updated = systemService.getSystem(systemId);
-      if (updated) {
-        pkgManagers = systemService.getActivePkgManagers(updated);
-      }
-    } else {
-      pkgManagers = systemService.getActivePkgManagers(system);
+      if (hasMoved()) return discardForMovedSystem();
     }
+    // Read again: detection may have changed them, or someone turned one off since.
+    const prepared = systemService.getSystem(systemId);
+    if (prepared) activeManagers = systemService.getActivePkgManagers(prepared);
+    const { onlyPkgManagers } = options ?? {};
+    pkgManagers = onlyPkgManagers ? activeManagers.filter((name) => onlyPkgManagers.includes(name)) : activeManagers;
 
     preparationProblem = allSteps.some((step) => step.status === "failed" || step.status === "warning");
 
     if (!pkgManagers.length) {
-      installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, []);
+      installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, activeManagers);
       // System info and the scans still ran, so the entry keeps them.
       if (!silent) {
         logHistory(systemId, "check", system.pkgManager || "unknown", preparationProblem ? "warning" : "success", {
           steps: allSteps,
-          output: "No package manager is active, so no updates were checked.",
+          output: activeManagers.length > 0
+            ? `None of the selected package managers (${onlyPkgManagers!.join(", ")}) is active, so no updates were checked.`
+            : "No package manager is active, so no updates were checked.",
         });
       }
       pub({ type: "done", success: true, warning: preparationProblem, completedAt: getCurrentTimestamp() });
@@ -1632,7 +1683,11 @@ async function checkUpdatesUnlocked(
           pkgManager: pmName,
           pkgManagerConfig: managerConfig,
         });
-        if (!steps.length || (!parser && !isCustomPackageManager(pmName))) continue;
+        if (!steps.length || (!parser && !isCustomPackageManager(pmName))) {
+          withoutCheck.push(pmName);
+          checkOutput += `No update check is set up for ${pmName}, so its updates are not known.\n`;
+          continue;
+        }
         const inputs = steps.map(step => resolveSecretInput(system, pmName, step.usesWatchtower));
         const commands = steps.map((step, i) => withSecretEnvNote(step.command, inputs[i]));
         allCommands.push(...commands);
@@ -1724,7 +1779,7 @@ async function checkUpdatesUnlocked(
           }
           const commandFailed = checkErrorMessage !== null;
           if (checkWarningMessage) {
-            checkErrors.push(`[${pmName}] ${checkWarningMessage}`);
+            checkErrors.push({ pkgManager: pmName, message: `[${pmName}] ${checkWarningMessage}` });
             pub({ type: "warning", message: checkWarningMessage });
           }
           const detectedIssue = detectPackageManagerIssue(
@@ -1784,13 +1839,12 @@ async function checkUpdatesUnlocked(
           );
         }
         allUpdates.push(...updates);
-        successfulChecks++;
         successfulPkgManagers.push(pmName);
         if (detectedIssues.size === 0) {
           packageIssueService.resolvePackageManagerIssuesForManager(systemId, pmName);
         } else {
           for (const issue of detectedIssues.values()) {
-            checkErrors.push(`[${pmName}] ${issue.message}`);
+            checkErrors.push({ pkgManager: pmName, message: `[${pmName}] ${issue.message}` });
           }
         }
       } catch (e) {
@@ -1798,7 +1852,7 @@ async function checkUpdatesUnlocked(
           throw e;
         }
         const errorText = e instanceof Error ? e.message : String(e);
-        checkErrors.push(`[${pmName}] ${errorText}`);
+        checkErrors.push({ pkgManager: pmName, message: `[${pmName}] ${errorText}` });
         logger.warn("System update check failed", {
           systemId,
           pkgManager: pmName,
@@ -1877,7 +1931,7 @@ async function checkUpdatesUnlocked(
             ? outputRuleWarningMessage(ruleMatch, result.exitCode)
             : null;
           if (warningMessage) {
-            checkErrors.push(`[${pmName} installed packages] ${warningMessage}`);
+            checkErrors.push({ pkgManager: pmName, message: `[${pmName} installed packages] ${warningMessage}` });
             pub({ type: "warning", message: `Installed package inventory: ${warningMessage}` });
           }
           commandResults.push({
@@ -1912,7 +1966,6 @@ async function checkUpdatesUnlocked(
           installedPackages,
         );
         if (inventoryOnly) {
-          successfulChecks++;
           successfulPkgManagers.push(pmName);
         }
         // Versions may have changed, so the next details lookup should read the host again.
@@ -1929,7 +1982,7 @@ async function checkUpdatesUnlocked(
           allSteps[lastInventoryStepIndex].status = "warning";
           allSteps[lastInventoryStepIndex].error = errorText;
         }
-        checkErrors.push(`[${pmName} installed packages] ${errorText}`);
+        checkErrors.push({ pkgManager: pmName, message: `[${pmName} installed packages] ${errorText}` });
         logger.warn("Installed package collection failed", {
           systemId,
           pkgManager: pmName,
@@ -1974,8 +2027,17 @@ async function checkUpdatesUnlocked(
     if (conn) sshManager.disconnect(conn);
   }
 
-  if (!systemService.getSystem(systemId)) return stopForDeletedSystem();
-  installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, pkgManagers);
+  const checkedSystem = systemService.getSystem(systemId);
+  if (!checkedSystem) return stopForDeletedSystem();
+  if (hasMoved()) return discardForMovedSystem();
+  // Turning a package manager off discarded its results, so those of this check must not
+  // bring them back. Nothing below waits, so this stays true until the results are stored.
+  activeManagers = systemService.getActivePkgManagers(checkedSystem);
+  const isActive = (name: string) => activeManagers.includes(name);
+  allUpdates = allUpdates.filter((update) => isActive(update.pkgManager));
+  checkErrors = checkErrors.filter((entry) => isActive(entry.pkgManager));
+  successfulPkgManagers = successfulPkgManagers.filter(isActive);
+  installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, activeManagers);
   // An image pull can outlast a settings change. Do not repopulate the
   // cache with Watchtower results cleared while this check was running.
   if (allUpdates.some(update => isContainerEngine(update.pkgManager))) {
@@ -1986,13 +2048,34 @@ async function checkUpdatesUnlocked(
       || watchtowerEnabled(configs?.[pkgManager])
     );
   }
-  allUpdates = applyPackageOwnershipClaims(systemId, pkgManagers, allUpdates);
+  // The claims also apply between what was checked now and what is known from before.
+  const uncheckedManagers = activeManagers.filter((name) => !pkgManagers.includes(name));
+  const earlierUpdates = cacheService.getCachedUpdates(systemId)
+    .filter((update) => uncheckedManagers.includes(update.pkgManager));
+  const unclaimed = new Set(
+    applyPackageOwnershipClaims<ParsedUpdate | (typeof earlierUpdates)[number]>(
+      systemId, activeManagers, [...earlierUpdates, ...allUpdates],
+    ),
+  );
+  allUpdates = allUpdates.filter((update) => unclaimed.has(update));
 
   // Store in cache
-  cacheService.invalidateCache(systemId);
+  const checkedAt = getCurrentTimestamp();
+  cacheService.startCheckResults(
+    systemId,
+    Object.fromEntries(pkgManagers.filter((name) => isActive(name) && !withoutCheck.includes(name)).map((name) => {
+      const errors = checkErrors.filter((entry) => entry.pkgManager === name).map((entry) => entry.message);
+      const error = clipErrorForHistory(systemId, errors.join("\n\n") || undefined);
+      return [name, { checkedAt, ...(error ? { error } : {}) }];
+    })),
+    {
+      pkgManagers: uncheckedManagers,
+      updateIds: earlierUpdates.filter((update) => unclaimed.has(update)).map((update) => update.id),
+    },
+  );
   storeUpdates(systemId, allUpdates);
   options?.onChecked?.(successfulPkgManagers);
-  if (successfulChecks > 0) {
+  if (successfulPkgManagers.length > 0) {
     hiddenUpdateService.syncHiddenUpdatesForCheck(
       systemId,
       allUpdates,
@@ -2004,21 +2087,21 @@ async function checkUpdatesUnlocked(
       successfulPkgManagers,
     );
   }
-  const visibleSummary =
-    successfulChecks > 0
-      ? hiddenUpdateService.getVisibleUpdateSummary(systemId)
-      : { updateCount: 0, securityCount: 0, keptBackCount: 0 };
+  const visibleCount = successfulPkgManagers.length > 0
+    ? hiddenUpdateService.getVisibleCachedUpdates(systemId)
+        .filter((update) => !uncheckedManagers.includes(update.pkgManager)).length
+    : 0;
 
   // A failed preparation step, such as a service restart scan, is a warning
   // like it is when no package manager is active: the updates are still known.
   const historyStatus =
     checkErrors.length === 0
       ? preparationProblem ? "warning" : "success"
-      : successfulChecks > 0
+      : successfulPkgManagers.length > 0
         ? "warning"
         : "failed";
   const combinedErrors =
-    checkErrors.length > 0 ? checkErrors.join("\n\n") : undefined;
+    checkErrors.length > 0 ? checkErrors.map((entry) => entry.message).join("\n\n") : undefined;
 
   // Log history (skip when silent — e.g. called from reconnection context)
   if (!silent) {
@@ -2030,7 +2113,7 @@ async function checkUpdatesUnlocked(
         : pkgManagers.join(","),
       historyStatus,
       {
-        packageCount: visibleSummary.updateCount,
+        packageCount: visibleCount,
         command: allCommands.join(" && "),
         steps: allSteps,
         output: clipForHistory(systemId, checkOutput, STEP_OUTPUT_LIMIT) || undefined,
@@ -2045,7 +2128,7 @@ async function checkUpdatesUnlocked(
     });
   }
 
-  if (!silent && successfulChecks === 0 && combinedErrors) {
+  if (!silent && successfulPkgManagers.length === 0 && combinedErrors) {
     throw new Error(combinedErrors);
   }
 
@@ -2053,14 +2136,15 @@ async function checkUpdatesUnlocked(
 }
 
 export async function checkUpdates(
-  systemId: number
+  systemId: number,
+  { onlyPkgManagers }: { onlyPkgManagers?: string[] } = {},
 ): Promise<ParsedUpdate[]> {
   return withLock(systemId, async () => {
     const now = getCurrentTimestamp();
     setActiveOperation(systemId, { type: "check", startedAt: now });
     outputStream.resetStream(systemId);
     try {
-      return await checkUpdatesUnlocked(systemId);
+      return await checkUpdatesUnlocked(systemId, false, { onlyPkgManagers });
     } finally {
       clearActiveOperation(systemId);
       await requestNotificationRuntimeSystemSync(systemId);
@@ -3784,7 +3868,19 @@ function resolveAutoremoveSupport(systemId: number): AutoremoveSupport {
   return { supportedManagers, skippedManagers };
 }
 
-export async function applyAutoremove(systemId: number): Promise<OperationResult> {
+/**
+ * The package managers an autoremove runs for, also when it is limited to some. Throws when
+ * the system's scripts cannot be resolved.
+ */
+export function getAutoremoveManagers(systemId: number, onlyPkgManagers?: string[]): string[] {
+  const { supportedManagers } = resolveAutoremoveSupport(systemId);
+  return onlyPkgManagers ? supportedManagers.filter((name) => onlyPkgManagers.includes(name)) : supportedManagers;
+}
+
+export async function applyAutoremove(
+  systemId: number,
+  { onlyPkgManagers }: { onlyPkgManagers?: string[] } = {},
+): Promise<OperationResult> {
   return withLock(systemId, async () => {
     const readOnly = readOnlyResult(systemId);
     if (readOnly) return readOnly;
@@ -3797,9 +3893,14 @@ export async function applyAutoremove(systemId: number): Promise<OperationResult
       if (!system) return { success: false, output: "System not found" };
 
       const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
-      const { supportedManagers } = resolveAutoremoveSupport(systemId);
+      const supportedManagers = getAutoremoveManagers(systemId, onlyPkgManagers);
       if (!supportedManagers.length) {
-        return { success: false, output: "Autoremove is not supported for this system" };
+        return {
+          success: false,
+          output: onlyPkgManagers
+            ? `Autoremove is not supported for ${onlyPkgManagers.join(", ")} on this system`
+            : "Autoremove is not supported for this system",
+        };
       }
 
       const allCommands: string[] = [];

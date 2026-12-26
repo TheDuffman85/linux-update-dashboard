@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "../db";
 import { systems } from "../db/schema";
 import * as bulkMaintenanceService from "./bulk-maintenance-service";
+import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import * as notificationService from "./notification-service";
 import * as scheduleService from "./schedule-service";
@@ -71,7 +72,20 @@ function getScheduleSystemIds(schedule: SerializedSchedule): number[] {
   return filterExistingSystemIds(scheduleService.getScopedSystemIds(schedule.systemIds));
 }
 
-async function checkSystemsAndNotify(systemIds: number[]): Promise<{
+/**
+ * Whether a check limited to these package managers has something to do on a system. One whose
+ * package managers are still to be detected counts, as the check detects them.
+ */
+function hasPkgManagersToCheck(systemId: number, pkgManagers: string[]): boolean {
+  const system = systemService.getSystem(systemId);
+  return !!system && (
+    systemService.needsPkgManagerDetection(system) ||
+    systemService.getActivePkgManagers(system).some((name) => pkgManagers.includes(name))
+  );
+}
+
+/** Checks the systems, limited to some package managers or not, and sends what is new. */
+async function checkSystemsAndNotify(systemIds: number[], onlyPkgManagers?: string[]): Promise<{
   checkedIds: number[];
   failedIds: number[];
 }> {
@@ -98,7 +112,7 @@ async function checkSystemsAndNotify(systemIds: number[]): Promise<{
   }
 
   const results = await Promise.allSettled(
-    systemIds.map((id) => updateService.checkUpdates(id)),
+    systemIds.map((id) => updateService.checkUpdates(id, { onlyPkgManagers })),
   );
   const completedChecks = updateService.getLatestCompletedChecks(systemIds);
   const checkedIds = systemIds.filter((id, index) =>
@@ -155,13 +169,12 @@ async function runRefreshSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
-    const config = schedule.config;
-    const scopedIds = getScheduleSystemIds(schedule);
+    const { cacheDurationHours, pkgManagers } = schedule.config;
+    const scopedIds = getScheduleSystemIds(schedule)
+      .filter((id) => !pkgManagers || hasPkgManagersToCheck(id, pkgManagers));
     const refreshIds = forceAll
       ? scopedIds
-      : scopedIds.filter((id) =>
-          scheduleService.isSystemCacheStale(id, config.cacheDurationHours),
-        );
+      : scopedIds.filter((id) => cacheService.areResultsStale(id, cacheDurationHours, pkgManagers));
 
     logger.debug("Refresh schedule running", {
       scheduleId: schedule.id,
@@ -170,7 +183,7 @@ async function runRefreshSchedule(
       forceAll,
     });
 
-    const { checkedIds, failedIds } = await checkSystemsAndNotify(refreshIds);
+    const { checkedIds, failedIds } = await checkSystemsAndNotify(refreshIds, pkgManagers);
     const status =
       failedIds.length === 0
         ? "success"
@@ -179,7 +192,9 @@ async function runRefreshSchedule(
           : "failed";
     const message =
       refreshIds.length === 0
-        ? "No stale systems to refresh"
+        ? pkgManagers && scopedIds.length === 0
+          ? "No system has the selected package managers"
+          : "No stale systems to refresh"
         : `Refreshed ${checkedIds.length} system${checkedIds.length === 1 ? "" : "s"}${
             failedIds.length ? `, ${failedIds.length} failed` : ""
           }`;
@@ -318,9 +333,11 @@ async function runAutoremoveSchedule(
 ): Promise<void> {
   if (generation !== schedulerGeneration || !isAutoremoveConfig(schedule.config)) return;
 
+  const { pkgManagers } = schedule.config;
   scheduleService.markScheduleStarted(schedule.id);
   try {
-    if (schedule.configUnreadable) {
+    // A limit without package managers stands for one that cannot be read.
+    if (schedule.configUnreadable || pkgManagers?.length === 0) {
       scheduleService.markScheduleFinished(schedule.id, "failed", `No packages removed: ${CONFIG_UNREADABLE_MESSAGE}`);
       return;
     }
@@ -337,9 +354,14 @@ async function runAutoremoveSchedule(
     let completed = 0;
     let warnings = 0;
     let failed = 0;
+    let skipped = 0;
     for (const id of scopedIds) {
       try {
-        const result = await updateService.applyAutoremove(id);
+        if (updateService.getAutoremoveManagers(id, pkgManagers).length === 0) {
+          skipped += 1;
+          continue;
+        }
+        const result = await updateService.applyAutoremove(id, { onlyPkgManagers: pkgManagers });
         if (result.success) {
           completed += 1;
           if (result.warning) warnings += 1;
@@ -368,6 +390,8 @@ async function runAutoremoveSchedule(
       `Ran autoremove on ${completed} system${completed === 1 ? "" : "s"}${
         failed ? `, ${failed} failed` : ""
       }${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}${
+        skipped ? `, skipped ${skipped} without autoremove${pkgManagers ? " for the selected package managers" : ""}` : ""
+      }${
         formatReadOnlySkipped(readOnlySkipped)
       }`,
     );
@@ -762,6 +786,8 @@ export function stop(): void {
 }
 
 export const schedulerTesting = {
+  runRefreshSchedule: (schedule: SerializedSchedule, forceAll = false) =>
+    runRefreshSchedule(schedule, schedulerGeneration, forceAll),
   runUpdateSchedule: (schedule: SerializedSchedule) =>
     runUpdateSchedule(schedule, schedulerGeneration),
   runAutoremoveSchedule: (schedule: SerializedSchedule) =>

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Schedule } from "../../client/lib/schedules";
 
 const systems = [
-  { id: 1, name: "web", pkgManager: "apt", detectedPkgManagers: ["apt", "dockcheck"], disabledPkgManagers: null },
+  { id: 1, name: "web", pkgManager: "apt", detectedPkgManagers: ["apt", "dockcheck"], disabledPkgManagers: null, autoremoveSupport: { supportedManagers: ["apt"], skippedManagers: ["dockcheck"] } },
   { id: 2, name: "db", pkgManager: "dnf", detectedPkgManagers: ["dnf", "snap"], disabledPkgManagers: ["snap"] },
 ];
 
@@ -38,11 +38,19 @@ function getManagers(html: string): Record<string, boolean> {
   ));
 }
 
-describe("package managers of an update schedule", () => {
+describe("package managers of a schedule", () => {
   test("come from the systems in its scope, without disabled ones", () => {
-    expect(getSelectableManagers(systems, null, [])).toEqual(["apt", "dnf", "dockcheck"]);
-    expect(getSelectableManagers(systems, [1], [])).toEqual(["apt", "dockcheck"]);
-    expect(getSelectableManagers(systems, [1], ["dnf", "apt"])).toEqual(["apt", "dnf", "dockcheck"]);
+    expect(getSelectableManagers("update", systems, null, [])).toEqual(["apt", "dnf", "dockcheck"]);
+    expect(getSelectableManagers("refresh", systems, [1], [])).toEqual(["apt", "dockcheck"]);
+    expect(getSelectableManagers("update", systems, [1], ["dnf", "apt"])).toEqual(["apt", "dnf", "dockcheck"]);
+  });
+
+  test("are only those with autoremove for an autoremove schedule", () => {
+    expect(getSelectableManagers("autoremove", systems, null, [])).toEqual(["apt"]);
+    expect(getSelectableManagers("autoremove", systems, [2], [])).toEqual([]);
+    const html = renderForm("autoremove", { cron: "0 3 * * *", pkgManagers: ["apt"] });
+    expect(getManagers(html)).toEqual({ apt: true });
+    expect(html).toContain("Only their unused packages are removed");
   });
 
   test("are only listed when the schedule is limited to some", () => {
@@ -56,8 +64,14 @@ describe("package managers of an update schedule", () => {
     expect(getManagers(html)).toEqual({ apt: true, dockcheck: false, gone: true });
   });
 
-  test("cannot be chosen for other schedule types", () => {
-    expect(renderForm("autoremove", { cron: "0 3 * * *" })).not.toContain("All package managers");
+  test("show the saved choice of a refresh schedule", () => {
+    const html = renderForm("refresh", { cron: "0 3 * * *", cacheDurationHours: 6, pkgManagers: ["dockcheck"] }, [1]);
+    expect(getManagers(html)).toEqual({ apt: false, dockcheck: true });
+    expect(html).toContain("Only their updates are checked");
+  });
+
+  test("cannot be chosen for schedule types without package managers", () => {
+    expect(renderForm("reboot", { cron: "0 3 * * *", onlyIfRequired: false })).not.toContain("All package managers");
   });
 });
 
