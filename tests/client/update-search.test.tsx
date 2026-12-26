@@ -96,7 +96,7 @@ describe("available update search", () => {
   });
 
   test("shows and matches the image of a container instead of its state", () => {
-    const container = { ...updates[0], packageName: "web", pkgManager: "docker", repository: "ghcr.io/acme/web:latest" };
+    const container = { ...updates[0], packageName: "web", pkgManager: "docker", repository: "ghcr.io/acme/web:latest", currentVersion: "ba9876543210", currentVersionLabel: "26.12.1", newVersion: "0123456789ab", newVersionLabel: "26.12.2" };
     const summaries = new Map([["docker\0web", "Running (healthy)"]]);
     expect(filterAvailableUpdates([container], "acme/web", t, summaries)).toEqual([container]);
     expect(filterAvailableUpdates([container], "running", t, summaries)).toEqual([]);
@@ -110,6 +110,12 @@ describe("available update search", () => {
       />,
     );
     expect(html).not.toContain("Running");
+    expect(html).toContain('title="ba9876543210">26.12.1<');
+    expect(html).toContain('title="0123456789ab">26.12.2<');
+    expect(html).not.toContain(">0123456789ab<");
+    for (const search of ["26.12.1", "26.12.2", "ba98765", "0123456"]) {
+      expect(filterAvailableUpdates([container], search, t, summaries), search).toEqual([container]);
+    }
     expect(html.match(/>ghcr\.io\/acme\/web:latest</g)).toHaveLength(1);
   });
 });
@@ -261,7 +267,10 @@ describe("AvailableUpdatesSection", () => {
     expect(dnf).toMatch(/aria-pressed="true"[^>]*>dnf<span[^>]*>1</);
     expect(dnf).toContain('aria-label="Select bash"');
     expect(dnf).not.toContain('aria-label="Select curl"');
-    expect(dnf).toContain("Selected packages outside the current results: 1");
+    // The manager limits the upgrade too, so nothing selected is left out of view.
+    expect(dnf).not.toContain("Selected packages outside the current results");
+    expect(renderSection("missing", ["curl"], updates, false, "apt"))
+      .toContain("Selected packages outside the current results: 1");
 
     // Search and manager combine; managers without a match stay available.
     const combined = renderSection("curl", [], updates, false, "dnf");

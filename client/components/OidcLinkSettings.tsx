@@ -1,7 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
+import { AccountHolderForm } from "./AccountHolderForm";
 import { Badge } from "./Badge";
 import { Modal } from "./Modal";
+import { Notice } from "./Notice";
 import { useToast } from "../context/ToastContext";
 import { useDateTime } from "../lib/date-time";
 import { useI18n } from "../lib/i18n";
@@ -10,7 +12,6 @@ import {
   useOidcLinkStatus,
   useStartOidcLink,
   useUnlinkOidc,
-  type AccountHolderProof,
 } from "../lib/oidc-link";
 
 const OUTCOME_PARAM = "oidcLink";
@@ -28,10 +29,6 @@ const PROVIDER_STATUS = {
   unavailable: { badge: "muted", label: "pages.settings.oidcLink.statusUnavailable" },
 } as const;
 
-const inputClass =
-  "w-full px-3 py-2 rounded-lg border border-border bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm";
-const labelClass =
-  "block text-xs font-medium uppercase tracking-wide text-slate-500 mb-1";
 const primaryButtonClass =
   "px-4 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50";
 const secondaryButtonClass =
@@ -43,146 +40,6 @@ function issuerHost(issuer: string): string {
   } catch {
     return issuer;
   }
-}
-
-const NOTICE_STYLES = {
-  info: {
-    box: "border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-100",
-    icon: "text-blue-600 dark:text-blue-400",
-    // Lucide's Info.
-    path: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 16v-4M12 8h.01",
-  },
-  warning: {
-    box: "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100",
-    icon: "text-amber-600 dark:text-amber-400",
-    // Lucide's TriangleAlert.
-    path: "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3ZM12 9v4M12 17h.01",
-  },
-};
-
-function Notice({
-  variant,
-  title,
-  children,
-}: {
-  variant: keyof typeof NOTICE_STYLES;
-  title?: string;
-  children: ReactNode;
-}) {
-  const style = NOTICE_STYLES[variant];
-  return (
-    <div className={`flex gap-3 rounded-lg border p-3 text-sm ${style.box}`}>
-      <svg
-        className={`mt-0.5 h-4 w-4 shrink-0 ${style.icon}`}
-        fill="none"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth={2}
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-      >
-        <path d={style.path} />
-      </svg>
-      <div className="min-w-0">
-        {title && <p className="font-medium mb-0.5">{title}</p>}
-        <div className="opacity-90">{children}</div>
-      </div>
-    </div>
-  );
-}
-
-/** Asks for the local password and authenticator code before a sign-in method changes. */
-function AccountHolderForm({
-  totpEnabled,
-  danger = false,
-  submitLabel,
-  busy,
-  onSubmit,
-  onCancel,
-}: {
-  totpEnabled: boolean;
-  danger?: boolean;
-  submitLabel: string;
-  busy: boolean;
-  onSubmit: (proof: AccountHolderProof, onError: (message: string) => void) => void;
-  onCancel: () => void;
-}) {
-  const { t } = useI18n();
-  const [password, setPassword] = useState("");
-  const [totpCode, setTotpCode] = useState("");
-  const [error, setError] = useState("");
-
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        setError("");
-        onSubmit({ password, ...(totpEnabled ? { totpCode } : {}) }, (message) => {
-          setError(message);
-          setTotpCode("");
-        });
-      }}
-    >
-      {error && (
-        <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm">
-          {error}
-        </div>
-      )}
-      <div>
-        <label htmlFor="oidc-link-password" className={labelClass}>
-          {t("pages.settings.currentPassword")}
-        </label>
-        <input
-          id="oidc-link-password"
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          autoComplete="current-password"
-          className={inputClass}
-        />
-      </div>
-      {totpEnabled && (
-        <div>
-          <label htmlFor="oidc-link-totp" className={labelClass}>
-            {t("pages.settings.authenticatorCode")}
-          </label>
-          <input
-            id="oidc-link-totp"
-            value={totpCode}
-            onChange={(e) => setTotpCode(e.target.value)}
-            required
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            className={inputClass}
-          />
-        </div>
-      )}
-      <div className="flex justify-end gap-3">
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={busy}
-          className={secondaryButtonClass}
-        >
-          {t("pages.settings.cancel")}
-        </button>
-        <button
-          type="submit"
-          disabled={busy || !password || (totpEnabled && !totpCode)}
-          className={
-            danger
-              ? "px-4 py-2 text-sm rounded-lg bg-red-600 hover:bg-red-700 text-white transition-colors disabled:opacity-50"
-              : primaryButtonClass
-          }
-        >
-          {busy ? <span className="spinner spinner-sm" /> : submitLabel}
-        </button>
-      </div>
-    </form>
-  );
 }
 
 export function OidcLinkSettings() {
@@ -363,6 +220,7 @@ export function OidcLinkSettings() {
               </Notice>
             )}
             <AccountHolderForm
+              idPrefix="oidc-link"
               totpEnabled={status.totpEnabled}
               submitLabel={t("pages.settings.oidcLink.confirm")}
               busy={confirmLink.isPending}
@@ -396,6 +254,7 @@ export function OidcLinkSettings() {
             </Notice>
           )}
           <AccountHolderForm
+            idPrefix="oidc-link"
             totpEnabled={status.totpEnabled}
             danger
             submitLabel={t("pages.settings.oidcLink.unlink")}

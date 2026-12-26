@@ -45,7 +45,7 @@ ABSENT
 6.12.0
 `;
 
-export const PERSISTENT_INFO = { pid: 1, logFile: "/tmp/ludash_log", exitFile: "/tmp/ludash_exit" };
+export const PERSISTENT_INFO = { pid: 1, logFile: "/tmp/ludash_log", exitFile: "/tmp/ludash_exit", route: '[["host",22]]' };
 export const PRE_MARK = "echo baseline-pre";
 export const POST_MARK = "echo baseline-post";
 

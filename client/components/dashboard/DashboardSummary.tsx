@@ -5,14 +5,14 @@ import {
   type DashboardStatusFilter,
 } from "../../lib/dashboard-search";
 import { useI18n } from "../../lib/i18n";
-import { InstalledPackagesIcon } from "../SystemSectionIcons";
+import { InstalledPackagesIcon, SERVICE_RESTART_ICON_PATH } from "../SystemSectionIcons";
 import { UPGRADE_ICON_PATH } from "../UpgradeMenuButton";
 
 const filters = [
   { key: "upToDate", label: "upToDate2", filter: "uptodate", icon: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM8 12l3 3 5-6", color: "text-green-600 dark:text-green-400" },
   { key: "needsUpdates", label: "needUpdates", filter: "updates", icon: UPGRADE_ICON_PATH },
   { key: "needsReboot", label: "needsReboot", filter: "reboot", icon: "M12 2v10M6 5a9 9 0 1 0 12 0", optional: true },
-  { key: "servicesNeedRestart", label: "needServiceRestart", filter: "restart", icon: "M3 11a9 9 0 1 1 2 7M3 4v7h7", optional: true },
+  { key: "servicesNeedRestart", label: "needServiceRestart", filter: "restart", icon: SERVICE_RESTART_ICON_PATH, optional: true },
   { key: "lifecycleWarnings", label: "osWarnings", filter: "os-warning", icon: "M12 8v4m0 3h.01M3 18l8-14q1-2 2 0l8 14q1 2-1 2H4q-2 0-1-2Z", optional: true },
   { key: "checkIssues", label: "checkIssues", filter: "issues", icon: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 7v6m0 4h.01", color: "text-red-600 dark:text-red-400" },
   { key: "unreachable", label: "unreachable", filter: "unreachable", icon: "M3 3l18 18M9 5a9 9 0 0 1 11 11M4 8a9 9 0 0 0 12 12", color: "text-red-600 dark:text-red-400" },

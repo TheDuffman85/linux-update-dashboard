@@ -65,7 +65,11 @@ import { BrandingColorsSettings } from "../components/BrandingColorsSettings";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { UsersSettings } from "../components/UsersSettings";
 import { BackupSettings } from "../components/BackupSettings";
+import { AccountTelegramSettings } from "../components/AccountTelegramSettings";
+import { FeatureToggle } from "../components/FeatureToggle";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
+import { TelegramBotSettings } from "../components/TelegramBotSettings";
+import { MqttIntegrationSettings } from "../components/MqttIntegrationSettings";
 import { Modal } from "../components/Modal";
 import { useToast } from "../context/ToastContext";
 import { useAuth } from "../context/AuthContext";
@@ -138,35 +142,6 @@ function SettingSection({
   );
 }
 
-function FeatureToggle({
-  checked,
-  onChange,
-  label,
-  description,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  label: string;
-  description: string;
-}) {
-  return (
-    <label className="flex items-start gap-2 cursor-pointer">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 rounded border-border"
-      />
-      <span>
-        <span className="block text-sm">{label}</span>
-        <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">
-          {description}
-        </span>
-      </span>
-    </label>
-  );
-}
-
 function ManagedSettingHint({ envVar }: { envVar?: string }) {
   const { t } = useI18n();
   if (!envVar) return null;
@@ -217,6 +192,7 @@ const SETTINGS_TABS = [
   "general",
   "authentication",
   "users",
+  "integrations",
   "api-tokens",
   "branding",
   "backup",
@@ -469,7 +445,7 @@ export default function Settings() {
   const saving =
     updateSettings.isPending || updateAppTheme.isPending || updateAppFont.isPending;
 
-  // Icons are Lucide's CircleUser, SlidersHorizontal, KeyRound, Users, CodeXml and Palette.
+  // Icons are Lucide's CircleUser, SlidersHorizontal, KeyRound, Users, Plug, CodeXml, Palette and Archive.
   const allSettingsTabs: TabItem<SettingsTab>[] = [
     {
       id: "account",
@@ -492,6 +468,11 @@ export default function Settings() {
       icon: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M5 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
     },
     {
+      id: "integrations",
+      label: t("pages.settings.integrations"),
+      icon: "M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z",
+    },
+    {
       id: "api-tokens",
       label: t("pages.settings.apiTokens"),
       icon: "m18 16 4-4-4-4m-12 0-4 4 4 4m8.5-12-5 16",
@@ -504,7 +485,6 @@ export default function Settings() {
     {
       id: "backup",
       label: t("pages.settings.backup"),
-      // Lucide's Archive.
       icon: "M3 3h18v5H3zM5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4",
     },
   ];
@@ -1779,6 +1759,14 @@ export default function Settings() {
           )}
 
           <OidcLinkSettings />
+          <AccountTelegramSettings />
+        </TabPanel>
+      )}
+
+      {activeTab === "integrations" && isAdmin && (
+        <TabPanel idPrefix="settings" id="integrations">
+          <TelegramBotSettings />
+          <MqttIntegrationSettings />
         </TabPanel>
       )}
 

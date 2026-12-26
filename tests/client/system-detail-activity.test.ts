@@ -1149,6 +1149,19 @@ describe("InstalledPackagesSection", () => {
     expect(withCustom).toContain('title="Show details for black"');
   });
 
+  test("shows and matches the image of a container next to its version", () => {
+    const container = {
+      ...packages[0], pkgManager: "docker", packageName: "termix", currentVersion: "26.12.2",
+      architecture: null, repository: "ghcr.io/acme/termix:latest", summary: "Running (healthy)",
+    };
+    const html = renderToStaticMarkup(createElement(InstalledPackagesSection, {
+      installedPackages: [container], managers: ["docker"],
+    }));
+    expect(html).toContain(">26.12.2<");
+    expect(html).toContain(">ghcr.io/acme/termix:latest · Running (healthy)<");
+    expect(filterInstalledPackages([container], "acme/termix")).toEqual([container]);
+  });
+
   test("filters by package, version, manager, and architecture", () => {
     expect(filterInstalledPackages(packages, "curl")).toHaveLength(1);
     expect(filterInstalledPackages(packages, "1.2.3")).toHaveLength(1);

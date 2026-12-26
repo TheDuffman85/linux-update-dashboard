@@ -64,8 +64,7 @@ export function getServiceRestartPanelSignature(info: ServiceRestartInfo): strin
       .map((service) => [service.unit, Math.min(...service.processes.map((process) => process.pid), Infinity)].join(":"))
       .sort(),
     info.managerNeedsReexec,
-    // Without a known init system these are the host's daemons, so a new one counts.
-    info.init === "other" ? listRestartableProcessNames(info, []) : info.otherProcesses.length > 0,
+    listRestartableProcessNames(info, []),
     info.stale === true,
     isNeedrestartProblem(info.needrestart) ? info.needrestart : null,
   ]);

@@ -195,6 +195,51 @@ describe("check preparation in activity", () => {
       }
     });
 
+    test("keep a known container engine while its daemon is down", async () => {
+      const harness = installSsh();
+      const apk = apkCheckReplies(HEALTHY_APK_SIMULATION);
+      harness.run = (command) => {
+        if (command.includes("command -v apk ")) return { stdout: "found\n" };
+        if (command.includes("command -v docker ") || command.includes("command -v podman ")) {
+          return { exitCode: 1, stderr: "Cannot connect to the daemon\nLUDASH_ENGINE_PROBE_FAILED\n" };
+        }
+        if (command.includes("docker")) return { exitCode: 1, stderr: "Cannot connect to the daemon\n" };
+        return apk(command);
+      };
+      const systemId = insertSystem("apk", ["apk", "docker"]);
+      getDb().update(systems).set({ pkgManagersDetectionStale: 1 }).where(eq(systems.id, systemId)).run();
+
+      await checkUpdates(systemId);
+
+      // Podman fails the same way but was never detected, so it is not added.
+      const row = getDb().select().from(systems).where(eq(systems.id, systemId)).get()!;
+      expect(JSON.parse(row.detectedPkgManagers!)).toEqual(["apk", "docker"]);
+      expect(row.pkgManagersDetectionStale).toBe(0);
+      const [entry] = entries(systemId, "check");
+      expect(entry.steps.find((step) => step.label === "Detect Docker")).toMatchObject({
+        status: "warning", error: expect.stringContaining("so it is kept"),
+      });
+      expect(entry.steps.find((step) => step.label === "Detect Podman")?.error).not.toContain("so it is kept");
+      expect(entry.steps.some((step) => step.pkgManager === "apk" && !step.label?.startsWith("Detect "))).toBe(true);
+    });
+
+    test("drop a known container engine whose CLI is gone", async () => {
+      const harness = installSsh();
+      const apk = apkCheckReplies(HEALTHY_APK_SIMULATION);
+      harness.run = (command) => {
+        if (command.includes("command -v apk ")) return { stdout: "found\n" };
+        if (command.includes("command -v docker ")) return { exitCode: 1 };
+        return apk(command);
+      };
+      const systemId = insertSystem("apk", ["apk", "docker"]);
+      getDb().update(systems).set({ pkgManagersDetectionStale: 1 }).where(eq(systems.id, systemId)).run();
+
+      await checkUpdates(systemId);
+
+      const row = getDb().select().from(systems).where(eq(systems.id, systemId)).get()!;
+      expect(JSON.parse(row.detectedPkgManagers!)).toEqual(["apk"]);
+    });
+
     test("do not repeat detection while the managers are known", async () => {
       const harness = installSsh();
       harness.run = apkCheckReplies(HEALTHY_APK_SIMULATION);

@@ -14,7 +14,7 @@ Create and manage tokens from **Settings > API Tokens**.
 - Expiry options: 30, 60, 90, 365 days, or never.
 - Storage: only the SHA-256 token hash is stored; the plain token is shown once.
 - Limit: 25 tokens per user.
-- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, or `/api/account`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
+- Scope: tokens cannot access `/api/auth`, `/api/settings`, `/api/tokens`, `/api/passkeys`, `/api/notifications`, `/api/schedules`, `/api/scripts`, `/api/custom-links`, `/api/users`, `/api/account`, `/api/telegram`, or `/api/mqtt`. In `/api/credentials` they can only read, and only credentials that [allow use by API](#credentials).
 - Owner: tokens stop working while their owner is disabled and are deleted with the owner.
 - SSH safety: tokens cannot change script overrides, `pkgManagerConfigs`, or `repositorySourceEditingEnabled`, or edit repository sources. Without `systems:add` or `systems:edit` they cannot configure SSH connections. They can make a system read-only, but not turn read-only mode off.
 - Rate limit: failed bearer attempts are limited to 20/min per IP.
@@ -46,17 +46,18 @@ Tokens from before permissions existed were migrated: read-only tokens have no p
 
 These tokens can only use credentials with **Allow use by API** (`apiAccess`) turned on, which is off by default. Requests that use another credential return `403`:
 
-- Adding a system or testing a connection needs it for every credential in the request. Duplicating with `sourceSystemId` also needs it for the source's credential.
-- Changing a system's host, port, credential, or jump host, turning off its host-key verification, or trusting a new host key needs it for every credential the system uses, including registry logins. It also needs it for the credentials of systems that connect through it without host-key verification.
-- Other changes, such as renaming a system, work with any credential the system already uses.
+- Adding a system or testing a connection needs it for every credential in the request. Duplicating with `sourceSystemId` also needs it for the source's credential. With a jump host, it also needs it for the SSH credential of every jump host on the way.
+- Changing a system's host, port, credential, or jump host, turning off its host-key verification, or trusting a new host key needs it for every credential the system uses, including registry logins. It also needs it for the SSH credential of every jump host on the way, and for the credentials of systems that connect through it without host-key verification.
+- Trusting a new host key with `POST /api/systems/test-connection` needs the same for the system the key belongs to.
+- Other changes, such as renaming a system, work with any credential the system already uses. Using one of its secrets for another package manager setting needs it for that secret.
 
 To add a system with host-key verification:
 
 1. Call `POST /api/systems/test-connection` with `hostname`, `port`, and `credentialId`. `GET /api/credentials` lists the credentials the token can use. For an unknown host, the response contains `hostKeyChallenges` and `trustChallengeToken`.
-2. Compare the challenge's `fingerprintSha256` with the expected fingerprint, then repeat the call with `trustChallengeToken` and the challenges as `approvedHostKeys`. The response contains `validatedConfigToken` and `detectedManagers` with its `detectionRevision`, which are left out when the connection works but detection fails or does not finish for every package manager. Send both with `detectedPkgManagers` when creating or updating the system; a system saved without a current `detectionRevision` detects its package managers again at its next check.
+2. Compare the challenge's `fingerprintSha256` with the expected fingerprint, then repeat the call with `trustChallengeToken` and exactly these challenges as `approvedHostKeys`. With jump hosts, each host can need its own approval, so repeat this step as long as the response contains `hostKeyChallenges`. The approval expires after five minutes, and is refused if the jump hosts are not the ones, at the same addresses, that the connection was tested through. Approved keys of existing systems are stored right away. Once the connection works, the response contains `validatedConfigToken`. It also contains `detectedManagers` with its `detectionRevision`, unless detection fails or does not finish for every package manager. Send `validatedConfigToken`, `detectionRevision`, and the managers as `detectedPkgManagers` when creating or updating the system; a system saved without a current `detectionRevision` detects its package managers again at its next check.
 3. Call `POST /api/systems` with `name`, the same connection fields, and `validatedConfigToken`.
 
-Both `POST /api/systems/test-connection` and `POST /api/systems/:id/detect-package-managers` can return an optional `detectionWarnings` array. Each entry has an `engine` (`docker` or `podman`) and a `reason` (`permission_denied` or `unavailable`). A failed built-in `ps` probe excludes the engine from the detected list without affecting the SSH connection result. A missing CLI produces no warning.
+Both `POST /api/systems/test-connection` and `POST /api/systems/:id/detect-package-managers` can return an optional `detectionWarnings` array. Each entry has an `engine` (`docker` or `podman`) and a `reason` (`permission_denied` or `unavailable`). A failed built-in `ps` probe excludes the engine from the detected list, unless the system already had it and its SSH target is unchanged, without affecting the SSH connection result. A missing CLI produces no warning.
 
 ## Health
 
@@ -194,15 +195,15 @@ update is available, and release/repository URLs when available.
 | Method | Endpoint                                           | Description                                                                                                                   |
 | ------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | GET    | `/api/systems`                                     | List systems with update counts, in dashboard order. Supports `?scope=visible`.                                               |
-| GET    | `/api/systems/:id`                                 | System detail with updates, installed packages, issues, history, and command reference. With `?installedPackages=0` the installed packages are left out; `system.installedPackagesVersion` changes whenever they do, so a client can fetch them from `GET /api/systems/:id/installed-packages` only then. `system.customLinks` lists the custom links the system offers as `{ id, name, description, url }`, with the system's values filled into `url`. It is empty while the `custom_links_enabled` setting is `"false"`. |
-| GET    | `/api/systems/:id/installed-packages`              | `{ installedPackages, version }`: the system's installed packages and their `installedPackagesVersion`. |
+| GET    | `/api/systems/:id`                                 | System detail with updates, installed packages, issues, history, and command reference. For container updates, `currentVersion` and `newVersion` are image IDs, and `currentVersionLabel` and `newVersionLabel` the versions or shortened digests to show. With `?installedPackages=0` the installed packages are left out; `system.installedPackagesVersion` changes whenever they do, so a client can fetch them from `GET /api/systems/:id/installed-packages` only then. `system.customLinks` lists the custom links the system offers as `{ id, name, description, url }`, with the system's values filled into `url`. It is empty while the `custom_links_enabled` setting is `"false"`. |
+| GET    | `/api/systems/:id/installed-packages`              | `{ installedPackages, version }`: the system's installed packages and their `installedPackagesVersion`. For containers, `currentVersion` is the version label or shortened digest of the image, and `repository` is the image reference. |
 | POST   | `/api/systems`                                     | Add a system and start its first update check. Send `checkForUpdates: false` to leave the check for later, e.g. to set up package managers and scripts first. Send `dashboardGroupId` to add the system to the end of a dashboard group instead of **Ungrouped**. API tokens need `systems:add`, and also `systems:organize` to set a group. |
 | PUT    | `/api/systems/reorder`                             | Deprecated: still accepted, but the order it stores is no longer used. Use the dashboard group endpoints to change the order. |
 | PUT    | `/api/systems/:id`                                 | Update system configuration. API tokens need `systems:edit`.                                                                  |
 | PUT    | `/api/systems/:id/upgrade-mode`                    | Toggle the system's default full-upgrade/aggressive upgrade behavior where supported.                                         |
 | PUT    | `/api/systems/:id/update-priority`                 | Set the system's Upgrade All priority (0–99) within its dashboard group.                                                       |
 | PUT    | `/api/systems/:id/upgrade-all-exclusion`           | Set whether a system is preselected for Upgrade All by default (using the inverse `excluded` flag).                            |
-| POST   | `/api/systems/test-connection`                     | Test SSH connectivity, host-key trust, and package-manager detection for a proposed config. API tokens need `systems:add` for a new system or `systems:edit` for an existing one. |
+| POST   | `/api/systems/test-connection`                     | Test SSH connectivity, host-key trust, and package-manager detection for a proposed config. API tokens need `systems:add` or `systems:edit`. Testing an existing system, or approving the key of one that serves as jump host, needs `systems:edit`. |
 | POST   | `/api/systems/:id/reboot`                          | Reboot a system. Returns `409` while the system waits for its turn in `reboot-all`.                                           |
 | POST   | `/api/systems/:id/dismiss-needs-reboot`            | Dismiss a stale reboot-needed indicator.                                                                                      |
 | PUT    | `/api/systems/:id/service-restart`                 | Turn service restart detection on or off with `{ enabled: boolean }` (default off; also `serviceRestartEnabled` when creating or updating the system). Turning it off discards the last scan. Set `serviceRestartNeedrestart: true` when creating or updating the system to also run `needrestart -b -m a` as root on each scan (default off; only for hosts whose needrestart has all current vendor security updates); turning it off, or changing the system's SSH target, turns it off and removes the services only it reported; services only it reports carry `needrestartOnly: true`, a kernel or CPU microcode update it reports also sets `needsReboot` and adds `needrestartReboot` (`kernel` and/or `microcode`, each `{ current, expected }`) to the scan, and the scan's `needrestart` field reports `ok`, `partial`, `not_started` (sudo refused it, or it failed while starting), `missing`, or `failed`. API tokens need `systems:edit`. |
@@ -291,13 +292,13 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/systems/:id/cancel`                        | Request cancellation of the running operation on a system.          |
 | POST   | `/api/systems/:id/package-issues/:issueId/solve` | Run the repair action for a package-manager issue.                  |
 | POST   | `/api/systems/check-all`                         | Check all systems in the background.                                |
-| POST   | `/api/systems/upgrade-all`                       | Queue an Upgrade All batch with `{ items: [{ systemId, defaultUpgradeModeOverride?, excludedPackages? }], fullUpgrade? }`. `fullUpgrade: true` runs a full upgrade, as `POST /api/systems/:id/full-upgrade` does; package managers without one upgrade normally. `defaultUpgradeModeOverride` is `standard` or `aggressive`. `excludedPackages` (`[{ pkgManager, packageName }]`) leaves out single updates: that manager then upgrades its remaining packages by name. Returns `400` when a system has no updates left or its manager has no command to upgrade selected packages. |
+| POST   | `/api/systems/upgrade-all`                       | Queue an Upgrade All batch with `{ items: [{ systemId, defaultUpgradeModeOverride?, excludedPackages?, pkgManager? }], fullUpgrade? }`. `fullUpgrade: true` runs a full upgrade, as `POST /api/systems/:id/full-upgrade` does; package managers without one upgrade normally. `defaultUpgradeModeOverride` is `standard` or `aggressive`. `excludedPackages` (`[{ pkgManager, packageName }]`) leaves out single updates: that manager then upgrades its remaining packages by name. `pkgManager` (such as `apt`) upgrades only the packages of that manager. Returns `400` when a system has no updates left or its manager has no command to upgrade selected packages. |
 | POST   | `/api/systems/autoremove-all`                    | Remove unused packages on several systems with `{ systemIds: [number...], connectionKeys? }`. `connectionKeys` (`{ [systemId]: connectionKey }`, with the keys from `GET /api/dashboard/systems` for every listed system) reports a system as `failed` without touching it when its connection settings or those of its jump host changed since. The job's result is `{ results: [{ systemId, status, output }] }` with `status` `success`, `warning`, `failed`, or `cancelled`. Systems that are busy, read-only, or without autoremove support are reported as `failed`. |
 | POST   | `/api/systems/reboot-all`                        | Reboot several systems with `{ systemIds: [number...], connectionKeys? }`, with `connectionKeys` as for `autoremove-all`, in the order of their group and system priorities as for Upgrade All. Each priority waits until the systems before it are back online, so the job can take long. Among equal priorities, jump hosts go after the systems behind them. A system that waits for its turn shows as a queued reboot, and other reboots of it are refused. It is reported as `failed` without a reboot when the connection settings of it or its jump host change meanwhile. A system that is not back after 10 minutes is reported as `warning`, and the later system priorities of its group as `cancelled`. Several requests and reboot schedules can run at once, but a system waits while another run restarts one with a different priority in its group, its jump host, or a system behind it. `success` means that the system restarted and is back online. The job's result has the same form as for `autoremove-all`. |
-| POST   | `/api/systems/:id/upgrade`                       | Upgrade all visible packages on a system.                           |
+| POST   | `/api/systems/:id/upgrade`                       | Upgrade all visible packages on a system. An optional `{ pkgManager }` (such as `apt`) upgrades only the packages of that manager. |
 | POST   | `/api/systems/:id/full-upgrade`                  | Full/dist upgrade on a supported system.                            |
 | POST   | `/api/systems/:id/autoremove`                    | Remove unused packages or runtimes on a supported system.           |
-| POST   | `/api/systems/:id/upgrade-packages`              | Upgrade one or more selected visible packages on a system. Returns 400 for packages pinned or held on an APK, Pacman, Flatpak, Snap, or deb-get host. |
+| POST   | `/api/systems/:id/upgrade-packages`              | Upgrade one or more selected visible packages on a system with `{ packageNames, pkgManager? }`. `pkgManager` (such as `apt`) limits the names to that manager. Returns 400 for packages pinned or held on an APK, Pacman, Flatpak, Snap, or deb-get host. |
 | POST   | `/api/systems/:id/post-upgrade-script/run`       | Run a post-upgrade script that did not finish. Returns `409` while an operation is queued or running. |
 | POST   | `/api/systems/dashboard-groups/:id/post-upgrade-script/run` | Run a group's post-upgrade script on its system, for example after it failed in a batch. A script that runs on each system runs on the systems it is still owed to, or on the group's non-read-only systems when none are recorded; the response lists them in `systemIds`. `LUDASH_GROUP_SYSTEMS` holds the group's `postUpgradePendingSystems`: the systems of the batches that left the script pending, under the names those batches started with. It runs as a batch of its own, so it resumes after a dashboard restart and later batches of the group wait for it. Success also clears `upgradeUnknownSystems` (`[{ systemId, name }]`), the systems whose upgrade may still be running, which hold back the post-upgrade script of later batches; confirm those upgrades have ended before calling it. Returns `409` while a batch still upgrades the group, the script is already running, an operation is queued or running on a system it runs on, or such a system is read-only. |
 | POST   | `/api/systems/:id/custom-actions/:actionId/run`  | Run a custom action the system offers. `:actionId` is the number of the custom script (`custom:<actionId>`); the system detail response lists the offered actions in `system.customActions`. Returns `404` when the system does not offer the action and `409` while an operation is queued or running. |
@@ -314,9 +315,6 @@ Long-running update routes usually return a job ID. Poll `GET /api/jobs/:id` for
 | POST   | `/api/notifications`                                    | Create a notification channel.                                                |
 | PUT    | `/api/notifications/:id`                                | Update a notification channel.                                                |
 | DELETE | `/api/notifications/:id`                                | Delete a notification channel.                                                |
-| POST   | `/api/notifications/:id/telegram/link`                  | Create a one-time Telegram chat binding link.                                 |
-| POST   | `/api/notifications/:id/telegram/unlink`                | Remove Telegram chat binding and revoke any generated command token.          |
-| POST   | `/api/notifications/:id/telegram/reissue-command-token` | Rotate the Telegram command token for a linked channel with commands enabled. |
 | POST   | `/api/notifications/:id/reset-update-dedupe`            | Reset update notification deduplication for a channel.                        |
 | POST   | `/api/notifications/test`                               | Test a notification config inline before saving.                              |
 | POST   | `/api/notifications/:id/test`                           | Send a test notification for a saved channel.                                 |
@@ -330,10 +328,61 @@ Email channels also accept an optional `config.emailFormat`: `"html"` (default) 
 an HTML body with a plain-text alternative, and `"text"` sends plain text only, with
 the dashboard or release link appended to the message.
 
-Telegram channels return a read-only `config.botStatus` once the bot token was checked:
-`"ok"`, `"invalid-token"` (Telegram rejected the token; polling is stopped), `"conflict"`
-(another app or instance polls the same bot), or `"unreachable"`. The last two are
-retried automatically. Saving a channel with a rejected token succeeds and is reported here.
+Telegram channels accept `config.chatId` and `config.chatDisplayName`, and send with the bot
+from the [Telegram settings](#telegram). They return a read-only `config.botStatus`, as described
+there. Channels from earlier versions may still have a bot of their own in
+`config.telegramBotToken`. It cannot be set to a new value, only kept or removed.
+
+MQTT channels accept `config.topic` and `config.retainEvents`. They use the broker from the
+[MQTT settings](#mqtt).
+
+## Telegram
+
+Administrators only; read-only users and API tokens get `403`.
+
+| Method | Endpoint                          | Description                                                                     |
+| ------ | --------------------------------- | ------------------------------------------------------------------------------- |
+| GET    | `/api/telegram/settings`          | Bot, status, and command settings. The token is never returned.                 |
+| PUT    | `/api/telegram/settings`          | Change `enabled`, `botToken`, `commandsEnabled`, `upgradesEnabled`, or `accessDays`. Omitted fields stay as they are. |
+| POST   | `/api/telegram/chats/connect`     | Create a one-time link to find the chat for a notification. Returns `{ id, url, expiresAt }`. |
+| GET    | `/api/telegram/chats/connect/:id` | `status` is `waiting`, `found` (with the `account` that pressed Start), or `expired`. |
+| DELETE | `/api/telegram/chats/connect/:id` | Discard the link.                                                               |
+
+`botToken` is checked with Telegram before it is saved; an empty string removes the bot.
+While `enabled` is `false`, nothing is sent or received through Telegram, not even by the own bots of
+channels from earlier versions, but everything stays set up. Removing the bot does not change it.
+`accessDays` is the number of days without dashboard use after which a connection pauses,
+or `null` for no limit.
+
+`botStatus` is `"ok"`, `"not-configured"`, `"disabled"` (Telegram is turned off), `"invalid-token"`
+(Telegram rejected the token; the bot is not used), `"conflict"` (another app or instance polls the
+same bot), `"unreachable"`, or `null` until the bot was checked. `"conflict"` and `"unreachable"` are
+retried automatically.
+
+## MQTT
+
+Administrators only; read-only users and API tokens get `403`.
+
+| Method | Endpoint         | Description                                                                                                                         |
+| ------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/mqtt`      | `{ connection, publishing, homeAssistant }`, each `null` until it is set up. The password is never returned, only `passwordStored`. |
+| PUT    | `/api/mqtt`      | Set up `connection`, `publishing`, and `homeAssistant`. Without one of the last two, its settings stay as they are.                 |
+| PATCH  | `/api/mqtt`      | Turn MQTT off or on with `enabled`. Everything stays set up, but the broker is not used while it is off.                            |
+| DELETE | `/api/mqtt`      | Remove the connection and all of these settings, and everything that was published about systems from the broker.                   |
+| POST   | `/api/mqtt/test` | Try a connection without saving it. Without `password`, it uses the stored one.                                                     |
+
+Send all fields of what you change. Only `password` can be left out, which keeps the stored one; an
+empty one removes it. `PUT`, `PATCH`, and `DELETE` return the same as `GET`, where `connection` also
+says whether MQTT is `enabled`. `PUT` does not change that.
+
+- **`connection`**: `url` (`mqtt://`, `mqtts://`, `ws://`, or `wss://`, without a login), `username`,
+  `password`, `clientId`, `keepaliveSeconds`, `connectTimeoutMs`, and `qos` (`0` or `1`).
+- **`publishing`**: `enabled`, `baseTopic`, `systemIds` (`null` for all), `publishApp`,
+  `publishPackages`, `publishConnectionDetails`, `commandsEnabled`, and `payloadInstall`, the message
+  that installs updates. Turning it off removes everything from the broker. `GET` also returns
+  `commandTopic`, where to send that message, with `<ID>` in place of the system ID.
+- **`homeAssistant`**: `enabled`, `name`, and `discoveryPrefix`. It needs `publishing`, so turn both
+  off together; otherwise the request returns `400`. Turning it off alone removes only the entities.
 
 ## Schedules
 
@@ -453,6 +502,13 @@ Available to every signed-in user, including read-only users, but not to API tok
 | ------ | -------------------------- | --------------------------------------------------------------------------- |
 | GET    | `/api/account/preferences` | The user's own `language`, `time_format`, and `theme` overrides. |
 | PUT    | `/api/account/preferences` | Save `{ "language": "de", "time_format": "24h", "theme": "dark" }`. `null` removes a value.  |
+| GET    | `/api/account/telegram`    | The user's Telegram connections and whether more can be added. |
+| POST   | `/api/account/telegram/connect` | Create a one-time link to connect a Telegram account, after verifying `password` and, if enabled, `totpCode`. SSO sessions need a sign-in from the last 15 minutes instead. |
+| GET    | `/api/account/telegram/connect/:id` | `status` is `waiting`, `found` (with the `account` that pressed Start), or `expired`. |
+| POST   | `/api/account/telegram/connect/:id/confirm` | Connect the account that was found, given as `telegramUserId`. |
+| DELETE | `/api/account/telegram/connect/:id` | Discard the link. |
+| PATCH  | `/api/account/telegram/:linkId` | Change `allowUpgrades` (administrators only) or `systemIds` (`null` for all). |
+| DELETE | `/api/account/telegram/:linkId` | Disconnect the Telegram account. |
 
 `language` is `browser` or a language code, and `time_format` is `browser`,
 `12h`, or `24h`. The `theme` preference accepts `system`, `light`, or `dark`.
@@ -463,12 +519,13 @@ Administrators only; read-only users and API tokens get `403`.
 
 | Method | Endpoint                    | Description                                                                                        |
 | ------ | --------------------------- | -------------------------------------------------------------------------------------------------- |
-| GET    | `/api/users`                | List users with role, `source` (`local` or `oidc`), status, TOTP and passkey count, and `oidcLink` (the linked SSO identity and its role, or `null`). |
+| GET    | `/api/users`                | List users with role, `source` (`local` or `oidc`), status, TOTP and passkey count, `oidcLink` (the linked SSO identity and its role, or `null`), and `telegramAccounts`. |
 | POST   | `/api/users`                | Create a local user with `username`, `password`, `role`, and `requirePasswordChange` (default `true`). |
 | PATCH  | `/api/users/:id`            | Change `role` (`admin` or `read-only`) or `disabled`. Disabling ends the user's sessions.          |
-| POST   | `/api/users/:id/password`   | Set a new `password`, optionally with `requirePasswordChange` (default `true`). Ends the user's sessions. |
-| POST   | `/api/users/:id/reset-mfa`  | Remove the user's TOTP and passkeys and end their sessions.                                        |
+| POST   | `/api/users/:id/password`   | Set a new `password`, optionally with `requirePasswordChange` (default `true`). Ends the user's sessions and disconnects their Telegram accounts. |
+| POST   | `/api/users/:id/reset-mfa`  | Remove the user's TOTP and passkeys, end their sessions, and disconnect their Telegram accounts. |
 | POST   | `/api/users/:id/unlink-oidc` | Remove the user's linked SSO identity and end their sessions. Tokens limited by the SSO role now follow the local role, without gaining access. |
+| POST   | `/api/users/:id/disconnect-telegram` | Disconnect the user's Telegram accounts. |
 | DELETE | `/api/users/:id`            | Delete the user with their passkeys, API tokens, and preferences.                                  |
 
 Rules:

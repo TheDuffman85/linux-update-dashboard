@@ -18,7 +18,7 @@ import {
   getServiceRestartPanelSeverity,
   getServiceRestartPanelSignature,
 } from "../components/systems/ServiceRestartPanel";
-import { filterByManager, ManagerFilter, resolveManagerFilter } from "../components/systems/ManagerFilter";
+import { countByManager, filterByManager, ManagerFilter, resolveManagerFilter } from "../components/systems/ManagerFilter";
 import { PackageInfoModal } from "../components/systems/PackageInfoModal";
 import { isContainerEngine } from "../../shared/containers";
 import { isServiceRestartScanProblem, type NeedrestartReboot, type ServiceRestartScanProblem } from "../../shared/service-restart";
@@ -41,6 +41,8 @@ import {
   useDismissPackageIssue,
   buildPackageSummaryMap,
   packageSummaryKey,
+  shownCurrentVersion,
+  shownNewVersion,
   useInstalledPackages,
   useUpdateSystemUpgradeMode,
   type CustomActionSummary,
@@ -245,12 +247,19 @@ export function PackageNameCell({
 
 /**
  * The line below the name of an update. Containers have no description and their inventory
- * only knows the state, so show the image, as the versions are image IDs.
+ * only knows the state, so show the image, as the versions can be digests.
  */
 function getUpdateSummary(update: CachedUpdate, packageSummaries?: Map<string, string>): string | null {
   return isContainerEngine(update.pkgManager)
     ? update.repository
     : packageSummaries?.get(packageSummaryKey(update.pkgManager, update.packageName)) ?? null;
+}
+
+/** The line below the name of an installed package. Containers also show their image, as the version does not name it. */
+function getInstalledSummary(pkg: InstalledPackage): string | null {
+  return isContainerEngine(pkg.pkgManager)
+    ? [pkg.repository, pkg.summary].filter(Boolean).join(" · ") || null
+    : pkg.summary;
 }
 
 function UpdatesTable({
@@ -363,11 +372,11 @@ function UpdatesTable({
                   ) : null}
                 </PackageNameCell>
               </td>
-              <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs">
-                {u.currentVersion || "-"}
+              <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs" title={(u.currentVersionLabel && u.currentVersion) || undefined}>
+                {shownCurrentVersion(u) || "-"}
               </td>
-              <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all">
-                {u.newVersion || "-"}
+              <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all" title={(u.newVersionLabel && u.newVersion) || undefined}>
+                {shownNewVersion(u) || "-"}
               </td>
               <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">
                 {u.pkgManager}
@@ -382,7 +391,7 @@ function UpdatesTable({
                     onClick={() => onHide(u)}
                     disabled={selectionDisabled || hideBusy}
                     className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 transition-colors disabled:opacity-50"
-                    title={t("pages.systemDetail.hidePackageVersion", { packageName: u.packageName, version: u.newVersion || "" }).trim()}
+                    title={t("pages.systemDetail.hidePackageVersion", { packageName: u.packageName, version: shownNewVersion(u) }).trim()}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3l18 18" />
@@ -413,7 +422,9 @@ export function filterAvailableUpdates(
     [
       update.packageName,
       update.currentVersion,
+      update.currentVersionLabel,
       update.newVersion,
+      update.newVersionLabel,
       update.pkgManager,
       update.repository,
       update.isSecurity ? t("pages.systemDetail.security") : null,
@@ -464,9 +475,10 @@ export function AvailableUpdatesSection({
   const { t } = useI18n();
   const searchedUpdates = filterAvailableUpdates(updates, search, t, tableProps.packageSummaries);
   const matchingUpdates = filterByManager(searchedUpdates, manager);
+  // The manager limits the upgrade as well, while the search only limits the list.
   const selectedCount = getPackageSelectionState(
     tableProps.selectedPackageNames,
-    updates,
+    filterByManager(updates, manager),
   ).selectedCount;
   const matchingSelectedCount = getPackageSelectionState(
     tableProps.selectedPackageNames,
@@ -513,7 +525,7 @@ export function AvailableUpdatesSection({
           />
           <ManagerFilter
             managers={managers}
-            matchingItems={searchedUpdates}
+            counts={countByManager(searchedUpdates)}
             value={manager}
             onChange={onManagerChange}
           />
@@ -595,11 +607,11 @@ function HiddenUpdatesSection({
                     <Badge variant="muted" small>{t("pages.systemDetail.keptBack")}</Badge>
                   ) : null}
                 </td>
-                <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs">
-                  {update.currentVersion || "-"}
+                <td className="px-2 sm:px-4 py-2 hidden sm:table-cell text-slate-500 font-mono text-xs" title={(update.currentVersionLabel && update.currentVersion) || undefined}>
+                  {shownCurrentVersion(update) || "-"}
                 </td>
-                <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all">
-                  {update.newVersion || "-"}
+                <td className="px-2 sm:px-4 py-2 font-mono text-xs font-medium break-all" title={(update.newVersionLabel && update.newVersion) || undefined}>
+                  {shownNewVersion(update) || "-"}
                 </td>
                 <td className="px-2 sm:px-4 py-2 hidden md:table-cell text-slate-500">
                   {update.pkgManager}
@@ -613,7 +625,7 @@ function HiddenUpdatesSection({
                     onClick={() => onUnhide(update)}
                     disabled={busy}
                     className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 transition-colors disabled:opacity-50"
-                    title={t("pages.systemDetail.unhidePackageVersion", { packageName: update.packageName, version: update.newVersion || "" }).trim()}
+                    title={t("pages.systemDetail.unhidePackageVersion", { packageName: update.packageName, version: shownNewVersion(update) }).trim()}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.522 5 12 5s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S3.732 16.057 2.458 12z" />
@@ -643,7 +655,7 @@ export function filterInstalledPackages(
       pkg.currentVersion,
       pkg.pkgManager,
       pkg.architecture,
-      pkg.summary,
+      getInstalledSummary(pkg),
     ].some((value) => value?.toLowerCase().includes(query))
   );
 }
@@ -693,7 +705,7 @@ export function InstalledPackagesSection({
             )}
             <ManagerFilter
               managers={managers}
-              matchingItems={searchedPackages}
+              counts={countByManager(searchedPackages)}
               value={manager}
               onChange={setSelectedManager}
             />
@@ -723,7 +735,7 @@ export function InstalledPackagesSection({
                       <PackageNameCell
                         packageName={pkg.packageName}
                         pkgManager={pkg.pkgManager}
-                        summary={pkg.summary}
+                        summary={getInstalledSummary(pkg)}
                         packageInfoManagers={packageInfoManagers}
                         onShowPackageInfo={onShowPackageInfo}
                       />
@@ -2814,21 +2826,26 @@ function SystemDetailPage() {
   const { system, updates, hiddenUpdates, packageIssues, history } = data;
   const visiblePackageIssues = getVisiblePackageIssuesForCurrentCheck(packageIssues, system.lastCheck);
   const selectionBusy = upgrading || autoremoving || checking || rebooting || repairingPackageIssue || hideUpdate.isPending || unhideUpdate.isPending;
-  const preselectedPackageNames = getPreselectedPackageNames(updates, system.pkgManagerConfigs?.apt?.defaultUpgradeMode === "full-upgrade");
+  // The chosen package manager limits what is upgraded, not only what is listed.
+  const updateManager = selectedUpdateManager;
+  const updatesInRun = filterByManager(updates, updateManager);
+  const preselectsFullUpgrade = system.pkgManagerConfigs?.apt?.defaultUpgradeMode === "full-upgrade";
+  const preselectedPackageNames = getPreselectedPackageNames(updatesInRun, preselectsFullUpgrade);
   const packageSelectionState = getPackageSelectionState(
-    applyPackageChoices(preselectedPackageNames, updates, packageChoices),
-    updates,
+    applyPackageChoices(preselectedPackageNames, updatesInRun, packageChoices),
+    updatesInRun,
     selectionBusy,
   );
   const selectedAvailablePackageNames = packageSelectionState.selectedPackageNames;
   const detectedManagers = system.detectedPkgManagers ?? (system.pkgManager ? [system.pkgManager] : []);
   const activeManagers = Array.from(new Set(detectedManagers))
     .filter((manager) => !system.disabledPkgManagers?.includes(manager));
-  const updateManager = resolveManagerFilter(activeManagers, selectedUpdateManager);
-  const matchingUpdates = filterByManager(
-    filterAvailableUpdates(updates, updateSearch, t, packageSummaries),
-    updateManager,
-  );
+  // The chosen manager stays listed when it is no longer active: the upgrade must not extend
+  // to the other managers by itself.
+  const updateManagers = updateManager === null || activeManagers.includes(updateManager)
+    ? activeManagers
+    : [...activeManagers, updateManager];
+  const matchingUpdates = filterAvailableUpdates(updatesInRun, updateSearch, t, packageSummaries);
   const selectedOutsideSearch = packageSelectionState.selectedCount - getPackageSelectionState(selectedAvailablePackageNames, matchingUpdates).selectedCount;
   const updatesPanelState = translateUpdatesPanelState(getUpdatesPanelState(system, updates.length), updates.length, t);
   const latestEntry = getLatestOperationNoticeEntry(history);
@@ -2851,11 +2868,11 @@ function SystemDetailPage() {
   const updateState = deriveSystemUpdateState(system, { upgrading, checking: checking || repairingPackageIssue });
   const dotColor = getSystemStatusDotClass(updateState);
   const hasSelectedPackages = packageSelectionState.selectedCount > 0;
-  const canSetUpgradeMode = supportsDefaultUpgradeModeOverride(system);
+  const canSetUpgradeMode = supportsDefaultUpgradeModeOverride(system, updateManager);
   const fullUpgradeEnabled = updateUpgradeMode.isPending
     ? updateUpgradeMode.variables.fullUpgrade
     : isDefaultFullUpgradeEnabled(system);
-  const upgradeBehaviorNotes = getUpgradeBehaviorNotes(activeManagers, system.pkgManagerConfigs, t);
+  const upgradeBehaviorNotes = getUpgradeBehaviorNotes(updateManager === null ? activeManagers : [updateManager], system.pkgManagerConfigs, t);
   // Any other selection is upgraded by name, which some managers handle differently.
   const isDefaultSelection = isSamePackageSelection(selectedAvailablePackageNames, preselectedPackageNames);
   const upgradeConfirmMessage = [
@@ -2913,7 +2930,7 @@ function SystemDetailPage() {
 
   const handleUpgradeAll = () => {
     setShowUpgradeConfirm(false);
-    upgradeAll(systemId, {
+    upgradeAll(systemId, { pkgManager: updateManager ?? undefined }, {
       onSuccess: (d: any) =>
         addToast(
           d.status === "success" ? t("pages.systemDetail.toast.upgradeComplete")
@@ -2928,9 +2945,14 @@ function SystemDetailPage() {
 
   const handleToggleFullUpgrade = async () => {
     const fullUpgrade = !fullUpgradeEnabled;
-    // The new mode preselects other packages, so what is checked now is kept as the user's choice.
+    // The new mode preselects other packages, so what is checked now is kept as the user's choice,
+    // also for the package managers that this upgrade does not cover.
     setPackageChoices((current) =>
-      addPackageChoices(current, getPreselectedPackageNames(updates, fullUpgrade), selectedAvailablePackageNames));
+      addPackageChoices(
+        current,
+        getPreselectedPackageNames(updates, fullUpgrade),
+        applyPackageChoices(getPreselectedPackageNames(updates, preselectsFullUpgrade), updates, current),
+      ));
     const failures = await updateUpgradeMode.mutateAsync({ systemIds: [systemId], fullUpgrade });
     for (const { message } of failures) addToast(message, "danger");
   };
@@ -2968,7 +2990,7 @@ function SystemDetailPage() {
           d.status === "failed" ? "danger" : d.status === "warning" || d.status === "cancelled" ? "info" : "success"
         ),
       onError: (err: Error) => addToast(err.message, "danger"),
-    });
+    }, { pkgManager: updateManager ?? undefined });
   };
 
   const handleReboot = () => {
@@ -3089,7 +3111,7 @@ function SystemDetailPage() {
           addToast(
             t("pages.systemDetail.toast.hiddenPackageVersion", {
               packageName: pendingHideUpdate.packageName,
-              version: pendingHideUpdate.newVersion,
+              version: shownNewVersion(pendingHideUpdate),
             }),
             "success",
           );
@@ -3111,7 +3133,7 @@ function SystemDetailPage() {
           addToast(
             t("pages.systemDetail.toast.unhidPackageVersion", {
               packageName: hiddenUpdateRow.packageName,
-              version: hiddenUpdateRow.newVersion || "",
+              version: shownNewVersion(hiddenUpdateRow),
             }).trim(),
             "success",
           ),
@@ -3555,7 +3577,7 @@ function SystemDetailPage() {
         updates={updates}
         search={updateSearch}
         onSearchChange={setUpdateSearch}
-        managers={activeManagers}
+        managers={updateManagers}
         manager={updateManager}
         onManagerChange={setSelectedUpdateManager}
         onTogglePackage={handleTogglePackageSelection}
@@ -3631,7 +3653,9 @@ function SystemDetailPage() {
         onConfirm={isDefaultSelection ? handleUpgradeAll : handleUpgradeSelected}
         title={t("pages.systemDetail.upgradePackages")}
         message={upgradeConfirmMessage}
-        confirmLabel={t("pages.systemDetail.upgrade")}
+        confirmLabel={updateManager === null
+          ? t("pages.systemDetail.upgrade")
+          : t("pages.dashboard.upgradeManagerOnly", { manager: updateManager })}
         confirmDisabled={!hasSelectedPackages || updateUpgradeMode.isPending}
         loading={upgrading}
       >
@@ -3746,7 +3770,7 @@ function SystemDetailPage() {
           pendingHideUpdate
             ? t("pages.systemDetail.hideUpdateMessage", {
                 packageName: pendingHideUpdate.packageName,
-                version: pendingHideUpdate.newVersion || "",
+                version: shownNewVersion(pendingHideUpdate),
                 systemName: system.name,
               })
             : ""

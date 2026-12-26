@@ -18,6 +18,9 @@ function SectionIcon({ className, d }: { className: string; d: string }) {
   );
 }
 
+/** The circular arrow that stands for services that need a restart. */
+export const SERVICE_RESTART_ICON_PATH = "M3 11a9 9 0 1 1 2 7M3 4v7h7";
+
 export function AvailableUpdatesIcon({ className = "w-4 h-4" }: { className?: string }) {
   return (
     <SectionIcon

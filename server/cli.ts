@@ -71,8 +71,9 @@ async function main(argv: string[]): Promise<number> {
     const password = await backupPassword(parsed.passwordFile, false);
     if (password === null) return 1;
     const { config, getEncryptionSalt } = await import("./config");
-    const { CredentialEncryptor } = await import("./security");
+    const { initEncryptor } = await import("./security");
     const { restoreCommand } = await import("./cli/backup-commands");
+    initEncryptor(config.encryptionKey, getEncryptionSalt(dbPath, config.encryptionKey));
     return restoreCommand(
       {
         dbPath,
@@ -80,7 +81,6 @@ async function main(argv: string[]): Promise<number> {
         force: parsed.force,
         parts: parsed.parts,
         password,
-        encryptor: new CredentialEncryptor(config.encryptionKey, getEncryptionSalt(dbPath, config.encryptionKey)),
         port: config.port,
       },
       io,

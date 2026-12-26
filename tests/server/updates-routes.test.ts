@@ -64,6 +64,52 @@ describe("updates routes validation", () => {
     expect((await res.json()).error).toContain("excludedPackages");
   });
 
+  test.each([5, "", null])("refuses a malformed package manager: %j", async (pkgManager) => {
+    const app = new Hono();
+    app.route("/api", updatesRoutes);
+    const res = await app.request("/api/systems/upgrade-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: [{ systemId: 1, pkgManager }] }),
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("pkgManager");
+  });
+
+  test("limits the upgrades of a system to one package manager", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "ludash-updates-routes-test-"));
+    initDatabase(join(tempDir, "dashboard.db"));
+    const systemId = seedSystemWithVisibleUpdate(["curl"]);
+    const upgradeAll = vi.spyOn(updateService, "applyUpgradeAll").mockResolvedValue({ success: true, output: "" });
+    const upgradePackages = vi.spyOn(updateService, "applyUpgradePackages").mockResolvedValue({ success: true, output: "" });
+    const app = new Hono();
+    app.route("/api", updatesRoutes);
+    const post = (path: string, body: object) => app.request(`/api/systems/${systemId}/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    try {
+      expect((await post("upgrade", { pkgManager: "" })).status).toBe(400);
+      expect((await post("upgrade-packages", { packageNames: ["curl"], pkgManager: 5 })).status).toBe(400);
+      expect((await post("upgrade-packages", { packageNames: ["curl"], pkgManager: "snap" })).status).toBe(400);
+      expect(upgradeAll).not.toHaveBeenCalled();
+      expect(upgradePackages).not.toHaveBeenCalled();
+
+      expect((await post("upgrade", { pkgManager: "apt" })).status).toBe(200);
+      expect((await post("upgrade-packages", { packageNames: ["curl"], pkgManager: "apt" })).status).toBe(200);
+      await vi.waitFor(() => {
+        expect(upgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ onlyPkgManager: "apt" }));
+        expect(upgradePackages).toHaveBeenCalledWith(systemId, ["curl"], { onlyPkgManager: "apt" });
+      });
+    } finally {
+      upgradeAll.mockRestore();
+      upgradePackages.mockRestore();
+      closeDatabase();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   test("queues a full upgrade only when asked with a boolean", async () => {
     const create = vi.spyOn(upgradeBatchService, "createUpgradeBatch").mockReturnValue({ batchId: 1 });
     const app = new Hono();

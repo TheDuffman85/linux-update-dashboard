@@ -1,4 +1,4 @@
-import { containerConfig } from "../../shared/containers";
+import { containerConfig, isContainerEngine } from "../../shared/containers";
 import { createHash } from "crypto";
 import { and, asc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb, isSystemConnectionUniqueConstraintError } from "../db";
@@ -41,8 +41,8 @@ import {
 import { getDistroEolWarningDays, isDistroEolDetectionEnabled } from "./settings-service";
 import {
   countServicesNeedingRestart,
-  normalizeServiceSkipPatterns,
   parseServiceRestartInfo,
+  parseServiceRestartSkipPatterns,
   resolveServiceSkipPatterns,
   type ServiceRestartInfo,
   type ServiceRestartScanProblem,
@@ -61,7 +61,7 @@ import {
   parseServiceRestartScan,
 } from "../ssh/system-info";
 
-export { parseServiceRestartInfo };
+export { parseServiceRestartInfo, parseServiceRestartSkipPatterns };
 
 export const MAX_PROXY_JUMP_DEPTH = 10;
 const DASHBOARD_UNGROUPED_SORT_ORDER_KEY = "dashboard_ungrouped_sort_order";
@@ -1129,27 +1129,33 @@ const SERVICE_RESTART_CLEARED = {
  * the old machine: the new one would seem to have restarted and need no reboot.
  * needrestart is turned off too: it runs as root, and someone has to confirm that
  * the new host's package is patched before it runs there.
- * `syncSystemCredentialUsernames` clears the same columns.
+ * The package managers stay listed until the next check detects them again, but are
+ * marked as found on the old machine.
+ * `syncSystemCredentialUsernames` changes the same columns.
  */
-const MACHINE_STATE_CLEARED = {
-  ...SERVICE_RESTART_CLEARED,
-  serviceRestartNeedrestart: 0,
-  needsReboot: 0,
-  bootId: null,
-  uptime: null,
-  uptimeSeconds: null,
-  lastSeenAt: null,
-  rebootDismissedBootId: null,
-  rebootDismissedUptimeSeconds: null,
-  rebootDismissedAt: null,
-} as const;
+function clearedMachineState() {
+  return {
+    ...SERVICE_RESTART_CLEARED,
+    serviceRestartNeedrestart: 0,
+    needsReboot: 0,
+    bootId: null,
+    uptime: null,
+    uptimeSeconds: null,
+    lastSeenAt: null,
+    rebootDismissedBootId: null,
+    rebootDismissedUptimeSeconds: null,
+    rebootDismissedAt: null,
+    pkgManagersFromOldTarget: 1,
+    ...detectionState(true),
+  };
+}
 
 /** Columns that discard the old machine's state when a write changes the SSH target. */
 function machineStateResetFor(
   existing: ConnectionTargetFields,
   next: ConnectionTargetFields,
-): Partial<typeof MACHINE_STATE_CLEARED> {
-  return connectionTargetKey(existing) === connectionTargetKey(next) ? {} : MACHINE_STATE_CLEARED;
+): Partial<ReturnType<typeof clearedMachineState>> {
+  return connectionTargetKey(existing) === connectionTargetKey(next) ? {} : clearedMachineState();
 }
 
 export function updateSystem(
@@ -1227,7 +1233,8 @@ export function updateSystem(
     values.detectedPkgManagers = JSON.stringify(detectedPkgManagers);
     values.pkgManager = detectedPkgManagers[0] ?? null;
   }
-  Object.assign(values, packageManagerDetectionSettings(existing, data));
+  const detectionSettings = packageManagerDetectionSettings(existing, data);
+  Object.assign(values, detectionSettings);
   if (data.pkgManagerSecretRefs !== undefined) {
     values.pkgManagerSecretRefs = serializePackageManagerSecretRefs(data.pkgManagerSecretRefs, listPackageManagerDefinitions());
   }
@@ -1285,11 +1292,9 @@ export function updateSystem(
   }
   const targetChanged =
     connectionTargetKey(existing) !== connectionTargetKey({ ...existing, ...values } as ConnectionTargetFields);
-  // The managers found describe the old machine: unless the form brings a detection
-  // of the new one, the next check detects again.
-  if (targetChanged && data.detectedPkgManagers === undefined) {
-    Object.assign(values, detectionState(true));
-  }
+  // A detection the form brings is of the new machine, so it decides whether the next
+  // check detects again.
+  if (data.detectedPkgManagers !== undefined) Object.assign(values, detectionSettings);
 
   try {
     db.update(systems)
@@ -1536,17 +1541,6 @@ export function deleteSystem(systemId: number): void {
   forgetSystemSecrets(systemId);
 }
 
-/** The system's own skip list, or null when it uses the defaults. */
-export function parseServiceRestartSkipPatterns(value: string | null | undefined): string[] | null {
-  if (!value) return null;
-  try {
-    const normalized = normalizeServiceSkipPatterns(JSON.parse(value));
-    return "patterns" in normalized ? normalized.patterns : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Marks the stored scan as out of date once restarts start from it, and drops
  * the services that restarted. Only a new scan clears the mark. Does nothing
@@ -1611,7 +1605,7 @@ function resetMachineStateBehindJumpHost(systemId: number): void {
       seen.add(dependent.id);
       queue.push(dependent.id);
       getDb().update(systems)
-        .set(MACHINE_STATE_CLEARED)
+        .set(clearedMachineState())
         .where(eq(systems.id, dependent.id))
         .run();
     }
@@ -2402,6 +2396,23 @@ export async function updateSystemInfo(
 }
 
 /**
+ * The managers a new detection may keep when it gets no clear answer. A container
+ * engine found on another machine does not count: a failed probe there would keep it
+ * for good.
+ */
+export function previouslyDetectedManagers(system: {
+  detectedPkgManagers: string | null;
+  pkgManager?: string | null;
+  pkgManagersFromOldTarget?: number | null;
+} | null | undefined): string[] {
+  const detected = normalizeStringListPreservingOrder(system?.detectedPkgManagers);
+  // Older systems only have the single manager column; it counts as found, so a
+  // detection that cannot finish does not take it away.
+  const previous = detected.length === 0 && system?.pkgManager ? [system.pkgManager] : detected;
+  return system?.pkgManagersFromOldTarget === 1 ? previous.filter((name) => !isContainerEngine(name)) : previous;
+}
+
+/**
  * Detects the system's package managers and stores what was found, also when that is
  * fewer than before or none. A manager whose detection could not finish keeps its
  * earlier answer, and the system is marked so its next check tries again: a manager
@@ -2417,14 +2428,12 @@ export async function detectAndStorePkgManager(
 ): Promise<string[]> {
   const db = getDb();
   const system = getSystem(systemId);
-  const detectedBefore = normalizeStringListPreservingOrder(system?.detectedPkgManagers);
-  // Older systems only have the single manager column; it counts as found, so a
-  // detection that cannot finish does not take it away.
-  const previous = detectedBefore.length === 0 && system?.pkgManager ? [system.pkgManager] : detectedBefore;
+  const detectedBefore = normalizeStringList(system?.detectedPkgManagers);
+  const listedBefore = detectedBefore.length === 0 && system?.pkgManager ? [system.pkgManager] : detectedBefore;
   // Taken before detection runs, so a detection script changed meanwhile keeps the mark.
   const revision = currentDetectionRevision(system);
   const { detected, unanswered } = await detectPackageManagersWithScripts(
-    systemId, sshManager, conn, previous, system?.pkgManagerConfigs, reporter, signal,
+    systemId, sshManager, conn, previouslyDetectedManagers(system), system?.pkgManagerConfigs, reporter, signal,
   );
   if (signal?.aborted) throw new OperationCancelledError();
 
@@ -2442,7 +2451,7 @@ export async function detectAndStorePkgManager(
       unanswered,
     });
   }
-  if (JSON.stringify(normalizeStringList(detected)) !== JSON.stringify(normalizeStringList(previous))) {
+  if (JSON.stringify(normalizeStringList(detected)) !== JSON.stringify(normalizeStringList(listedBefore))) {
     cacheService.invalidateCache(systemId);
   }
 
@@ -2550,6 +2559,10 @@ export function markUnreachable(systemId: number): void {
     .run();
 }
 
+export function markReachabilityUnknown(systemId: number): void {
+  getDb().update(systems).set({ isReachable: 0 }).where(eq(systems.id, systemId)).run();
+}
+
 export function getSystemWithUpdateCount(systemId: number) {
   const system = getSystem(systemId);
   if (!system) return null;
@@ -2575,12 +2588,14 @@ export function listSystemsWithUpdateCounts() {
       updateCount: 0,
       securityCount: 0,
       keptBackCount: 0,
+      updateCountsByManager: {},
     };
     return {
       ...s,
       updateCount: result.updateCount,
       securityCount: result.securityCount,
       keptBackCount: result.keptBackCount,
+      updateCountsByManager: result.updateCountsByManager,
     };
   });
 }
@@ -2596,12 +2611,14 @@ export function listVisibleSystemsWithUpdateCounts() {
       updateCount: 0,
       securityCount: 0,
       keptBackCount: 0,
+      updateCountsByManager: {},
     };
     return {
       ...s,
       updateCount: result.updateCount,
       securityCount: result.securityCount,
       keptBackCount: result.keptBackCount,
+      updateCountsByManager: result.updateCountsByManager,
     };
   });
 }

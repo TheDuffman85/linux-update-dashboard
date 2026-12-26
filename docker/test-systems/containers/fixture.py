@@ -13,6 +13,12 @@ HOME = Path("/home/testuser")
 PENDING = ("web.1", "web-1")
 RUNNING = (*PENDING, "cache")
 STOPPED = "archived"
+CONTAINERS = (*RUNNING, STOPPED)
+SOURCE = "https://example.com/fixture"
+# Version and source labels before and after an update. Only web.1 names its own version:
+# web-1 has no labels, cache inherited its version, and archived only repeats its tag.
+LABELS = {"web.1": (("1.0.0", SOURCE), ("1.1.0", SOURCE)), "cache": (("24.04", None),) * 2,
+          "archived": (("latest", SOURCE),) * 2}
 
 
 def marker(name):
@@ -23,19 +29,44 @@ def image(name):
     return f"fixture/{name}:latest"
 
 
+def image_id(name, updated=None):
+    if updated is None:
+        updated = name not in PENDING or marker(name).exists()
+    return str(CONTAINERS.index(name)) + ("b" if updated else "a") * 63
+
+
+def container_id(name):
+    return str(CONTAINERS.index(name)) + "c" * 63
+
+
+def inspect_images(ids):
+    """Print the details that the dashboard asks for. An unknown ID fails, but does not hide the others."""
+    status = 0
+    for wanted in ids:
+        found = [(name, updated) for name in CONTAINERS for updated in (False, True)
+                 if image_id(name, updated).startswith(wanted.removeprefix("sha256:"))]
+        if len(found) != 1:
+            status = 1
+            continue
+        name, updated = found[0]
+        digest = f"fixture/{name}@sha256:" + image_id(name, updated)[::-1]
+        print("@image", json.dumps(["sha256:" + image_id(name, updated), [digest], *LABELS.get(name, ((), ()))[updated]]))
+    return status
+
+
 def report(apply, patterns):
     rows = []
-    for index, name in enumerate(RUNNING):
+    for name in RUNNING:
         if patterns and not any(re.fullmatch(pattern, name) for pattern in patterns):
             continue
         stale = name in PENDING and not marker(name).exists()
-        current = ("a" if stale else "b") * 63 + str(index)
-        latest = "b" * 63 + str(index)
+        current = image_id(name)
+        latest = image_id(name, True)
         if apply and stale:
             marker(name).touch()
         row = dict(name=name, image=image(name), update_available=stale)
         state = ("Updated" if apply else "Stale") if stale else "Fresh"
-        row.update(image_id=current[-12:], latest_image_id=latest[-12:], state=state)
+        row.update(image_id=current[:12], latest_image_id=latest[:12], state=state)
         rows.append(row)
     return {"containers": rows}
 
@@ -56,9 +87,16 @@ def main(engine, args):
     elif args == ["ps"]:
         return
     elif len(args) == 4 and args[:3] == ["ps", "-a", "--format"]:
-        for name in (*RUNNING, STOPPED):
+        for name in CONTAINERS:
             status = "Exited (0) 1 hour ago" if name == STOPPED else "Up 2 hours"
-            print(args[3].replace("{{.Names}}", name).replace("{{.Image}}", image(name)).replace("{{.Status}}", status))
+            print(args[3].replace("{{.Names}}", name).replace("{{.Image}}", image(name))
+                  .replace("{{.ID}}", container_id(name)[:12]).replace("{{.Status}}", status))
+    elif args[:3] == ["container", "inspect", "--format"]:
+        for name in (name for name in CONTAINERS if container_id(name)[:12] in args[4:]):
+            print(args[3].replace("{{.Id}}", container_id(name)).replace("{{.Image}}", "sha256:" + image_id(name))
+                  .replace("{{.Config.Image}}", image(name)))
+    elif args[:3] == ["image", "inspect", "--format"]:
+        sys.exit(inspect_images(args[4:]))
     elif args[:1] == ["run"]:
         path = "/var/run/docker.sock" if engine == "docker" else f"/run/user/{os.getuid()}/podman/podman.sock"
         if args[2] != "--name" or not re.fullmatch(r"ludash-watchtower-[a-f0-9-]{36}", args[3]):

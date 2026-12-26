@@ -30,7 +30,7 @@ describe("getTelegramIssue", () => {
   const channel = (config: Record<string, unknown>, overrides = {}) => ({
     type: "telegram",
     enabled: true,
-    config: { telegramBotToken: "(stored)", ...config },
+    config,
     ...overrides,
   });
 
@@ -40,8 +40,10 @@ describe("getTelegramIssue", () => {
   });
 
   test("puts bot problems before the missing chat link", () => {
-    expect(getTelegramIssue(channel({ telegramBotToken: undefined }))).toBe("missingToken");
+    expect(getTelegramIssue(channel({ chatId: "42", botStatus: "disabled" }))).toBe("turnedOff");
+    expect(getTelegramIssue(channel({ botStatus: "not-configured" }))).toBe("missingToken");
     expect(getTelegramIssue(channel({ botStatus: "invalid-token" }))).toBe("invalidToken");
+    expect(getTelegramIssue(channel({ telegramBotToken: "(stored)", botStatus: "invalid-token" }))).toBe("invalidOwnToken");
     expect(getTelegramIssue(channel({ botStatus: "conflict" }))).toBe("conflict");
     expect(getTelegramIssue(channel({ botStatus: "unreachable" }))).toBe("unreachable");
     expect(getTelegramIssue(channel({ botStatus: "ok" }))).toBe("notLinked");
@@ -57,7 +59,7 @@ describe("getNotificationsRefetchInterval", () => {
   const healthy = {
     type: "telegram",
     enabled: true,
-    config: { telegramBotToken: "(stored)", chatId: "42", botStatus: "ok" },
+    config: { chatId: "42", botStatus: "ok" },
   };
   const broken = { ...healthy, config: { ...healthy.config, botStatus: "invalid-token" } };
 

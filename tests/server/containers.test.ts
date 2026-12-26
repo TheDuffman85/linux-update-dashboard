@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { watchtowerCleanup } from "../../server/ssh/parsers/containers";
 import { containerDetectionWarning, getPackageManagerDetectionCommands } from "../../server/ssh/detector";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { getBuiltinInstalledPackageCommand, parseBuiltinInstalledPackages } from "../../server/ssh/installed-packages";
 import { getParser } from "../../server/ssh/parsers";
 import { renderCommandTemplate } from "../../server/services/script-service";
 import { getWatchtowerImage } from "../../server/watchtower-image";
@@ -88,7 +89,7 @@ describe.each(["docker", "podman"])("%s", engine => {
 
   test("has no minimum image age by default", () => {
     for (const command of [parser.getCheckCommands(enabled)[0], parser.getUpgradeAllCommand(enabled)]) {
-      expect(command).not.toContain("image inspect");
+      expect(command).not.toContain("is too new for the minimum age");
       expect(command).not.toContain("--cooldown-delay");
       expect(command.match(/--name ludash-watchtower-/g)).toHaveLength(1);
     }
@@ -163,6 +164,7 @@ describe.each(["docker", "podman"])("%s", engine => {
     ]);
     const stub = `${engine}() {
       case "$*" in
+        "image inspect --format"*) return 1 ;;
         "image inspect"*) printf '[\\n    {\\n        "Created": "${created}",\\n    }\\n]\\n' ;;
         *--monitor-only*) printf '%s\\n' '${report}' ;;
         *) echo "args: $*" >&2; printf '%s\\n' '${watchtowerReport([])}' ;;
@@ -302,6 +304,111 @@ describe.each(["docker", "podman"])("%s", engine => {
       const captured = run(`out=$(${placeholder})\necho "got $out"`, `printf '%s\\n' '${watchtowerReport([])}'`);
       expect(captured, captured.stderr).toMatchObject({ status: 0, stdout: `got ${watchtowerReport([])}\n` });
     }
+  });
+
+  const id = (letter: string) => letter.repeat(64);
+  const source = "https://example.com/app";
+  /** An engine whose images are known by full or short ID, printing the lines the dashboard asks for. */
+  const engineStub = (images: unknown[][], rest = "") => `${engine}() {
+      case "$1 $2 $3" in
+        "image inspect --format") shift 4; status=0
+          for wanted in "$@"; do case "\${wanted#sha256:}" in
+            ${images.map(row => `${String(row[0]).replace("sha256:", "").slice(0, 12)}*) printf '%s\\n' '@image ${JSON.stringify(row)}' ;;`).join("\n")}
+            *) status=1 ;;
+          esac; done; return $status ;;
+        ${rest}
+      esac
+    }`;
+
+  test("lists the version or digest of the image that each container runs", () => {
+    const containers = [
+      // name, image ID, reference in the container, reference in the list, details of the image
+      ["labelled", id("a"), "ghcr.io/acme/app:latest", id("a").slice(0, 12), [["ghcr.io/acme/app@sha256:" + id("1")], "v1.2.3", source]],
+      ["plain", id("b"), "nginx:latest", "nginx:latest", [["other/nginx@sha256:" + id("2"), "docker.io/library/nginx@sha256:" + id("3")]]],
+      ["inherited", id("c"), "tomcat:11", "tomcat:11", [["tomcat@sha256:" + id("4")], "26.04", null]],
+      ["tagged", id("d"), "acme/web:latest", "acme/web:latest", [["acme/web@sha256:" + id("5")], "latest", source]],
+      ["pinned", id("9"), `acme/db:1@sha256:${id("7")}`, "acme/db:1", [["acme/db@sha256:" + id("6"), "acme/db@sha256:" + id("7")]]],
+      ["pinned-unlisted", id("8"), `acme/db@sha256:${id("7")}`, "acme/db", [["acme/db@sha256:" + id("6")]]],
+      ["sha512", "ab".repeat(32), "acme/sha:1", "acme/sha:1", [["acme/sha@sha512:" + id("5").repeat(2)]]],
+      ["local", id("e"), "built-here", "built-here", [[]]],
+      ["gone", id("f"), "acme/gone:1", "acme/gone:1", null],
+    ] as const;
+    const containerId = (image: string) => image.slice(0, 2) + "0".repeat(62);
+    const images = containers.flatMap(([, image, , , details]) => details ? [["sha256:" + image, ...details]] : []);
+    const stub = engineStub(images, `
+      "ps -a --format") ${containers.map(([name, image, , listed]) => `printf '${name}\\t${listed}\\t\\t${containerId(image).slice(0, 12)}\\tUp 2 hours\\n'`).join("; ")}
+        printf 'removed\\tacme/removed:1\\t\\t000000000000\\tExited (0) 1 hour ago\\n' ;;
+      "container inspect --format") echo "inspected: $*" >&2
+        ${containers.map(([, image, reference]) => `echo '@container ${containerId(image)} sha256:${image} ${reference}'`).join("; ")}; return 1 ;;`);
+    const run = (body: string) =>
+      spawnSync("sh", ["-c", `${body}\n${getBuiltinInstalledPackageCommand(engine)}`], { encoding: "utf8" });
+
+    const result = run(stub);
+    expect(result.status, result.stderr).toBe(0);
+    const inventory = parseBuiltinInstalledPackages(engine, result.stdout)!;
+    expect(inventory.every(pkg => pkg.architecture === null)).toBe(true);
+    expect(inventory.map(pkg => [pkg.packageName, pkg.currentVersion, pkg.repository, pkg.summary])).toEqual([
+      ["labelled", "v1.2.3", "ghcr.io/acme/app:latest", "Running"],
+      ["plain", "sha256:333333333333", "nginx:latest", "Running"],
+      ["inherited", "sha256:444444444444", "tomcat:11", "Running"],
+      ["tagged", "sha256:555555555555", "acme/web:latest", "Running"],
+      ["pinned", "sha256:777777777777", `acme/db:1@sha256:${id("7")}`, "Running"],
+      ["pinned-unlisted", "sha256:777777777777", `acme/db@sha256:${id("7")}`, "Running"],
+      ["sha512", "sha512:555555555555", "acme/sha:1", "Running"],
+      ["local", "sha256:eeeeeeeeeeee", "built-here", "Running"],
+      // The container still knows the ID of an image that cannot be inspected.
+      ["gone", "sha256:ffffffffffff", "acme/gone:1", "Running"],
+      // Removed between the two commands, so only the list knows it.
+      ["removed", "acme/removed:1", null, "Exited (0)"],
+    ]);
+    // Edited scripts can still list the containers without their IDs.
+    expect(parseBuiltinInstalledPackages(engine, "web\tnginx:1\t\t\tUp 2 hours\ndb\tpostgres:16\tarm64\t\tUp 2 hours\n")).toMatchObject([
+      { packageName: "web", currentVersion: "nginx:1", architecture: null, repository: null, summary: "Running" },
+      { packageName: "db", currentVersion: "postgres:16", architecture: "arm64", repository: null, summary: "Running" },
+    ]);
+
+    const empty = run(`${engine}() { :; }`);
+    expect(empty).toMatchObject({ status: 0, stdout: "" });
+    const failed = run(`${engine}() { echo "no access" >&2; return 1; }`);
+    expect(failed).toMatchObject({ status: 1, stderr: "no access\n" });
+  });
+
+  test("shows the versions of an update, and keeps the image ID to identify it", () => {
+    const row = (name: string, from: string, to: string) => ({
+      name, image: `acme/${name}:latest`, image_id: id(from).slice(0, 12), latest_image_id: id(to).slice(0, 12),
+      state: from === to ? "Fresh" : "Stale", update_available: from !== to,
+    });
+    const image = (letter: string, name: string, ...labels: unknown[]) =>
+      ["sha256:" + id(letter), [`acme/${name}@sha256:${id(letter)}`], ...labels];
+    const report = watchtowerReport([row("app", "a", "b"), row("rebuilt", "c", "d"), row("plain", "e", "f"), row("fresh", "1", "1"), row("gone", "2", "3")]);
+    const stub = engineStub([
+      image("a", "app", "1.0", source), image("b", "app", "1.1", source),
+      image("c", "rebuilt", "2.0", source), image("d", "rebuilt", "2.0", source),
+      image("e", "plain"), image("f", "plain"), image("1", "fresh", "3.0", source),
+    ], `run*) printf '%s\\n' '${report}' ;;`);
+    const result = spawnSync("sh", ["-c", `${stub}\n${parser.getCheckCommands(enabled)[0].replace(/^test -S .*$/m, "")}`], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).not.toContain("3.0");
+    expect(parser.getCheckErrorMessage?.(result.stdout, "", 0)).toBeNull();
+    const short = (letter: string) => letter.repeat(12);
+    const expected = [
+      ["app", "1.0", "1.1", short("a"), short("b")],
+      ["rebuilt", `sha256:${short("c")}`, `sha256:${short("d")}`, short("c"), short("d")],
+      ["plain", `sha256:${short("e")}`, `sha256:${short("f")}`, short("e"), short("f")],
+      ["gone", null, null, short("2"), short("3")],
+    ];
+    const versions = (stdout: string, stderr: string) => parser.parseCheckOutput(stdout, stderr, 0).map(update =>
+      [update.packageName, update.currentVersionLabel, update.newVersionLabel, update.currentVersion, update.newVersion]);
+    expect(versions(result.stdout, result.stderr)).toEqual(expected);
+    expect(versions(result.stdout + result.stderr, "")).toEqual(expected);
+
+    // A custom script that captures the output gets the report alone, and keeps the versions.
+    const template = 'report=$({{config.watchtowerCheck}})\nprintf "%s\\n" "$report"';
+    const command = renderCommandTemplate(template, { pkgManager: engine, config: enabled }).replace(/^test -S .*$/gm, "");
+    const custom = spawnSync("sh", ["-c", `${stub}\n${command}`], { encoding: "utf8" });
+    expect(custom.status, custom.stderr).toBe(0);
+    expect(JSON.parse(custom.stdout)).toEqual(JSON.parse(report));
+    expect(versions(custom.stdout, custom.stderr)).toEqual(expected);
   });
 
   test("rejects empty or unsafe selections", () => {

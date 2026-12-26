@@ -1,3 +1,4 @@
+import { extractImages, goTemplate, imageDigest, inspectImagesCommand, shortId } from "./container-images";
 import { debGetInstalledPackagesCommand } from "./parsers/deb-get";
 
 export interface InstalledPackage {
@@ -171,15 +172,46 @@ function containerState(status: string): string {
 }
 
 function containerInventory(engine: "docker" | "podman"): BuiltinInstalledPackageDefinition {
-  // Split opening braces across shell quotes to avoid dashboard template expansion.
-  const format = ["Names", "Image", "", "", "Status"]
-    .map(field => field ? `{''{.${field}}}` : "")
-    .join("\t");
+  // The container ID uses the fourth column, which was always empty. So edited scripts
+  // that list the containers without the ID still work, also with an architecture.
+  const row = goTemplate(["{{.Names}}", "{{.Image}}", "", "{{.ID}}", "{{.Status}}"].join("\t"));
+  const details = goTemplate("@container {{.Id}} {{.Image}} {{.Config.Image}}");
   return {
-    command: `${engine} ps -a --format '${format}'`,
-    parse: stdout => parseTabularPackages(engine, stdout, { summaryIndex: 4 })
-      .map(pkg => ({ ...pkg, summary: pkg.summary ? containerState(pkg.summary) : null })),
+    // Look up the image each container runs by its ID. The tag may already point to a newer one.
+    command: [
+      `list=$(${engine} ps -a --format '${row}') || exit $?`,
+      'if [ -n "$list" ]; then',
+      `  printf '%s\\n' "$list"`,
+      `  details=$(${engine} container inspect --format '${details}' $(printf '%s\\n' "$list" | cut -f 4) 2>/dev/null)`,
+      `  printf '%s\\n' "$details"`,
+      `  images=$(printf '%s\\n' "$details" | cut -d ' ' -f 3 | sort -u)`,
+      `  [ -z "$images" ] || ${inspectImagesCommand(engine, "$images")}`,
+      "fi",
+    ].join("\n"),
+    parse: parseContainers,
   };
+
+  function parseContainers(stdout: string): InstalledPackage[] {
+    const { rest, images } = extractImages(stdout);
+    const containers = new Map<string, { imageId: string; reference: string }>();
+    const listing = rest.replace(/^@container (\S+) (?:sha256:)?(\S+) (\S+)\s*$/gm, (_, id, imageId, reference) => {
+      containers.set(shortId(id), { imageId, reference });
+      return "";
+    });
+    return parseTabularPackages(engine, listing, { repositoryIndex: 3, summaryIndex: 4 }).map(pkg => {
+      const container = containers.get(shortId(pkg.repository ?? ""));
+      const image = container && images.get(shortId(container.imageId));
+      return {
+        ...pkg,
+        repository: container?.reference ?? null,
+        // Without details, for example from an edited script, the listed image is all there is to show.
+        ...(container ? {
+          currentVersion: image?.version ?? imageDigest(image ?? { id: container.imageId, digests: [] }, container.reference),
+        } : {}),
+        summary: pkg.summary ? containerState(pkg.summary) : null,
+      };
+    });
+  }
 }
 
 const BUILTIN_INSTALLED_PACKAGE_DEFINITIONS: Record<string, BuiltinInstalledPackageDefinition> = {

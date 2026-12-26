@@ -52,9 +52,9 @@ LUDASH_RUN_DOCKER_INTEGRATION=1 pnpm vitest run tests/server/containers.integrat
 These fixtures bind SSH to the host's loopback interface only. Use a dashboard running on the host. Each fixture provides a simulated engine CLI with one-shot Watchtower responses and a local Unix socket for the preflight check. The tests exercise real SSH and upgrade commands. They do not pull images, run nested engines or mount the host engine socket.
 
 1. Add `127.0.0.1:2020` for Docker or `127.0.0.1:2021` for Podman with `testuser` / `testpass`. Disable APT to isolate the container results.
-2. With Watchtower disabled, check for updates. **Installed packages** lists three running containers (`web.1`, `web-1` and `cache`) and one stopped container (`archived`). No container updates appear.
+2. With Watchtower disabled, check for updates. **Installed packages** lists three running containers (`web.1`, `web-1` and `cache`) and one stopped container (`archived`). `web.1` shows version `1.0.0`, the others show a digest. No container updates appear.
 3. Under **Package managers**, select **Use Watchtower** for the detected engine and save.
-4. Check again. Both web containers have updates. Upgrade `web.1` and verify that `web-1` still has an update. **Upgrade all** clears the remaining update.
+4. Check again. Both web containers have updates, `web.1` from `1.0.0` to `1.1.0` and `web-1` between two digests. Upgrade `web.1` and verify that `web-1` still has an update. **Upgrade all** clears the remaining update.
 
 The integration tests reset each fixture before and after each test. To restore pending updates manually, run the matching command and check again.
 

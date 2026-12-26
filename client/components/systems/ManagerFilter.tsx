@@ -1,9 +1,16 @@
+import { addToManagerCount, getManagerCount, type ManagerCounts } from "../../../shared/manager-counts";
 import { useI18n } from "../../lib/i18n";
 
 type Managed = { pkgManager: string };
 
 export function filterByManager<T extends Managed>(items: T[], manager: string | null): T[] {
   return manager === null ? items : items.filter((item) => item.pkgManager === manager);
+}
+
+export function countByManager(items: Managed[]): ManagerCounts {
+  const counts: ManagerCounts = {};
+  for (const { pkgManager } of items) addToManagerCount(counts, pkgManager);
+  return counts;
 }
 
 /** An active manager remains selectable even when it has no matching packages. */
@@ -14,23 +21,20 @@ export function resolveManagerFilter(managers: readonly string[], manager: strin
 /** Buttons that limit a package list to one manager. Hidden when there is nothing to choose from. */
 export function ManagerFilter({
   managers,
-  matchingItems,
+  counts,
   value,
   onChange,
 }: {
   managers: readonly string[];
-  /** The items matching the search, before the manager filter; they are counted on the buttons. */
-  matchingItems: Managed[];
+  /** The items per manager that match the search, before the manager filter. */
+  counts: Readonly<ManagerCounts>;
   value: string | null;
   onChange: (manager: string | null) => void;
 }) {
   const { t } = useI18n();
   if (managers.length < 2) return null;
 
-  const counts = new Map<string, number>();
-  for (const { pkgManager } of matchingItems) {
-    counts.set(pkgManager, (counts.get(pkgManager) ?? 0) + 1);
-  }
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
 
   return (
     <div role="group" aria-label={t("pages.systemDetail.filterByManager")} className="flex flex-wrap gap-1.5">
@@ -45,7 +49,7 @@ export function ManagerFilter({
         >
           {manager ?? t("pages.systemDetail.allManagers")}
           <span className="tabular-nums opacity-70">
-            {manager === null ? matchingItems.length : counts.get(manager) ?? 0}
+            {manager === null ? total : getManagerCount(counts, manager)}
           </span>
         </button>
       ))}

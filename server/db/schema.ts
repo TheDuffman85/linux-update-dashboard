@@ -157,6 +157,8 @@ export const systems = sqliteTable("systems", {
   // Set when a detection script changed since the list above was found; the next check detects again.
   pkgManagersDetectionStale: integer("pkg_managers_detection_stale").notNull().default(0),
   pkgManagersDetectionVersion: text("pkg_managers_detection_version"),
+  // Set when the SSH target changed since the list above was found, so it may describe another machine.
+  pkgManagersFromOldTarget: integer("pkg_managers_from_old_target").notNull().default(0),
   disabledPkgManagers: text("disabled_pkg_managers"),
   pkgManagerConfigs: text("pkg_manager_configs"),
   pkgManagerSecretRefs: text("pkg_manager_secret_refs"),
@@ -299,6 +301,9 @@ export const updateCache = sqliteTable(
     packageName: text("package_name").notNull(),
     currentVersion: text("current_version"),
     newVersion: text("new_version").notNull(),
+    /** Shown instead of the versions when those are not readable, such as the IDs of container images. */
+    currentVersionLabel: text("current_version_label"),
+    newVersionLabel: text("new_version_label"),
     architecture: text("architecture"),
     repository: text("repository"),
     isSecurity: integer("is_security").notNull().default(0),
@@ -349,6 +354,9 @@ export const hiddenUpdates = sqliteTable(
     packageName: text("package_name").notNull(),
     currentVersion: text("current_version"),
     newVersion: text("new_version").notNull(),
+    /** Shown instead of the versions when those are not readable, such as the IDs of container images. */
+    currentVersionLabel: text("current_version_label"),
+    newVersionLabel: text("new_version_label"),
     architecture: text("architecture"),
     repository: text("repository"),
     isSecurity: integer("is_security").notNull().default(0),
@@ -501,6 +509,8 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   defaultUpgradeModeOverride: text("default_upgrade_mode_override"),
   /** JSON `[{ pkgManager, packageName }]`: the updates an "upgrade" leaves out, or null for none. */
   excludedPackages: text("excluded_packages"),
+  /** The one package manager an "upgrade" is limited to, or null for all of them. */
+  onlyPkgManager: text("only_pkg_manager"),
   status: text("status").notNull().default("queued"),
   command: text("command"),
   pkgManager: text("pkg_manager").notNull().default("system"),
@@ -513,6 +523,8 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   remoteLogFile: text("remote_log_file"),
   remoteExitFile: text("remote_exit_file"),
   remoteScriptFile: text("remote_script_file"),
+  /** The addresses the command was started over, as in PersistentCommandInfo. */
+  remoteRoute: text("remote_route"),
   preUpgradeUpdateCount: integer("pre_upgrade_update_count"),
   hookProgress: text("hook_progress"),
   /** JSON UpgradeProgress: how the upgrade went before the command that runs now. */
@@ -684,6 +696,111 @@ export const apiTokens = sqliteTable("api_tokens", {
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
+});
+
+// The Telegram bot of the instance, as a single row with ID 1. A row without a token
+// means that an administrator removed the bot; no row, that none was ever set up.
+export const telegramBot = sqliteTable("telegram_bot", {
+  id: integer("id").primaryKey(),
+  // Turned off, nothing is sent or received through Telegram, but everything stays set up.
+  enabled: integer("enabled").notNull().default(1),
+  encryptedToken: text("encrypted_token"),
+  username: text("username"),
+  commandsEnabled: integer("commands_enabled").notNull().default(0),
+  upgradesEnabled: integer("upgrades_enabled").notNull().default(0),
+  // Days a connection lasts after its user last used the dashboard; NULL for no limit.
+  accessDays: integer("access_days"),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+// Telegram accounts that may send commands to the bot as a dashboard user.
+export const telegramLinks = sqliteTable("telegram_links", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  // Also the ID of the private chat with this account, whichever bot it writes to.
+  telegramUserId: text("telegram_user_id").notNull().unique(),
+  name: text("name"),
+  username: text("username"),
+  // "oidc" links of a linked account are limited by its SSO role instead of its local role.
+  roleSource: text("role_source").notNull().default("local"),
+  // JSON list of API token permissions; every link can read.
+  permissions: text("permissions").notNull().default("[]"),
+  // JSON list of the systems this connection is limited to; NULL for all.
+  systemIds: text("system_ids"),
+  // Set on links made from a notification channel of an earlier version.
+  migrated: integer("migrated").notNull().default(0),
+  linkedAt: text("linked_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  lastActiveAt: text("last_active_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+// The MQTT broker that notifications and Home Assistant use. At most one row.
+export const mqttBrokers = sqliteTable("mqtt_brokers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Turned off, the broker is not used at all, but everything stays set up.
+  enabled: integer("enabled").notNull().default(1),
+  url: text("url").notNull(),
+  username: text("username"),
+  encryptedPassword: text("encrypted_password"),
+  clientId: text("client_id"),
+  keepaliveSeconds: integer("keepalive_seconds").notNull().default(60),
+  connectTimeoutMs: integer("connect_timeout_ms").notNull().default(10_000),
+  qos: integer("qos").notNull().default(1),
+});
+
+// What is published about the systems over MQTT, and whether Home Assistant shows it: as one device
+// with an update entity per system. At most one row.
+export const homeAssistantDevices = sqliteTable("home_assistant_devices", {
+  // Part of the topics and entity IDs. A setup from before it moved out of the notification
+  // channels keeps the ID of its channel, so that nothing changes in Home Assistant.
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  brokerId: integer("broker_id")
+    .notNull()
+    .references(() => mqttBrokers.id),
+  name: text("name").notNull(),
+  // The name of the notification channel it was before; automations may use that attribute.
+  channelName: text("channel_name"),
+  // Whether anything is published, and commands are accepted.
+  enabled: integer("enabled").notNull().default(1),
+  // Whether it is announced to Home Assistant.
+  discoveryEnabled: integer("discovery_enabled").notNull().default(1),
+  discoveryPrefix: text("discovery_prefix").notNull(),
+  baseTopic: text("base_topic").notNull(),
+  publishApp: integer("publish_app").notNull().default(1),
+  // JSON list of the systems it includes; NULL for all.
+  systemIds: text("system_ids"),
+  publishPackages: integer("publish_packages").notNull().default(1),
+  publishConnectionDetails: integer("publish_connection_details").notNull().default(0),
+  commandsEnabled: integer("commands_enabled").notNull().default(0),
+  payloadInstall: text("payload_install").notNull(),
+  // JSON list of the topics that hold a retained message of this device, to remove them once
+  // they are not needed any more. NULL until something was published.
+  publishedTopics: text("published_topics"),
+});
+
+// Retained messages to remove from a broker that Home Assistant does not use any more, until that
+// broker could be reached. The connection is a copy, because the broker may be changed or deleted
+// by then.
+export const mqttCleanups = sqliteTable("mqtt_cleanups", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  deviceId: integer("device_id").notNull(),
+  url: text("url").notNull(),
+  username: text("username"),
+  encryptedPassword: text("encrypted_password"),
+  clientId: text("client_id"),
+  keepaliveSeconds: integer("keepalive_seconds").notNull(),
+  connectTimeoutMs: integer("connect_timeout_ms").notNull(),
+  qos: integer("qos").notNull(),
+  // JSON list.
+  topics: text("topics").notNull(),
+  createdAt: text("created_at").notNull(),
 });
 
 export const notifications = sqliteTable("notifications", {

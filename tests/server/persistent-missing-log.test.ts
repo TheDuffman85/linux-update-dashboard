@@ -6,7 +6,7 @@ import type { Client } from "ssh2";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import {
-  EXIT_CANCELLED, EXIT_FILES_GONE, EXIT_MONITORING_LOST, initSSHManager, type PersistentCommandInfo,
+  ConnectionSettingsChangedError, EXIT_CANCELLED, EXIT_FILES_GONE, EXIT_MONITORING_LOST, initSSHManager, type PersistentCommandInfo,
 } from "../../server/ssh/connection";
 
 /** A connection that runs its commands on this machine, so the real process checks decide. */
@@ -113,6 +113,27 @@ describe.runIf(process.platform === "linux")("following a command that left no l
     const result = await manager.resumePersistentCommand(createLocalConn(), missingFiles(other.pid!), 30);
 
     expect(result.exitCode).toBe(EXIT_FILES_GONE);
+  });
+
+  test.each([
+    ["reports it as ended over the route it was started on", "same.local", undefined],
+    ["does not take another machine for the one it ran on", "other.local", ConnectionSettingsChangedError],
+  ])("without any files, %s", async (_case, hostname, error) => {
+    const manager = initSSHManager(1, 1, 1, getEncryptor());
+    const internals = manager as unknown as { connectSingleHop(): Promise<Client> };
+    vi.spyOn(internals, "connectSingleHop").mockImplementation(async () => Object.assign(createLocalConn(), { end() {} }) as Client);
+    const started = await manager.connect({ hostname: "same.local", port: 22 });
+    const { persistentInfo } = await manager.runPersistentCommand(started, "echo started; sleep 0.2", 30, undefined, () => started.emit("close"));
+    files.push(persistentInfo!.logFile, persistentInfo!.exitFile, persistentInfo!.scriptFile!);
+    manager.disconnect(started);
+    await vi.waitFor(() => expect(existsSync(`/proc/${persistentInfo!.pid}`)).toBe(false), 5_000);
+    for (const file of [persistentInfo!.logFile, persistentInfo!.exitFile]) rmSync(file, { force: true });
+
+    // Stored and read again, as after a restart of the dashboard.
+    const info = JSON.parse(JSON.stringify(persistentInfo)) as PersistentCommandInfo;
+    const resumed = manager.resumePersistentCommand(await manager.connect({ hostname, port: 22 }), info, 30);
+    if (error) await expect(resumed).rejects.toThrow(error);
+    else expect((await resumed).exitCode).toBe(EXIT_FILES_GONE);
   });
 
   test("reads the result of a command that ended after its log had gone", async () => {

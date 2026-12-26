@@ -134,6 +134,27 @@ describe("detecting a system's package managers again", () => {
     expect(JSON.stringify(body)).not.toContain("/private/path");
   });
 
+  test("keeps a known engine that is down, unless the connection test targets another machine", async () => {
+    const id = createSystem(["apt", "docker"]);
+    const { sshManager } = fakeHost();
+    const run = sshManager.runCommand.bind(sshManager);
+    sshManager.runCommand = async (conn, command) => command.includes("command -v docker ")
+      ? { stdout: "", stderr: "Cannot connect\nLUDASH_ENGINE_PROBE_FAILED\n", exitCode: 1 }
+      : run(conn, command);
+    (sshManager as any).testConnection = async () => ({ success: true, message: "Connection successful" });
+    const detectionWarnings = [{ engine: "docker", reason: "unavailable" }];
+    const testConnection = async (hostname: string) => (await app.request("/api/systems/test-connection", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hostname, port: 22, credentialId: storedSystem(id).credentialId, systemId: id }),
+    })).json();
+
+    expect(await (await detect(id)).json()).toMatchObject({ detected: ["apt", "docker"], detectionWarnings });
+    expect(await testConnection("managers.local"))
+      .toMatchObject({ detectedManagers: ["apt", "docker"], detectionWarnings });
+    expect(await testConnection("other.local")).toMatchObject({ detectedManagers: ["apt"], detectionWarnings });
+  });
+
   test("reports an unreachable system as an error, never as no managers", async () => {
     const id = createSystem(["apt"]);
     const { sshManager } = fakeHost();

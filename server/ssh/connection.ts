@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "crypto";
+import { isDeepStrictEqual } from "util";
 import ssh2 from "ssh2";
 import type { CredentialEncryptor } from "../security";
 import { logger } from "../logger";
@@ -52,8 +53,8 @@ const SUDO_STDIN_PATTERN = /\bsudo -S(?: -p ''| -p "")?(?=\s)/g;
 export interface RunCommandOptions {
   /** Secret environment delivered over stdin; output is redacted of its values. */
   secretInput?: SecretInput | null;
-  /** Also return stdout as it was before secrets were redacted, for parsing. */
-  keepRawStdout?: boolean;
+  /** Also return the output as it was before secrets were redacted, for parsing. */
+  keepRawOutput?: boolean;
 }
 
 function activeSecretInput(secretInput: SecretInput | null | undefined): SecretInput | null {
@@ -243,11 +244,13 @@ export interface CommandResult {
   stderr: string;
   exitCode: number;
   /**
-   * Stdout with its secrets, if `keepRawStdout` was set and the command ended.
+   * Stdout with its secrets, if `keepRawOutput` was set and the command ended.
    * Only for parsing: a secret can match ordinary text, such as a container name,
    * and masking would change it. Never show, log or store this.
    */
   rawStdout?: string;
+  /** Like `rawStdout`, for stderr. */
+  rawStderr?: string;
 }
 
 export interface PersistentCommandResult extends CommandResult {
@@ -260,6 +263,8 @@ export interface PersistentCommandInfo {
   logFile: string;
   exitFile: string;
   scriptFile?: string;
+  /** The addresses of the hops it was started over. Missing if an older version started it. */
+  route?: string;
 }
 
 interface SSHConnectionError extends Error {
@@ -365,6 +370,28 @@ export class HostKeyVerificationError extends Error {
   }
 }
 
+/** Whether two stored settings are equal, in whatever order their keys were saved. */
+function isSameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  try {
+    return isDeepStrictEqual(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The connection was not tried, or leads to another machine than the one it was meant for.
+ * Either way, this tells nothing about whether that one is reachable.
+ */
+export class ConnectionSettingsChangedError extends Error {
+  constructor() {
+    super("The connection settings of this system or its jump host changed in the meantime. Try again.");
+    this.name = "ConnectionSettingsChangedError";
+  }
+}
+
 export class SSHConnectionManager {
   private maxConcurrent: number;
   private currentConnections = 0;
@@ -373,6 +400,7 @@ export class SSHConnectionManager {
   private defaultCmdTimeout: number;
   private encryptor: CredentialEncryptor;
   private chainedConnections = new WeakMap<Client, Client[]>();
+  private routes = new WeakMap<Client, string>();
   /**
    * What monitoring has read of each persistent command. `pending` is the
    * start of a secret that the redactor still held when monitoring was lost;
@@ -469,6 +497,7 @@ export class SSHConnectionManager {
         throw new Error("SSH connection chain resolved to no hops");
       }
       this.chainedConnections.set(leaf, clients);
+      this.routes.set(leaf, JSON.stringify(chain.map((hop) => [hop.hostname, hop.port])));
       return leaf;
     } catch (error) {
       for (const client of clients.reverse()) {
@@ -481,6 +510,34 @@ export class SSHConnectionManager {
     }
   }
 
+  /**
+   * The jump hosts are looked up now, but a saved system may have been read long before it
+   * got its slot. One that verified its host key back then still does, with the key it had,
+   * so another machine cannot answer. Without that, its login and secrets could go through
+   * a jump host that was moved only because the system no longer stood in the way.
+   */
+  private withCurrentTargetSettings(system: Record<string, unknown>): Record<string, unknown> {
+    // Unsaved settings have no ID. A direct connection looks up no other system.
+    if (typeof system.id !== "number" || typeof system.proxyJumpSystemId !== "number") return system;
+    if (system.hostKeyVerificationEnabled !== 0) return system;
+    const current = getSystem(system.id);
+    if (
+      !current ||
+      current.hostname !== system.hostname ||
+      current.port !== system.port ||
+      current.credentialId !== system.credentialId ||
+      current.proxyJumpSystemId !== system.proxyJumpSystemId ||
+      !isSameJson(current.pkgManagerSecretRefs, system.pkgManagerSecretRefs)
+    ) {
+      throw new ConnectionSettingsChangedError();
+    }
+    return {
+      ...system,
+      hostKeyVerificationEnabled: current.hostKeyVerificationEnabled,
+      trustedHostKey: current.trustedHostKey,
+    };
+  }
+
   private resolveChain(
     system: Record<string, unknown>,
     context: SSHConnectContext
@@ -488,6 +545,7 @@ export class SSHConnectionManager {
     const chain: ResolvedSSHHop[] = [];
     const seen = new Set<number>();
     if (context.systemId) seen.add(context.systemId);
+    system = this.withCurrentTargetSettings(system);
 
     const target: ResolvedSSHHop = {
       ...system,
@@ -889,7 +947,7 @@ export class SSHConnectionManager {
       onData,
       signal,
       secretInput,
-      options?.keepRawStdout
+      options?.keepRawOutput
     );
   }
 
@@ -901,7 +959,7 @@ export class SSHConnectionManager {
     onData: ((chunk: string, stream: "stdout" | "stderr") => void) | undefined,
     signal: AbortSignal | null | undefined,
     secretInput: SecretInput | null,
-    keepRawStdout = false
+    keepRawOutput = false
   ): Promise<CommandResult> {
     const cmdTimeout = timeout || this.defaultCmdTimeout;
     const wrappedCommand = wrapRemoteCommand(command);
@@ -913,6 +971,7 @@ export class SSHConnectionManager {
       let stdout = "";
       let rawStdout = "";
       let stderr = "";
+      let rawStderr = "";
       let stream: ClientChannel | null = null;
       let timer: ReturnType<typeof setTimeout>;
 
@@ -1017,13 +1076,14 @@ export class SSHConnectionManager {
         }
         stream.on("data", (data: Buffer) => {
           const raw = data.toString();
-          if (keepRawStdout) rawStdout += raw;
+          if (keepRawOutput) rawStdout += raw;
           const text = stdoutRedactor ? stdoutRedactor.push(raw) : raw;
           stdout += text;
           if (text) onData?.(text, "stdout");
         });
         stream.stderr.on("data", (data: Buffer) => {
           const raw = data.toString();
+          if (keepRawOutput) rawStderr += raw;
           const text = stderrRedactor ? stderrRedactor.push(raw) : raw;
           stderr += text;
           if (text) onData?.(text, "stderr");
@@ -1034,7 +1094,7 @@ export class SSHConnectionManager {
             if (restOut) onData?.(restOut, "stdout");
             if (restErr) onData?.(restErr, "stderr");
           }
-          settle({ stdout, stderr, exitCode: code ?? 0, ...(keepRawStdout ? { rawStdout } : {}) });
+          settle({ stdout, stderr, exitCode: code ?? 0, ...(keepRawOutput ? { rawStdout, rawStderr } : {}) });
         });
 
         // Always close stdin so non-interactive commands cannot block on prompts.
@@ -1124,6 +1184,7 @@ export class SSHConnectionManager {
       };
     }
 
+    info.route = this.routes.get(conn);
     options?.onPersistentInfo?.(info);
 
     if (setupResult.exitCode !== 0) {
@@ -1460,6 +1521,12 @@ export class SSHConnectionManager {
     if (!logState) return monitoringLost();
     let exitState = await this.getRemoteFileState(conn, info.exitFile);
     if (!exitState) return monitoringLost();
+
+    // Files are only missing for a reason if this is the machine that had them. With one of
+    // them there, it is, whatever its address is now.
+    if (logState === "gone" && exitState === "gone" && info.route && this.routes.get(conn) !== info.route) {
+      throw new ConnectionSettingsChangedError();
+    }
 
     // A cancelled wrapper may have exited or written its result while a root
     // child is still working. Do not infer a reboot or discard its files. A

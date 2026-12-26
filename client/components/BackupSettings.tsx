@@ -106,7 +106,10 @@ function partDetail(part: RestorePart, summary: BackupSummary, t: Translate): st
         credentials: String(counts.credentials),
       });
     case "schedules": return t("pages.settings.restorePartCount", { count: String(counts.schedules) });
-    case "notifications": return t("pages.settings.restorePartCount", { count: String(counts.notifications) });
+    case "notifications":
+      return `${counts.homeAssistant ? "Home Assistant · " : ""}${
+        t("components.mqtt.uses", { notifications: String(counts.notifications) })
+      }`;
     case "scripts": return t("pages.settings.restorePartCount", { count: String(counts.scripts) });
     case "users": return t("pages.settings.restorePartUsersDetail", { count: String(counts.users) });
     case "settings": return t("pages.settings.restorePartSettingsDetail");

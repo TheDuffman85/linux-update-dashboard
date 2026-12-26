@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { updateCache, updateHistory } from "../db/schema";
 import {
+  ConnectionSettingsChangedError,
   getSSHManager,
   isSSHAuthenticationError,
   EXIT_MONITORING_LOST,
@@ -142,6 +143,8 @@ export interface ExcludedPackage {
 interface UpgradeAllExecutionOptions {
   defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
   excludedPackages?: ExcludedPackage[];
+  /** Upgrades only the packages of this manager. */
+  onlyPkgManager?: string;
   queuedHistoryId?: number;
   resume?: QueuedUpgradeResumeState;
   onStepStarted?: (input: {
@@ -805,7 +808,11 @@ function getSystemPackageManagerConfigs(system: {
 
 export type UpgradeAllOperation = "upgrade_all" | "full_upgrade_all";
 
-function getUpgradeAllPkgManagers(systemId: number, system: { pkgManager?: string | null }): string[] {
+function getUpgradeAllPkgManagers(
+  systemId: number,
+  system: { pkgManager?: string | null },
+  onlyPkgManager?: string,
+): string[] {
   const db = getDb();
   const cachedManagers = db
     .selectDistinct({ pkgManager: updateCache.pkgManager })
@@ -814,11 +821,12 @@ function getUpgradeAllPkgManagers(systemId: number, system: { pkgManager?: strin
     .all()
     .map((r) => r.pkgManager);
 
-  return cachedManagers.length > 0
+  const managers = cachedManagers.length > 0
     ? cachedManagers
     : system.pkgManager
       ? [system.pkgManager]
       : [];
+  return onlyPkgManager ? managers.filter((manager) => manager === onlyPkgManager) : managers;
 }
 
 function isAptFullUpgrade(operation: UpgradeAllOperation, configs: PackageManagerConfigs | null): boolean {
@@ -857,7 +865,7 @@ function uniquePackageNames(updates: VisibleCachedUpdate[]): string[] {
 }
 
 type UpgradeAllSelection =
-  Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages"> & { operation?: UpgradeAllOperation };
+  Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages" | "onlyPkgManager"> & { operation?: UpgradeAllOperation };
 
 export function getUpgradeAllCommandSnapshot(
   systemId: number,
@@ -873,7 +881,7 @@ export function getUpgradeAllCommandSnapshot(
   );
   const operation = options?.operation ?? "upgrade_all";
   const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
-  const pkgManagers = getUpgradeAllPkgManagers(systemId, system)
+  const pkgManagers = getUpgradeAllPkgManagers(systemId, system, options?.onlyPkgManager)
     .filter((pmName) => remaining.get(pmName)?.length !== 0);
   const commands = pkgManagers.flatMap((pmName) => {
     const updates = remaining.get(pmName);
@@ -942,13 +950,15 @@ function normalizeRequestedPackageNames(packageNames: string[]): string[] {
 function resolveSelectedPackageUpgrades(
   systemId: number,
   packageNames: string[],
+  onlyPkgManager?: string,
 ): SelectedPackageUpgradeResolution {
   const normalizedNames = normalizeRequestedPackageNames(packageNames);
   if (normalizedNames.length === 0) {
     throw new Error("At least one package name is required");
   }
 
-  const visibleUpdates = hiddenUpdateService.getVisibleCachedUpdates(systemId);
+  const visibleUpdates = hiddenUpdateService.getVisibleCachedUpdates(systemId)
+    .filter((update) => !onlyPkgManager || update.pkgManager === onlyPkgManager);
   const requestedNameSet = new Set(normalizedNames);
   const selectedUpdates = visibleUpdates.filter((update) => requestedNameSet.has(update.packageName));
   const availableNameSet = new Set(selectedUpdates.map((update) => update.packageName));
@@ -998,8 +1008,9 @@ function resolveSelectedPackageUpgrades(
 export function validateSelectedPackageUpgradeRequest(
   systemId: number,
   packageNames: string[],
+  onlyPkgManager?: string,
 ): { packageNames: string[] } {
-  const resolved = resolveSelectedPackageUpgrades(systemId, packageNames);
+  const resolved = resolveSelectedPackageUpgrades(systemId, packageNames, onlyPkgManager);
   return { packageNames: resolved.packageNames };
 }
 
@@ -1039,7 +1050,8 @@ async function attemptReconnection(
   preUpgradeUpdateCount: number,
   onData: (chunk: string, stream: "stdout" | "stderr") => void,
   secretInput: SecretInput | null = null,
-  options?: { inferResultFromUpdateCount?: boolean },
+  /** The manager being upgraded, to infer a missing result from the updates that are left. */
+  pkgManager: string | null = null,
 ): Promise<ReconnectionResult> {
   const system = systemService.getSystem(systemId);
   if (!system) {
@@ -1053,6 +1065,13 @@ async function attemptReconnection(
     outputStream.publish(systemId, { type: "warning", message });
     return { exitCode, stdout: "", stderr: message, serverRebooted: false, timedOut: true };
   };
+
+  const settingsChanged = (): ReconnectionResult => {
+    const message = "The connection settings of the system changed, so the command running on it can no longer be followed. It may still be running on the remote system.";
+    outputStream.publish(systemId, { type: "warning", message });
+    return { exitCode: -1, stdout: "", stderr: message, serverRebooted: false, timedOut: true };
+  };
+  const route = systemService.connectionRouteKey(system);
 
   outputStream.publish(systemId, {
     type: "warning",
@@ -1083,9 +1102,11 @@ async function attemptReconnection(
       conn = await sshManager.connect(system as Record<string, unknown>, {
         systemId,
       });
-    } catch {
-      // Connection failed — server still down, keep retrying
+    } catch (error) {
       if (finalAttempt) return stopUnconfirmed();
+      // Every further attempt would fail the same way.
+      if (error instanceof ConnectionSettingsChangedError) return settingsChanged();
+      // Connection failed — server still down, keep retrying
       continue;
     }
 
@@ -1124,7 +1145,7 @@ async function attemptReconnection(
         return { exitCode: EXIT_CANCELLED, stdout: "", stderr: "Operation cancelled", serverRebooted: false };
       }
 
-      if (result.exitCode === EXIT_FILES_GONE && options?.inferResultFromUpdateCount === false) {
+      if (result.exitCode === EXIT_FILES_GONE && pkgManager === null) {
         sshManager.disconnect(conn);
         conn = null;
         return {
@@ -1135,7 +1156,7 @@ async function attemptReconnection(
         };
       }
 
-      if (result.exitCode === EXIT_FILES_GONE) {
+      if (result.exitCode === EXIT_FILES_GONE && pkgManager !== null) {
         // The command left no result, usually because a reboot ended it or cleared
         // /tmp. Infer the result from the update count.
         outputStream.publish(systemId, {
@@ -1155,16 +1176,29 @@ async function attemptReconnection(
         const CHECK_RETRY_DELAY_MS = 10_000;
         let checkSucceeded = false;
         let recheckSteps: ActivityStep[] = [];
+        const countsBefore = getCachedUpdateCounts(systemId);
+        let checkedManagers: string[] = [];
+        let checkedRoute: string | undefined;
+
+        // The check reads the settings anew, so it may have asked another machine,
+        // also if the system has its old address back by now.
+        const routeChanged = (): boolean => {
+          if (checkedRoute !== undefined && checkedRoute !== route) return true;
+          const current = systemService.getSystem(systemId);
+          return !current || systemService.connectionRouteKey(current) !== route;
+        };
 
         // Cancelling the check is no lost connection to retry: the upgrade's
         // entry keeps what the check ran until then.
-        const cancelledRecheck = (): ReconnectionResult => ({
-          exitCode: EXIT_CANCELLED,
-          stdout: "",
-          stderr: "Operation cancelled",
-          serverRebooted: true,
-          recheckSteps,
-        });
+        const cancelledRecheck = (): ReconnectionResult => routeChanged()
+          ? { ...settingsChanged(), exitCode: EXIT_CANCELLED, recheckSteps }
+          : {
+            exitCode: EXIT_CANCELLED,
+            stdout: "",
+            stderr: "Operation cancelled",
+            serverRebooted: true,
+            recheckSteps,
+          };
 
         for (let i = 0; i < CHECK_RETRIES; i++) {
           if (i > 0) {
@@ -1178,19 +1212,23 @@ async function attemptReconnection(
           if (signal?.aborted) return cancelledRecheck();
           recheckSteps = [];
           currentBootId = undefined;
+          checkedManagers = [];
+          checkedRoute = undefined;
           try {
             await checkUpdatesUnlocked(systemId, true, {
               recheckSteps,
               onBootId: (bootId) => { currentBootId = bootId; },
+              onRoute: (connectedRoute) => { checkedRoute = connectedRoute; },
+              onChecked: (pkgManagers) => { checkedManagers = pkgManagers; },
             });
           } catch (error) {
             if (isOperationCancelledError(error)) return cancelledRecheck();
             throw error;
           }
           if (signal?.aborted) return cancelledRecheck();
-          // checkUpdatesUnlocked sets isReachable=1 on success, -1 on failure
-          const updated = systemService.getSystem(systemId);
-          if (updated?.isReachable === 1) {
+          if (routeChanged()) return settingsChanged();
+          // A host that answers may still fail to list the updates, which leaves none in the cache.
+          if (checkedManagers.includes(pkgManager)) {
             checkSucceeded = true;
             break;
           }
@@ -1211,12 +1249,11 @@ async function attemptReconnection(
           };
         }
 
-        const db = getDb();
-        const newCount = db
-          .select()
-          .from(updateCache)
-          .where(eq(updateCache.systemId, systemId))
-          .all().length;
+        // Updates of another manager that could not be checked are not gone.
+        let newCount = getCachedUpdateCount(systemId);
+        for (const [name, count] of countsBefore) {
+          if (!checkedManagers.includes(name)) newCount += count;
+        }
 
         const success = newCount < preUpgradeUpdateCount;
         const message = `${describeMissingResult(previousBootId, currentBootId)} ` +
@@ -1250,8 +1287,9 @@ async function attemptReconnection(
       if (conn) {
         try { sshManager.disconnect(conn); } catch {}
       }
-      // Reconnected but something failed — keep retrying
       if (finalAttempt) return stopUnconfirmed();
+      if (e instanceof ConnectionSettingsChangedError) return settingsChanged();
+      // Reconnected but something failed — keep retrying
       continue;
     }
   }
@@ -1286,6 +1324,8 @@ function storeUpdates(systemId: number, updates: ParsedUpdate[]): void {
         packageName: u.packageName,
         currentVersion: u.currentVersion,
         newVersion: u.newVersion ?? "",
+        currentVersionLabel: u.currentVersionLabel ?? null,
+        newVersionLabel: u.newVersionLabel ?? null,
         architecture: u.architecture,
         repository: u.repository,
         isSecurity: u.isSecurity ? 1 : 0,
@@ -1301,6 +1341,8 @@ function storeUpdates(systemId: number, updates: ParsedUpdate[]): void {
         set: {
           currentVersion: u.currentVersion,
           newVersion: u.newVersion ?? "",
+          currentVersionLabel: u.currentVersionLabel ?? null,
+          newVersionLabel: u.newVersionLabel ?? null,
           architecture: u.architecture,
           repository: u.repository,
           isSecurity: u.isSecurity ? 1 : 0,
@@ -1475,14 +1517,23 @@ async function checkUpdatesUnlocked(
     recheckSteps?: ActivityStep[];
     /** Receives the host's boot ID if this check collected one. */
     onBootId?: (bootId: string) => void;
+    /** Receives the `connectionRouteKey` this check connects over, once it gets its turn. */
+    onRoute?: (route: string) => void;
+    /** Receives the managers whose updates are known now. A failed one leaves no updates in the cache either. */
+    onChecked?: (pkgManagers: string[]) => void;
   },
 ): Promise<ParsedUpdate[]> {
   const pub = silent
     ? (_msg: outputStream.WsMessage) => {}
     : (msg: outputStream.WsMessage) => outputStream.publish(systemId, msg);
 
+  const stopForDeletedSystem = (message = "The system was deleted while it was being checked"): ParsedUpdate[] => {
+    // The check after another operation leaves it to that operation to report.
+    if (silent) return [];
+    throw new Error(message);
+  };
   const system = systemService.getSystem(systemId);
-  if (!system) return [];
+  if (!system) return stopForDeletedSystem("The system was deleted before it could be checked");
   const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
 
   const sshManager = getSSHManager();
@@ -1507,6 +1558,7 @@ async function checkUpdatesUnlocked(
     );
     conn = await sshManager.connect(system as Record<string, unknown>, {
       systemId,
+      beforeConnect: () => options?.onRoute?.(systemService.connectionRouteKey(system)),
     });
     throwIfActiveOperationCancelled(systemId);
 
@@ -1606,11 +1658,12 @@ async function checkUpdatesUnlocked(
             sudoPassword,
             capture.onData,
             signal,
-            { secretInput, ...(usesWatchtower ? { keepRawStdout: true } : {}) }
+            { secretInput, ...(usesWatchtower ? { keepRawOutput: true } : {}) }
           );
-          // A registry password can match a container name. Parse the report as it was
-          // sent, and mask messages built from it.
+          // A registry password can match a container or repository name. Parse the report
+          // and image details as they were sent, and mask messages built from them.
           const parsedStdout = result.rawStdout ?? result.stdout;
+          const parsedStderr = result.rawStderr ?? result.stderr;
           if (cleanup && result.exitCode < 0 && !await stopWatchtower(systemId, conn, cleanup)) {
             const message = "Could not confirm that the Watchtower check stopped. Check the engine.";
             pub({ type: "warning", message });
@@ -1687,12 +1740,12 @@ async function checkUpdatesUnlocked(
             }
           }
           lastStdout = parsedStdout;
-          lastStderr = result.stderr;
+          lastStderr = parsedStderr;
           lastExitCode = result.exitCode;
           commandResults.push({
             command: commands[i],
             stdout: parsedStdout,
-            stderr: result.stderr,
+            stderr: parsedStderr,
             exitCode: result.exitCode,
           });
           allSteps.push(
@@ -1890,7 +1943,7 @@ async function checkUpdatesUnlocked(
       const message = e.message || "Operation cancelled";
       pub({ type: "warning", message });
       pub({ type: "done", success: false, stepStatus: "cancelled", completedAt: getCurrentTimestamp() });
-      if (!silent) {
+      if (!silent && systemService.getSystem(systemId)) {
         logHistory(systemId, "check", pkgManagers.join(",") || system.pkgManager || "unknown", "cancelled", {
           command: allCommands.join(" && "),
           steps: allSteps,
@@ -1900,11 +1953,14 @@ async function checkUpdatesUnlocked(
       }
       throw e;
     }
+    // Whatever failed, there is nothing left to store it for.
+    if (!systemService.getSystem(systemId)) return stopForDeletedSystem();
     logger.warn("System SSH connection failed during update check", {
       systemId,
       error: cleanSystemOutput(systemId, String(e)),
     });
-    systemService.markUnreachable(systemId);
+    if (e instanceof ConnectionSettingsChangedError) systemService.markReachabilityUnknown(systemId);
+    else systemService.markUnreachable(systemId);
     pub({ type: "done", success: false, completedAt: getCurrentTimestamp() });
     if (!silent) {
       logHistory(systemId, "check", system.pkgManager || "unknown", "failed", {
@@ -1918,6 +1974,7 @@ async function checkUpdatesUnlocked(
     if (conn) sshManager.disconnect(conn);
   }
 
+  if (!systemService.getSystem(systemId)) return stopForDeletedSystem();
   installedPackageService.pruneInstalledPackagesForInactiveManagers(systemId, pkgManagers);
   // An image pull can outlast a settings change. Do not repopulate the
   // cache with Watchtower results cleared while this check was running.
@@ -1934,6 +1991,7 @@ async function checkUpdatesUnlocked(
   // Store in cache
   cacheService.invalidateCache(systemId);
   storeUpdates(systemId, allUpdates);
+  options?.onChecked?.(successfulPkgManagers);
   if (successfulChecks > 0) {
     hiddenUpdateService.syncHiddenUpdatesForCheck(
       systemId,
@@ -2466,9 +2524,7 @@ async function runSystemScriptSteps(
           try { sshManager.disconnect(conn); } catch {}
           conn = undefined;
         }
-        const reconnected = await attemptReconnection(systemId, result.persistentInfo, 0, onData, null, {
-          inferResultFromUpdateCount: false,
-        });
+        const reconnected = await attemptReconnection(systemId, result.persistentInfo, 0, onData);
         stdout = reconnected.stdout || stdout;
         stderr = reconnected.stderr;
         exitCode = reconnected.exitCode;
@@ -3135,6 +3191,14 @@ function getCachedUpdateCount(systemId: number): number {
   return getDb().select().from(updateCache).where(eq(updateCache.systemId, systemId)).all().length;
 }
 
+function getCachedUpdateCounts(systemId: number): Map<string, number> {
+  const counts = new Map<string, number>();
+  const rows = getDb().select({ pkgManager: updateCache.pkgManager }).from(updateCache)
+    .where(eq(updateCache.systemId, systemId)).all();
+  for (const { pkgManager } of rows) counts.set(pkgManager, (counts.get(pkgManager) ?? 0) + 1);
+  return counts;
+}
+
 interface ManagerUpgradeResult {
   success: boolean;
   /** An output rule asked for attention, or the connection was lost for a while. */
@@ -3220,7 +3284,7 @@ async function runManagerUpgrade(args: {
     const capture = captureCommandOutput(systemId);
 
     const result = resume
-      ? await attemptReconnection(systemId, resume.persistentInfo, preUpgradeUpdateCount, capture.onData, secretInput)
+      ? await attemptReconnection(systemId, resume.persistentInfo, preUpgradeUpdateCount, capture.onData, secretInput, pkgManager)
       : await getSSHManager().runPersistentCommand(conn!, command, 3600, args.sudoPassword, capture.onData, {
           signal,
           secretInput,
@@ -3247,6 +3311,7 @@ async function runManagerUpgrade(args: {
         preUpgradeUpdateCount,
         capture.onData,
         secretInput,
+        pkgManager,
       );
       if (reconnection.timedOut) stateUnknown = true;
       stdout = reconnection.stdout || stdout;
@@ -3386,7 +3451,7 @@ async function runUpgradeAll(
     const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
     // A resumed upgrade follows the interrupted manager first, whatever the cache lists now.
     const resumedManager = options?.resume?.pkgManager;
-    const cachedManagers = getUpgradeAllPkgManagers(systemId, system);
+    const cachedManagers = getUpgradeAllPkgManagers(systemId, system, options?.onlyPkgManager);
     const managers = resumedManager
       ? [
           resumedManager,
@@ -3409,7 +3474,9 @@ async function runUpgradeAll(
         ? `Watchtower is disabled for ${candidates.join(", ")}. Check for updates again.`
         : remaining.size
           ? "Every available update was left out of this upgrade"
-          : "No package manager detected";
+          : options?.onlyPkgManager
+            ? `No ${options.onlyPkgManager} updates are left to upgrade`
+            : "No package manager detected";
       if (options?.queuedHistoryId) finishEntry(options.queuedHistoryId, "failed", { error: message });
       return { success: false, output: message };
     }
@@ -3923,6 +3990,7 @@ export async function applyUpgradePackage(
 export async function applyUpgradePackages(
   systemId: number,
   packageNames: string[],
+  options?: { /** Upgrades only packages of this manager. */ onlyPkgManager?: string },
 ): Promise<OperationResult> {
   return withLock(systemId, async () => {
     const system = systemService.getSystem(systemId);
@@ -3935,7 +4003,7 @@ export async function applyUpgradePackages(
 
     let selected: SelectedPackageUpgradeResolution;
     try {
-      selected = resolveSelectedPackageUpgrades(systemId, packageNames);
+      selected = resolveSelectedPackageUpgrades(systemId, packageNames, options?.onlyPkgManager);
     } catch (error) {
       return { success: false, output: String(error instanceof Error ? error.message : error) };
     }
@@ -4214,6 +4282,8 @@ export async function waitForReboot(
       if (marker && (hasRestarted(bootMarker, marker) || (!isMarkerComplete && wasOffline))) return true;
     } catch (error) {
       if (error instanceof RebootTargetChangedError) return false;
+      // Not tried, so the system was not seen offline. The next round reads it again.
+      if (error instanceof ConnectionSettingsChangedError) continue;
       wasOffline = true;
     } finally {
       if (conn) sshManager.disconnect(conn);

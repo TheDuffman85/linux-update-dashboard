@@ -4,34 +4,29 @@ import { Cron } from "croner";
 import { Layout } from "../components/Layout";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { MqttTopicField, type MqttTopic } from "../components/MqttTopicField";
+import { TelegramChatField, type TelegramChat } from "../components/TelegramChatField";
 import {
   useNotifications,
   useCreateNotification,
-  useCreateTelegramLink,
-  useReissueTelegramCommandToken,
   useUpdateNotification,
   useDeleteNotification,
   useResetNotificationUpdateDedupe,
   useReorderNotifications,
   useTestNotification,
   useTestNotificationConfig,
-  useUnlinkTelegramChat,
   getTelegramIssue,
   readEmailAllowInsecureTls,
   readEmailTlsMode,
   type EmailTlsMode,
   type NotificationChannel,
   type NotificationConfig,
-  type MqttConfig,
   type TelegramConfig,
   type TelegramIssue,
   type WebhookConfig,
   type WebhookField,
 } from "../lib/notifications";
-import {
-  canSendNotificationFormTest,
-  validateNotificationFormAction,
-} from "../lib/notification-form-validation";
+import { validateNotificationFormAction } from "../lib/notification-form-validation";
 import { useVisibleSystems } from "../lib/systems";
 import {
   isNotificationScheduleConfig,
@@ -41,7 +36,6 @@ import {
 import { getMinScheduleIntervalMinutes } from "../lib/schedule-interval";
 import { useToast } from "../context/ToastContext";
 import { useI18n } from "../lib/i18n";
-import { useBranding } from "../lib/branding";
 import { useDateTime } from "../lib/date-time";
 
 const inputClass =
@@ -52,24 +46,14 @@ const checkboxClass =
   "w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500";
 const mutedTextClass = "text-xs text-slate-500 dark:text-slate-400";
 const MASKED_VALUE = "(stored)";
-const TELEGRAM_BINDING_STATUS_LABELS: Record<string, string> = {
-  unbound: "pages.notifications.telegram.status.notLinked",
-  pending: "pages.notifications.telegram.status.linkPending",
-  bound: "pages.notifications.telegram.status.linked",
-};
 const TELEGRAM_ISSUE_LABELS: Record<TelegramIssue, string> = {
-  missingToken: "pages.notifications.telegram.issue.missingToken",
-  invalidToken: "pages.notifications.telegram.issue.invalidToken",
-  conflict: "pages.notifications.telegram.issue.conflict",
-  unreachable: "pages.notifications.telegram.issue.unreachable",
-  notLinked: "pages.notifications.telegram.issue.notLinked",
-};
-const TELEGRAM_COMMAND_TOKEN_STATUS_LABELS: Record<string, string> = {
-  "not-required": "pages.notifications.telegram.tokenStatus.notRequired",
-  pending: "pages.notifications.telegram.tokenStatus.waitingForLinkedChat",
-  missing: "pages.notifications.telegram.tokenStatus.missingOrRevoked",
-  expired: "pages.notifications.telegram.tokenStatus.expired",
-  active: "pages.notifications.telegram.tokenStatus.active",
+  turnedOff: "components.telegram.issue.turnedOff",
+  missingToken: "components.telegram.issue.missingToken",
+  invalidToken: "components.telegram.issue.invalidToken",
+  invalidOwnToken: "components.telegram.issue.invalidOwnToken",
+  conflict: "components.telegram.issue.conflict",
+  unreachable: "components.telegram.issue.unreachable",
+  notLinked: "components.telegram.issue.notLinked",
 };
 const DISCORD_TEMPLATE = `{
   "embeds": [
@@ -158,50 +142,11 @@ function readString(config: NotificationConfig, key: string, fallback = ""): str
   return typeof value === "string" ? value : fallback;
 }
 
-function readBoolean(config: NotificationConfig, key: string, fallback = false): boolean {
-  const value = config[key];
-  return typeof value === "boolean" ? value : fallback;
-}
-
-function readOptionalString(config: NotificationConfig, key: string): string | undefined {
-  const value = config[key];
-  return typeof value === "string" && value ? value : undefined;
-}
-
-function readOptionalInteger(config: NotificationConfig, key: string): number | undefined {
-  const value = config[key];
-  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
-}
-
-function readInteger(config: NotificationConfig, key: string, fallback: number): number {
-  const value = config[key];
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
-}
-
-function coerceTelegramConfig(config: NotificationConfig): TelegramConfig {
+function readTelegramChat(config: TelegramConfig): TelegramChat {
   return {
-    telegramBotToken: readString(config, "telegramBotToken"),
-    botUsername: readString(config, "botUsername"),
     chatId: readString(config, "chatId"),
     chatDisplayName: readString(config, "chatDisplayName"),
-    chatBoundAt: readString(config, "chatBoundAt"),
-    chatBindingStatus: (() => {
-      const value = readString(config, "chatBindingStatus", "unbound");
-      return value === "pending" || value === "bound" ? value : "unbound";
-    })(),
-    commandsEnabled: readBoolean(config, "commandsEnabled"),
-    commandApiTokenEncrypted: readString(config, "commandApiTokenEncrypted"),
-    commandApiTokenId: readOptionalInteger(config, "commandApiTokenId"),
-    commandTokenStatus: (() => {
-      const value = readString(config, "commandTokenStatus");
-      return value === "not-required" || value === "pending" || value === "missing" || value === "expired" || value === "active"
-        ? value
-        : undefined;
-    })(),
-    commandTokenName: readOptionalString(config, "commandTokenName"),
-    commandTokenCreatedAt: readOptionalString(config, "commandTokenCreatedAt"),
-    commandTokenLastUsedAt: readOptionalString(config, "commandTokenLastUsedAt"),
-    commandTokenExpiresAt: readOptionalString(config, "commandTokenExpiresAt"),
+    ownBot: config.telegramBotToken === MASKED_VALUE,
   };
 }
 
@@ -244,27 +189,11 @@ function describeCron(cron: string, t: Translate): string {
 }
 
 function buildDuplicateNotification(channel: NotificationChannel, t: Translate): NotificationChannel {
-  const config = { ...channel.config };
-  if (channel.type === "telegram") {
-    delete config.chatId;
-    delete config.chatDisplayName;
-    delete config.chatBoundAt;
-    delete config.commandApiTokenEncrypted;
-    delete config.commandApiTokenId;
-    delete config.commandTokenStatus;
-    delete config.commandTokenName;
-    delete config.commandTokenCreatedAt;
-    delete config.commandTokenLastUsedAt;
-    delete config.commandTokenExpiresAt;
-    delete config.botStatus;
-    config.chatBindingStatus = "unbound";
-  }
-
   return {
     ...channel,
     id: 0,
     name: t("pages.notifications.nameCopy", { name: channel.name }),
-    config,
+    config: { ...channel.config },
     scheduleId: channel.scheduleId,
     scheduleIds: [...channel.scheduleIds],
     scheduleName: channel.scheduleName,
@@ -427,28 +356,6 @@ function defaultWebhookConfig(): WebhookConfig {
   };
 }
 
-function defaultMqttConfig(appName: string): MqttConfig {
-  return {
-    brokerUrl: "",
-    username: "",
-    password: "",
-    clientId: "",
-    keepaliveSeconds: 60,
-    connectTimeoutMs: 10000,
-    qos: 1,
-    publishEvents: true,
-    topic: "",
-    retainEvents: false,
-    homeAssistantEnabled: false,
-    deviceName: appName,
-    discoveryPrefix: "homeassistant",
-    baseTopic: "ludash",
-    publishAppEntity: true,
-    commandsEnabled: false,
-    payloadInstall: "install",
-  };
-}
-
 function parseWebhookField(value: unknown): WebhookField | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -521,26 +428,10 @@ function coerceWebhookConfig(config: NotificationConfig): WebhookConfig {
   };
 }
 
-function coerceMqttConfig(config: NotificationConfig, appName: string): MqttConfig {
-  const defaults = defaultMqttConfig(appName);
+function readMqttTopic(config: NotificationConfig): MqttTopic {
   return {
-    brokerUrl: readString(config, "brokerUrl"),
-    username: readString(config, "username"),
-    password: readString(config, "password"),
-    clientId: readString(config, "clientId"),
-    keepaliveSeconds: readInteger(config, "keepaliveSeconds", defaults.keepaliveSeconds),
-    connectTimeoutMs: readInteger(config, "connectTimeoutMs", defaults.connectTimeoutMs),
-    qos: config.qos === 0 ? 0 : 1,
-    publishEvents: readBoolean(config, "publishEvents", defaults.publishEvents),
     topic: readString(config, "topic"),
-    retainEvents: readBoolean(config, "retainEvents", defaults.retainEvents),
-    homeAssistantEnabled: readBoolean(config, "homeAssistantEnabled", defaults.homeAssistantEnabled),
-    deviceName: readString(config, "deviceName", defaults.deviceName),
-    discoveryPrefix: readString(config, "discoveryPrefix", defaults.discoveryPrefix),
-    baseTopic: readString(config, "baseTopic", defaults.baseTopic),
-    publishAppEntity: readBoolean(config, "publishAppEntity", defaults.publishAppEntity),
-    commandsEnabled: readBoolean(config, "commandsEnabled", defaults.commandsEnabled),
-    payloadInstall: readString(config, "payloadInstall", defaults.payloadInstall),
+    retainEvents: config.retainEvents === true,
   };
 }
 
@@ -622,7 +513,7 @@ function describeDelivery(
 }
 
 function telegramIssueClass(issue: TelegramIssue): string {
-  return issue === "invalidToken" || issue === "missingToken"
+  return issue === "invalidToken" || issue === "invalidOwnToken" || issue === "missingToken"
     ? "text-red-600 dark:text-red-400"
     : "text-amber-700 dark:text-amber-300";
 }
@@ -771,23 +662,12 @@ function NotificationForm({
   loading: boolean;
 }) {
   const { t } = useI18n();
-  const { appName } = useBranding();
-  const { formatDateTime } = useDateTime();
   const { data: systemsList } = useVisibleSystems();
   const { data: schedules } = useSchedules();
   const createSchedule = useCreateSchedule();
   const testConfig = useTestNotificationConfig();
-  const createTelegramLink = useCreateTelegramLink();
-  const reissueTelegramCommandToken = useReissueTelegramCommandToken();
-  const unlinkTelegramChat = useUnlinkTelegramChat();
   const { addToast } = useToast();
   const initialWebhook = initial ? coerceWebhookConfig(initial.config) : defaultWebhookConfig();
-  const initialMqtt = initial
-    ? coerceMqttConfig(initial.config, appName)
-    : defaultMqttConfig(appName);
-  const initialTelegram: TelegramConfig = initial
-    ? coerceTelegramConfig(initial.config)
-    : { chatBindingStatus: "unbound", commandsEnabled: false };
 
   const [name, setName] = useState(initial?.name || "");
   const [type, setType] = useState(initial?.type || "email");
@@ -830,28 +710,14 @@ function NotificationForm({
   const [ntfyPriorityOverride, setNtfyPriorityOverride] = useState(
     readString(initial?.config || {}, "ntfyPriorityOverride", "auto")
   );
-  const [telegramBotToken, setTelegramBotToken] = useState("");
-  const [telegramCommandsEnabled, setTelegramCommandsEnabled] = useState(
-    readBoolean(initial?.config || {}, "commandsEnabled", false)
-  );
-  const [telegramLinkUrl, setTelegramLinkUrl] = useState<string | null>(null);
-  const [telegramLinkExpiresAt, setTelegramLinkExpiresAt] = useState<string | null>(null);
-  const telegramIssue = initial?.id ? getTelegramIssue(initial) : null;
-  const persistedTelegramCommandsEnabled = initialTelegram.commandsEnabled === true;
-  const showTelegramCommandToken = type === "telegram" && telegramCommandsEnabled;
-  const telegramCommandStatusLabel =
-    !telegramCommandsEnabled
-      ? null
-      : persistedTelegramCommandsEnabled
-        ? t(TELEGRAM_COMMAND_TOKEN_STATUS_LABELS[initialTelegram.commandTokenStatus || "not-required"] || "pages.notifications.unknown")
-        : !initial?.id
-          ? t("pages.notifications.telegram.tokenStatus.saveNotificationFirst")
-          : !initialTelegram.chatId
-            ? t("pages.notifications.telegram.tokenStatus.waitingForLinkedChat")
-            : t("pages.notifications.telegram.tokenStatus.willBeIssuedAfterSave");
+  const [telegramChat, setTelegramChat] = useState(() => readTelegramChat(initial?.config ?? {}));
+  const savedTelegramIssue = initial?.id ? getTelegramIssue(initial) : null;
+  // Connecting another chat already moved the channel off its own bot.
+  const telegramIssue =
+    savedTelegramIssue === "invalidOwnToken" && !telegramChat.ownBot ? null : savedTelegramIssue;
 
   const [webhookConfig, setWebhookConfig] = useState<WebhookConfig>(initialWebhook);
-  const [mqttConfig, setMqttConfig] = useState<MqttConfig>(initialMqtt);
+  const [mqttTopic, setMqttTopic] = useState(() => readMqttTopic(initial?.config ?? {}));
 
   const notificationSchedules = (schedules ?? []).filter(
     (schedule) => schedule.type === "notification_digest" && isNotificationScheduleConfig(schedule.config),
@@ -969,20 +835,14 @@ function NotificationForm({
       };
     }
 
-    if (type === "mqtt") {
-      return {
-        ...mqttConfig,
-        password:
-          mqttConfig.password ||
-          (readString(initial?.config || {}, "password") === MASKED_VALUE ? MASKED_VALUE : ""),
-      };
-    }
+    if (type === "mqtt") return { ...mqttTopic };
 
     if (type === "telegram") {
       return {
-        telegramBotToken:
-          telegramBotToken || (initialTelegram.telegramBotToken === MASKED_VALUE ? MASKED_VALUE : ""),
-        commandsEnabled: telegramCommandsEnabled,
+        // Without a token of its own, the channel uses the bot from Settings.
+        telegramBotToken: telegramChat.ownBot ? MASKED_VALUE : "",
+        chatId: telegramChat.chatId,
+        chatDisplayName: telegramChat.chatDisplayName,
       };
     }
 
@@ -1045,38 +905,6 @@ function NotificationForm({
     );
   };
 
-  const handleTelegramLink = () => {
-    if (!initial?.id) return;
-    createTelegramLink.mutate(initial.id, {
-      onSuccess: (data) => {
-        setTelegramLinkUrl(data.url);
-        setTelegramLinkExpiresAt(data.expiresAt);
-        addToast(t("pages.notifications.telegramLinkCreated"), "success");
-      },
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleTelegramUnlink = () => {
-    if (!initial?.id) return;
-    unlinkTelegramChat.mutate(initial.id, {
-      onSuccess: () => {
-        setTelegramLinkUrl(null);
-        setTelegramLinkExpiresAt(null);
-        addToast(t("pages.notifications.telegramChatUnlinked"), "success");
-      },
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
-  const handleTelegramReissueCommandToken = () => {
-    if (!initial?.id) return;
-    reissueTelegramCommandToken.mutate(initial.id, {
-      onSuccess: () => addToast(t("pages.notifications.telegramCommandTokenReissued"), "success"),
-      onError: (err) => addToast(err.message, "danger"),
-    });
-  };
-
   const handleCreateSchedule = (data: { name: string; cron: string }) => {
     createSchedule.mutate(
       {
@@ -1106,7 +934,6 @@ function NotificationForm({
   };
 
   const destinationWarning = type === "webhook" ? getWebhookDestinationWarning(webhookConfig.url) : null;
-  const canSendTest = canSendNotificationFormTest(type, buildConfig());
 
   return (
     <>
@@ -1447,352 +1274,16 @@ function NotificationForm({
           </div>
         )}
 
-        {type === "mqtt" && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="sm:col-span-2">
-                <label className={labelClass}>{t("pages.notifications.brokerUrl")}</label>
-                <input
-                  value={mqttConfig.brokerUrl}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, brokerUrl: e.target.value }))}
-                  className={inputClass}
-                  placeholder="mqtt://broker.example.com:1883"
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("common.username")}</label>
-                <input
-                  value={mqttConfig.username || ""}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, username: e.target.value }))}
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("common.password")}</label>
-                <input
-                  type="password"
-                  value={mqttConfig.password === MASKED_VALUE ? "" : (mqttConfig.password || "")}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, password: e.target.value }))}
-                  className={inputClass}
-                  placeholder={readString(initial?.config || {}, "password") === MASKED_VALUE ? t("common.unchanged") : ""}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.clientId")}</label>
-                <input
-                  value={mqttConfig.clientId || ""}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, clientId: e.target.value }))}
-                  className={inputClass}
-                  placeholder={t("pages.notifications.optional")}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.qos")}</label>
-                <select
-                  value={String(mqttConfig.qos)}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, qos: e.target.value === "0" ? 0 : 1 }))}
-                  className={inputClass}
-                >
-                  <option value="0">0</option>
-                  <option value="1">1</option>
-                </select>
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.keepaliveSeconds")}</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={3600}
-                  value={mqttConfig.keepaliveSeconds}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, keepaliveSeconds: Number(e.target.value) }))}
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label className={labelClass}>{t("pages.notifications.connectTimeoutMs")}</label>
-                <input
-                  type="number"
-                  min={1000}
-                  max={120000}
-                  value={mqttConfig.connectTimeoutMs}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, connectTimeoutMs: Number(e.target.value) }))}
-                  className={inputClass}
-                />
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-border p-3 space-y-3">
-              <div className="text-sm font-medium">{t("pages.notifications.genericMqttEvents")}</div>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={mqttConfig.publishEvents}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, publishEvents: e.target.checked }))}
-                  className={checkboxClass}
-                />
-                <span className="text-sm">{t("pages.notifications.publishNotificationEventsToTopic")}</span>
-              </label>
-              {mqttConfig.publishEvents && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="sm:col-span-2">
-                    <label className={labelClass}>{t("pages.notifications.eventTopic")}</label>
-                    <input
-                      value={mqttConfig.topic}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, topic: e.target.value }))}
-                      className={inputClass}
-                      placeholder="ludash/events"
-                    />
-                  </div>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={mqttConfig.retainEvents}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, retainEvents: e.target.checked }))}
-                      className={checkboxClass}
-                    />
-                    <span className="text-sm">{t("pages.notifications.retainEventPayloads")}</span>
-                  </label>
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-lg border border-border p-3 space-y-3">
-              <div className="text-sm font-medium">{t("pages.notifications.homeAssistantMqttUpdate")}</div>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={mqttConfig.homeAssistantEnabled}
-                  onChange={(e) => setMqttConfig((prev) => ({ ...prev, homeAssistantEnabled: e.target.checked }))}
-                  className={checkboxClass}
-                />
-                <span className="text-sm">{t("pages.notifications.enableHomeAssistantDiscoveryAndRetainedStateSync")}</span>
-              </label>
-              {mqttConfig.homeAssistantEnabled && (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="sm:col-span-2">
-                      <label className={labelClass}>{t("pages.notifications.deviceName")}</label>
-                      <input
-                        value={mqttConfig.deviceName}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, deviceName: e.target.value }))}
-                        className={inputClass}
-                        placeholder={appName}
-                      />
-                    </div>
-                    <div>
-                      <label className={labelClass}>{t("pages.notifications.discoveryPrefix")}</label>
-                      <input
-                        value={mqttConfig.discoveryPrefix}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, discoveryPrefix: e.target.value }))}
-                        className={inputClass}
-                        placeholder="homeassistant"
-                      />
-                    </div>
-                    <div>
-                      <label className={labelClass}>{t("pages.notifications.baseTopic")}</label>
-                      <input
-                        value={mqttConfig.baseTopic}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, baseTopic: e.target.value }))}
-                        className={inputClass}
-                        placeholder="ludash"
-                      />
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={mqttConfig.publishAppEntity}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, publishAppEntity: e.target.checked }))}
-                      className={checkboxClass}
-                    />
-                    <span className="text-sm">{t("pages.notifications.publishAppUpdateEntity", { appName })}</span>
-                  </label>
-
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={mqttConfig.commandsEnabled}
-                      onChange={(e) => setMqttConfig((prev) => ({ ...prev, commandsEnabled: e.target.checked }))}
-                      className={checkboxClass}
-                    />
-                    <span className="text-sm">{t("pages.notifications.enableHomeAssistantInstallCommands")}</span>
-                  </label>
-
-                  {mqttConfig.commandsEnabled && (
-                    <div>
-                      <label className={labelClass}>{t("pages.notifications.installPayload")}</label>
-                      <input
-                        value={mqttConfig.payloadInstall}
-                        onChange={(e) => setMqttConfig((prev) => ({ ...prev, payloadInstall: e.target.value }))}
-                        className={inputClass}
-                        placeholder="install"
-                      />
-                    </div>
-                  )}
-
-                  <div className="rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/20 p-3 space-y-1">
-                    <p className="text-xs text-amber-700 dark:text-amber-300">
-                      {t("pages.notifications.appUpdateEntityVisibilityOnly")}
-                    </p>
-                    <p className="text-xs text-amber-700 dark:text-amber-300">
-                      {t("pages.notifications.homeAssistantDiscoveryImmediate")}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+        {type === "mqtt" && <MqttTopicField value={mqttTopic} onChange={setMqttTopic} />}
 
         {type === "telegram" && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="sm:col-span-2">
-                <label className={labelClass}>{t("pages.notifications.telegram.botToken")}</label>
-                <input
-                  type="password"
-                  value={telegramBotToken}
-                  onChange={(e) => setTelegramBotToken(e.target.value)}
-                  className={inputClass}
-                  placeholder={initialTelegram.telegramBotToken === MASKED_VALUE ? t("common.unchanged") : "123456789:AA..."}
-                />
-                <p className={mutedTextClass}>
-                  {t("pages.notifications.telegram.botTokenHelp")}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-border p-3 space-y-2">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-medium">{t("pages.notifications.telegram.chatBinding")}</div>
-                  <div className={mutedTextClass}>
-                    {t(TELEGRAM_BINDING_STATUS_LABELS[initialTelegram.chatBindingStatus || "unbound"] || "pages.notifications.telegram.status.notLinked")}
-                    {initialTelegram.chatDisplayName ? ` · ${initialTelegram.chatDisplayName}` : ""}
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={handleTelegramLink}
-                    disabled={!initial?.id || createTelegramLink.isPending}
-                    className="px-3 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50"
-                  >
-                    {createTelegramLink.isPending ? <span className="spinner spinner-sm" /> : t("pages.notifications.telegram.createLink")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleTelegramUnlink}
-                    disabled={!initial?.id || !initialTelegram.chatId || unlinkTelegramChat.isPending}
-                    className="px-3 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50"
-                  >
-                    {unlinkTelegramChat.isPending ? <span className="spinner spinner-sm" /> : t("pages.notifications.telegram.unlink")}
-                  </button>
-                </div>
-              </div>
-              {/* The open link below already says what to do next. */}
-              {telegramIssue && !(telegramIssue === "notLinked" && telegramLinkUrl) && (
-                <p role="status" className={`text-xs ${telegramIssueClass(telegramIssue)}`}>
-                  {t(telegramIssue === "notLinked"
-                    ? "pages.notifications.telegram.issue.notLinkedForm"
-                    : TELEGRAM_ISSUE_LABELS[telegramIssue])}
-                </p>
-              )}
-              {!initial?.id && (
-                <p className={mutedTextClass}>
-                  {t("pages.notifications.telegram.saveFirstToCreateLink")}
-                </p>
-              )}
-              {telegramLinkUrl && (
-                <div className="rounded-lg border border-blue-200 dark:border-blue-800/60 bg-blue-50 dark:bg-blue-950/20 p-3 space-y-2">
-                  <p className="text-sm">
-                    {t("pages.notifications.telegram.openLinkToBind")}
-                  </p>
-                  <a
-                    href={telegramLinkUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-sm break-all text-blue-600 dark:text-blue-400 hover:underline"
-                  >
-                    {telegramLinkUrl}
-                  </a>
-                  {telegramLinkExpiresAt && (
-                    <p className={mutedTextClass}>
-                      {t("pages.notifications.telegram.expires", { value: formatTimestamp(telegramLinkExpiresAt, formatDateTime) })}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/20 p-3 space-y-2">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={telegramCommandsEnabled}
-                  onChange={(e) => setTelegramCommandsEnabled(e.target.checked)}
-                  className={checkboxClass}
-                />
-                <span className="text-sm font-medium">{t("pages.notifications.telegram.enableBotCommands")}</span>
-              </label>
-              <p className="text-xs text-amber-700 dark:text-amber-300">
-                {t("pages.notifications.telegram.botCommandsHelp")}
+          <div className="space-y-2">
+            <TelegramChatField value={telegramChat} onChange={setTelegramChat} />
+            {/* The field itself says when the chat or the bot is missing. */}
+            {telegramIssue && telegramIssue !== "notLinked" && telegramIssue !== "missingToken" && (
+              <p role="status" className={`text-xs ${telegramIssueClass(telegramIssue)}`}>
+                {t(TELEGRAM_ISSUE_LABELS[telegramIssue])}
               </p>
-            </div>
-
-            {showTelegramCommandToken && (
-              <div className="rounded-lg border border-border p-3 space-y-2">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-sm font-medium">{t("pages.notifications.telegram.commandToken")}</div>
-                    <div className={mutedTextClass}>
-                      {telegramCommandStatusLabel}
-                      {persistedTelegramCommandsEnabled && initialTelegram.commandTokenName ? ` · ${initialTelegram.commandTokenName}` : ""}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleTelegramReissueCommandToken}
-                    disabled={
-                      !initial?.id ||
-                      !persistedTelegramCommandsEnabled ||
-                      !initialTelegram.chatId ||
-                      reissueTelegramCommandToken.isPending
-                    }
-                    className="px-3 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50"
-                  >
-                    {reissueTelegramCommandToken.isPending ? <span className="spinner spinner-sm" /> : t("pages.notifications.telegram.reissueToken")}
-                  </button>
-                </div>
-                {persistedTelegramCommandsEnabled && initialTelegram.commandApiTokenId ? (
-                  <p className={mutedTextClass}>{t("pages.notifications.telegram.tokenId", { id: initialTelegram.commandApiTokenId })}</p>
-                ) : null}
-                {persistedTelegramCommandsEnabled && initialTelegram.commandTokenCreatedAt ? (
-                  <p className={mutedTextClass}>{t("pages.notifications.telegram.created", { value: formatTimestamp(initialTelegram.commandTokenCreatedAt, formatDateTime) })}</p>
-                ) : null}
-                {persistedTelegramCommandsEnabled && initialTelegram.commandTokenLastUsedAt ? (
-                  <p className={mutedTextClass}>{t("pages.notifications.telegram.lastUsed", { value: formatTimestamp(initialTelegram.commandTokenLastUsedAt, formatDateTime) })}</p>
-                ) : null}
-                {persistedTelegramCommandsEnabled && initialTelegram.commandTokenExpiresAt ? (
-                  <p className={mutedTextClass}>{t("pages.notifications.telegram.expires", { value: formatTimestamp(initialTelegram.commandTokenExpiresAt, formatDateTime) })}</p>
-                ) : null}
-                {!persistedTelegramCommandsEnabled && (
-                  <p className={mutedTextClass}>
-                    {t("pages.notifications.telegram.saveToActivateCommands")}
-                  </p>
-                )}
-                {persistedTelegramCommandsEnabled && !initialTelegram.chatId && (
-                  <p className={mutedTextClass}>
-                    {t("pages.notifications.telegram.linkChatFirst")}
-                  </p>
-                )}
-                {persistedTelegramCommandsEnabled && initialTelegram.chatId && (initialTelegram.commandTokenStatus === "missing" || initialTelegram.commandTokenStatus === "expired") && (
-                  <p className="text-xs text-amber-700 dark:text-amber-300">
-                    {t("pages.notifications.telegram.commandsCannotAuthenticate")}
-                  </p>
-                )}
-              </div>
             )}
           </div>
         )}
@@ -2056,7 +1547,7 @@ function NotificationForm({
         <button
           type="button"
           onClick={handleInlineTest}
-          disabled={testConfig.isPending || !canSendTest}
+          disabled={testConfig.isPending}
           className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mr-auto"
           title={t("pages.notifications.sendTestNotification")}
         >

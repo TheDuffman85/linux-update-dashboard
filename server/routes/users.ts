@@ -14,6 +14,7 @@ import {
   countActiveAdmins,
   createLocalUser,
   deleteUser,
+  deleteUserTelegramLinks,
   getUserById,
   isActiveAdmin,
   listUsers,
@@ -24,6 +25,7 @@ import {
   updateUserAccess,
   type ManagedUser,
 } from "../services/user-service";
+import { requestSync } from "../services/telegram/bot";
 import { asObject } from "../utils/request-input";
 
 type AuthEnv = {
@@ -34,6 +36,12 @@ type AuthEnv = {
 
 // Only administrators get here: the auth middleware keeps read-only users and API tokens out.
 const usersRouter = new Hono<AuthEnv>();
+
+// Most changes to an account also change what its Telegram connections may do.
+usersRouter.use("*", async (c, next) => {
+  await next();
+  if (c.req.method !== "GET" && c.res.ok) requestSync();
+});
 
 function parseRole(value: unknown): UserRole | null {
   return value === "admin" || value === "read-only" ? value : null;
@@ -200,6 +208,23 @@ usersRouter.post("/:id/unlink-oidc", async (c) => {
     issuer: user.oidcIssuer,
     ssoUsername: user.oidcUsername,
   });
+  return c.json({
+    status: "ok",
+    user: summarizeUser(getUserById(user.id)!, c.get("user").userId),
+  });
+});
+
+usersRouter.post("/:id/disconnect-telegram", (c) => {
+  const managed = getManagedUser(c, {
+    localOnly: false,
+    selfError: "Use your profile to disconnect your own Telegram accounts",
+  });
+  if ("error" in managed) return c.json({ error: managed.error }, managed.status);
+  const { user } = managed;
+  if (deleteUserTelegramLinks(user.id) === 0) {
+    return c.json({ error: "This account has no connected Telegram account" }, 400);
+  }
+  logUserChange(c, "disconnected Telegram", user);
   return c.json({
     status: "ok",
     user: summarizeUser(getUserById(user.id)!, c.get("user").userId),

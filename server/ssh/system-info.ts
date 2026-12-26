@@ -73,6 +73,8 @@ export const SERVICE_RESTART_CLASSIFIER_AWK = `
     if (index(files[pid], "\\t" path) == 0 && count[pid]++ < 5) files[pid] = files[pid] "\\t" path
   }
   END {
+    # With hidepid, other users have no readable names at all, not even PID 1.
+    file = proc "/1/comm"; readable = (getline line < file) > 0; close(file)
     for (k = 1; k <= n; k++) {
       pid = order[k]; cgroup = ""; openrc = ""
       file = proc "/" pid "/cgroup"
@@ -82,17 +84,25 @@ export const SERVICE_RESTART_CLASSIFIER_AWK = `
         else if (line ~ /:name=openrc:/) { sub(/^[^:]*:[^:]*:/, "", line); openrc = line }
       }
       close(file)
-      comm = ""; file = proc "/" pid "/comm"; getline comm < file; close(file)
+      comm = ""; file = proc "/" pid "/comm"; found = (getline comm < file) > 0; close(file)
+      # Without a name where names are readable, the process exited during the scan.
+      if (!found && readable) continue
       gsub(/[\\t\\r\\n]/, " ", comm)
       parts = split(cgroup, segment, "/"); leaf = segment[parts]
       # Guests come first: their processes, including their own init in
       # machine.slice/*/init.scope or /lxc/101/ns/init.scope, belong to the guest.
       if (cgroup ~ /^\\/(lxc|lxc\\.payload|machine\\.slice|docker|kubepods)/ || cgroup ~ /\\/(docker|libpod)-[^\\/]*\\.scope/) continue
+      # So do containers a unit runs in its own cgroup, such as Podman Quadlets.
+      else if (cgroup ~ /\\.service\\/(.*\\/)?(libpod-|lxc|docker|kubepods|payload(\\/|$))/) continue
       # Only PID 1 of this host is the service manager.
       else if (pid == 1) { kind = "MANAGER"; unit = "-" }
       else if (cgroup ~ /^\\/user\\.slice\\//) { kind = "SESSION"; unit = "-" }
-      # Host units sit directly under slices.
-      else if (cgroup ~ /^\\/([^\\/]+\\.slice\\/)*[^\\/]+\\.service$/) { kind = "SERVICE"; unit = leaf }
+      # Host units sit directly under slices. Some keep their processes in cgroups
+      # of their own below the unit, such as systemd-udevd.service/udev.
+      else if (cgroup ~ /^\\/([^\\/]+\\.slice\\/)*[^\\/]+\\.service(\\/|$)/) {
+        for (i = 2; segment[i] !~ /\\.service$/; i++);
+        kind = "SERVICE"; unit = segment[i]
+      }
       else if (cgroup ~ /^\\/openrc\\.[^\\/]+$/) { kind = "SERVICE"; unit = substr(leaf, 8) }
       else if (openrc ~ /^\\/[^\\/]+$/) { kind = "SERVICE"; unit = substr(openrc, 2) }
       else if (hasprocd && (owner = procdowner(pid))) {
@@ -966,6 +976,10 @@ export function parseServiceRestartSection(section: string, options?: ServiceRes
     otherProcesses: [],
   };
   const services = new Map<string, ServiceRestartService>();
+  // One process per program comes first: the limit must not hide a program
+  // behind many processes of another, such as the VMs of a hypervisor.
+  const programs = new Map<string, ServiceRestartProcess>();
+  const furtherProcesses: ServiceRestartProcess[] = [];
   let filtered = false;
 
   for (const rawLine of section.split("\n")) {
@@ -1005,7 +1019,13 @@ export function parseServiceRestartSection(section: string, options?: ServiceRes
     } else if (kind === "SESSION") {
       result.sessionProcessCount += 1;
     } else if (kind === "PROCESS") {
-      if (process && result.otherProcesses.length < MAX_OTHER_PROCESSES) result.otherProcesses.push(process);
+      if (!process) continue;
+      const program = process.comm || String(process.pid);
+      if (!programs.has(program)) {
+        if (programs.size < MAX_OTHER_PROCESSES) programs.set(program, process);
+      } else if (furtherProcesses.length < MAX_OTHER_PROCESSES) {
+        furtherProcesses.push(process);
+      }
     } else if (kind === "SERVICE" && isValidServiceName(unit)) {
       let service = services.get(unit);
       if (!service) {
@@ -1024,6 +1044,7 @@ export function parseServiceRestartSection(section: string, options?: ServiceRes
   }
 
   result.services = [...services.values()].sort((a, b) => a.unit.localeCompare(b.unit));
+  result.otherProcesses = [...programs.values(), ...furtherProcesses].slice(0, MAX_OTHER_PROCESSES);
   if (filtered && result.status === "ok") result.status = "filtered";
   return result;
 }

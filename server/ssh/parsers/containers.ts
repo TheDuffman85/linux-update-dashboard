@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { containerConfig, type ContainerEngine } from "../../../shared/containers";
 import type { PackageManagerConfigValue } from "../../package-manager-configs";
 import { getWatchtowerImage } from "../../watchtower-image";
+import { extractImages, imageDigest, inspectImagesCommand, shortId, type ContainerImages } from "../container-images";
 import type { PackageParser, ParsedUpdate } from "./types";
 
 type Action = "check" | "all" | "selected";
@@ -130,12 +131,16 @@ export function watchtowerCommand(
   const run = (flags: string, name = helper) => `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${flags}${names}`;
   const minAge = containerConfig(config).watchtowerMinImageAgeHours;
   if (check) {
-    if (!minAge) return [...lines, run(" --monitor-only")].join("\n");
     return [
       ...lines,
       `report=$(${run(" --monitor-only")}) || exit $?`,
       'printf "%s\\n" "$report"',
-      ...findNewImages(engine, minAge, `printf "%s\\n" "$report" | grep -o '"latest_image_id": *"[a-f0-9]*"' | cut -d '"' -f 4 | sort -u`),
+      ...(minAge ? findNewImages(engine, minAge, `printf "%s\\n" "$report" | grep -o '"latest_image_id": *"[a-f0-9]*"' | cut -d '"' -f 4 | sort -u`) : []),
+      // The report only has image IDs. Read the versions of both images of each update
+      // from the engine, as Watchtower leaves out the new version in monitor-only mode.
+      // They go to stderr, so that custom scripts can read the output as JSON.
+      `images=$(printf "%s\\n" "$report" | awk -F '"' '$2 == "image_id" { id = $4 } $2 == "latest_image_id" && $4 != id { print id; print $4 }' | grep -E '^[a-f0-9]+$' | sort -u)`,
+      `[ -z "$images" ] || ${inspectImagesCommand(engine, "$images", ">&2")}`,
     ].join("\n");
   }
 
@@ -197,10 +202,18 @@ export function watchtowerCleanup(engine: string, command: string): string | nul
   ].join("\n")).join("\n");
 }
 
-function parseReport(engine: ContainerEngine, stdout: string) {
+function describeImage(images: ContainerImages, id: string | null, reference: string | null) {
+  const image = images.get(shortId(id ?? ""));
+  return image && { version: image.version, digest: imageDigest(image, reference ?? "") };
+}
+
+function parseReport(engine: ContainerEngine, stdout: string, stderr = "") {
   // Added after the report when a minimum image age is set.
   const newImages = new Map<string, string>();
-  const json = stdout.replace(/^Image ([a-f0-9]+) is too new .*: built (\S+)$/gm, (_, id, built) => {
+  // A script can also merge both streams.
+  const { rest, images: merged } = extractImages(stdout);
+  const images = new Map([...merged, ...extractImages(stderr).images]);
+  const json = rest.replace(/^Image ([a-f0-9]+) is too new .*: built (\S+)$/gm, (_, id, built) => {
     newImages.set(id, built);
     return "";
   });
@@ -229,11 +242,19 @@ function parseReport(engine: ContainerEngine, stdout: string) {
     const built = newImages.get(row.latest_image_id);
     if (built === "unknown") failures.push(`${name}: The image has no build date to check its minimum age`);
     if (built) continue;
+    const current = describeImage(images, row.image_id, row.image);
+    // A digest pinned in the reference belongs to the current image only.
+    const latest = describeImage(images, row.latest_image_id, row.image?.replace(/@.*$/, ""));
+    // A rebuilt image can keep its version. Only the digests tell those two apart.
+    const sameVersion = current?.version && current.version === latest?.version;
     updates.push({
       packageName: name,
       pkgManager: engine,
       currentVersion: row.image_id || row.image || null,
+      currentVersionLabel: (!sameVersion && current?.version) || current?.digest || null,
+      // Hidden updates and sent notifications are matched by this value, so it stays the image ID.
       newVersion: row.latest_image_id || null,
+      newVersionLabel: (!sameVersion && latest?.version) || latest?.digest || null,
       repository: row.image || null,
       architecture: null,
       isSecurity: false,
@@ -262,7 +283,7 @@ export function containerParser(engine: ContainerEngine): PackageParser {
       if (exitCode !== 0) return null;
       return parseReport(engine, stdout).failures.join("; ") || null;
     },
-    parseCheckOutput: stdout => parseReport(engine, stdout).updates,
+    parseCheckOutput: (stdout, stderr) => parseReport(engine, stdout, stderr).updates,
     getUpgradeAllCommand: config => watchtowerCommand(engine, "all", config),
     getFullUpgradeAllCommand: () => null,
     getUpgradePackagesCommand: upgrade,

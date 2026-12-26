@@ -59,6 +59,7 @@ const DASHBOARD_SYSTEM_FIELDS = [
   "serviceRestartEnabled", "serviceRestartNeedrestart", "serviceRestartBannerDismissed",
   "serviceRestartWarningDismissed", "postUpgradePendingAt", "systemInfoUpdatedAt", "isReachable",
   "lastSeenAt", "createdAt", "updatedAt", "updateCount", "securityCount", "keptBackCount",
+  "updateCountsByManager",
 ] as const satisfies ReadonlyArray<keyof DashboardSystemRow>;
 
 function pickDashboardSystemFields(system: DashboardSystemRow) {

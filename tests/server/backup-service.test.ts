@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase, openExistingDatabase } from "../../server/db";
-import { credentials, dashboardGroups, schedules, settings, systems, users } from "../../server/db/schema";
+import { apiTokens, credentials, dashboardGroups, homeAssistantDevices, mqttBrokers, mqttCleanups, notifications, schedules, telegramLinks, settings, systems, users } from "../../server/db/schema";
 import { CredentialEncryptor, getEncryptor, initEncryptor } from "../../server/security";
 import {
   BackupError,
@@ -22,6 +22,10 @@ import {
   stagePendingRestore,
   writeTar,
 } from "../../server/services/backup-service";
+import { getMqttBroker } from "../../server/services/mqtt/brokers";
+import { getHomeAssistantDevice } from "../../server/services/mqtt/home-assistant";
+import { listTelegramLinks } from "../../server/services/telegram/links";
+import { getTelegramBotSettings } from "../../server/services/telegram/settings";
 import { RESTORE_PARTS } from "../../shared/backup";
 import { parseCliArgs } from "../../server/cli/args";
 import { backupCommand, restoreCommand } from "../../server/cli/backup-commands";
@@ -182,6 +186,41 @@ describe("backups", () => {
     expect(JSON.parse(nightly.systemIds!)).toEqual([newWebId]);
   });
 
+  test("links kept schedules and Telegram connections to the restored systems", async () => {
+    addSystem("other");
+    const webInBackup = addSystem("web-01");
+    const backup = await createBackupArchive(PASSWORD);
+    getDb().delete(systems).run();
+    getDb().run("DELETE FROM sqlite_sequence");
+    const webId = addSystem("web-01");
+    const goneId = addSystem("gone");
+    // The backup has other machines with these IDs.
+    expect([webId, goneId]).toEqual([webInBackup - 1, webInBackup]);
+    addSchedule("Nightly", [webId, goneId]);
+    getDb().insert(telegramLinks)
+      .values({ userId: addUser("admin"), telegramUserId: "55", systemIds: JSON.stringify([goneId, webId]) }).run();
+
+    restore(backup.data, ["systems"]);
+    expect(getDb().select().from(schedules).where(eq(schedules.name, "Nightly")).get()!.systemIds).toBe(JSON.stringify([webInBackup]));
+    expect(listTelegramLinks()[0].systemIds).toBe(JSON.stringify([webInBackup]));
+  });
+
+  test("does not guess which system is meant when several look the same", async () => {
+    const same = { hostname: "host.invalid" };
+    const root = addSystem("twin", { ...same, username: "root" });
+    const ops = addSystem("twin", { ...same, username: "ops" });
+    const jumpA = addSystem("jump", { ...same, port: 2222 });
+    const jumpB = addSystem("jump", { ...same, port: 2222, proxyJumpSystemId: root });
+    addSchedule("Root", [root, jumpA]);
+    addSchedule("Ops", [ops, jumpB]);
+    const backup = await createBackupArchive(PASSWORD);
+    const listOf = (name: string) => getDb().select().from(schedules).where(eq(schedules.name, name)).get()!.systemIds;
+    for (const part of ["schedules", "systems"]) {
+      restore(backup.data, [part]);
+      expect([listOf("Root"), listOf("Ops")]).toEqual([`[${root}]`, `[${ops}]`]);
+    }
+  });
+
   test("encrypts the secrets again with the key of the instance that restores", async () => {
     getDb().update(settings).set({ value: getEncryptor().encrypt("oidc-secret") })
       .where(eq(settings.key, "oidc_client_secret")).run();
@@ -217,6 +256,181 @@ describe("backups", () => {
 
     expect(getDb().select().from(users).get()!.sessionVersion).toBeGreaterThan(7);
   });
+
+  describe("Telegram", () => {
+    const BOT_TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXyz_12345";
+    const chatConfig = () => JSON.parse(getDb().select().from(notifications).get()!.config);
+
+    /** Turns the setup into one of an earlier version: a bot per channel, with an API token for its commands. */
+    function addOldTelegramSetup(userId: number, systemIds: number[]): void {
+      const token = "ludash_command_token";
+      getDb().run("DROP TABLE telegram_links");
+      getDb().run("DROP TABLE telegram_bot");
+      const commandApiTokenId = getDb().insert(apiTokens).values({
+        userId,
+        name: "Telegram bot: Ops",
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        permissions: '["updates:check"]',
+      }).returning().get().id;
+      getDb().insert(notifications).values({
+        name: "Ops",
+        type: "telegram",
+        enabled: 1,
+        notifyOn: '["updates"]',
+        systemIds: JSON.stringify(systemIds),
+        config: JSON.stringify({
+          telegramBotToken: getEncryptor().encrypt(BOT_TOKEN),
+          chatId: "55",
+          chatBindingStatus: "bound",
+          commandsEnabled: true,
+          commandApiTokenEncrypted: getEncryptor().encrypt(token),
+          commandApiTokenId,
+        }),
+      }).run();
+    }
+
+    test("moves the setup of an earlier version when its backup is restored", async () => {
+      const systemId = addSystem("web-01");
+      addOldTelegramSetup(addUser("admin"), [systemId]);
+      const backup = await createBackupArchive(PASSWORD);
+
+      expect(restore(backup.data).status).toBe("restored");
+      expect(getTelegramBotSettings()).toMatchObject({ botToken: BOT_TOKEN, commandsEnabled: true });
+      expect(chatConfig()).toEqual({ chatId: "55" });
+      expect(listTelegramLinks()).toEqual([expect.objectContaining({ telegramUserId: "55", systemIds: `[${systemId}]` })]);
+      expect(getDb().select().from(apiTokens).all()).toEqual([]);
+    });
+
+    test.each([["notifications", 0], ["users", 1]] as const)("restores only the %s of an earlier version", async (part, links) => {
+      const systemId = addSystem("web-01");
+      addOldTelegramSetup(addUser("admin"), [systemId]);
+      const backup = await createBackupArchive(PASSWORD);
+      closeDatabase();
+      dbPath = join(tempDir, "other.db");
+      initDatabase(dbPath);
+      addUser("admin");
+      addSystem("other");
+      addSystem("web-01");
+
+      expect(restore(backup.data, [part]).status).toBe("restored");
+      expect(getTelegramBotSettings().botToken).toBe(part === "notifications" ? BOT_TOKEN : null);
+      expect(listTelegramLinks()).toHaveLength(links);
+      if (part === "notifications") expect(chatConfig()).toEqual({ chatId: "55" });
+    });
+  });
+
+  test.each([[[...RESTORE_PARTS]], [["notifications"]]])("moves the MQTT setup of an earlier version when restoring %j", async (parts) => {
+    const systemId = addSystem("web-01");
+    getDb().run("DROP TABLE home_assistant_devices");
+    getDb().run("DROP TABLE mqtt_brokers");
+    getDb().insert(notifications).values({
+      id: 7,
+      name: "HA",
+      type: "mqtt",
+      notifyOn: '["updates"]',
+      systemIds: `[${systemId}]`,
+      config: JSON.stringify({
+        brokerUrl: "mqtt://broker.example.com",
+        password: getEncryptor().encrypt("broker-secret"),
+        topic: "ludash/events",
+        homeAssistantEnabled: true,
+      }),
+    }).run();
+    const backup = await createBackupArchive(PASSWORD);
+    expect(stagePendingRestore(backup.data, PASSWORD, dbPath).summary.counts)
+      .toMatchObject({ notifications: 1, homeAssistant: true });
+    closeDatabase();
+    dbPath = join(tempDir, "other.db");
+    initEncryptor(randomBytes(32).toString("base64"));
+    initDatabase(dbPath);
+    addSystem("other");
+    const currentId = addSystem("web-01");
+
+    expect(restore(backup.data, parts).status).toBe("restored");
+    const broker = getMqttBroker()!;
+    expect(getEncryptor().decrypt(broker.encryptedPassword!)).toBe("broker-secret");
+    expect(getHomeAssistantDevice()).toMatchObject({
+      id: 7,
+      brokerId: broker.id,
+      systemIds: `[${parts.length === 1 ? currentId : systemId}]`,
+    });
+    expect(JSON.parse(getDb().select().from(notifications).get()!.config))
+      .toEqual({ topic: "ludash/events", retainEvents: false });
+  });
+
+  test.each([["notifications", 1], ["systems", 0]] as const)(
+    "restoring %s of an earlier version removes the Home Assistant setups that are left out",
+    async (part, expected) => {
+      const now = new Date().toISOString();
+      const connection = { url: "mqtt://broker.example.com", keepaliveSeconds: 60, connectTimeoutMs: 10_000, qos: 1 };
+      // Says what was on the broker when the backup was taken.
+      getDb().insert(mqttCleanups).values({ ...connection, deviceId: 3, topics: '["ludash/old"]', createdAt: now }).run();
+      for (const id of [7, 8]) {
+        getDb().insert(notifications).values({
+          id,
+          name: `HA ${id}`,
+          type: "mqtt",
+          notifyOn: '["updates","appUpdates"]',
+          config: JSON.stringify({
+            brokerUrl: connection.url,
+            password: getEncryptor().encrypt("broker-secret"),
+            homeAssistantEnabled: true,
+            publishEvents: false,
+          }),
+        }).run();
+      }
+      const backup = await createBackupArchive(PASSWORD);
+      closeDatabase();
+      dbPath = join(tempDir, "other.db");
+      initEncryptor(randomBytes(32).toString("base64"));
+      initDatabase(dbPath);
+      getDb().insert(mqttCleanups).values({ ...connection, deviceId: 4, topics: '["ludash/current"]', createdAt: now }).run();
+
+      expect(restore(backup.data, [part]).status).toBe("restored");
+      expect(getHomeAssistantDevice()?.id).toBe(expected ? 7 : undefined);
+      const [current, ...added] = getDb().select().from(mqttCleanups).all();
+      expect(current).toMatchObject({ deviceId: 4, topics: '["ludash/current"]' });
+      expect(added).toHaveLength(expected);
+      if (expected) {
+        expect(added[0]).toMatchObject({ ...connection, deviceId: 8 });
+        expect(JSON.parse(added[0].topics)).toContain("homeassistant/update/ludash_8_app_update/config");
+        expect(getEncryptor().decrypt(added[0].encryptedPassword!)).toBe("broker-secret");
+      }
+    },
+  );
+
+  test.each([
+    ["notifications", '["ludash/a"]', 1],
+    ["notifications", "[]", 0],
+    ["notifications", null, 0],
+    ["systems", '["ludash/a"]', 0],
+  ] as const)(
+    "restoring %s remembers what a replaced Home Assistant setup left on its broker: %j",
+    async (part, publishedTopics, expected) => {
+      const backup = await createBackupArchive(PASSWORD);
+      const encryptedPassword = getEncryptor().encrypt("broker-secret");
+      const broker = getDb().insert(mqttBrokers)
+        .values({ url: "mqtt://broker.example.com", username: "ops", encryptedPassword }).returning().get();
+      getDb().insert(homeAssistantDevices).values({
+        brokerId: broker.id,
+        name: "HA",
+        discoveryPrefix: "homeassistant",
+        baseTopic: "ludash",
+        payloadInstall: "install",
+        publishedTopics,
+      }).run();
+
+      expect(restore(backup.data, [part]).status).toBe("restored");
+      const cleanups = getDb().select().from(mqttCleanups).all();
+      expect(cleanups).toHaveLength(expected);
+      expect(getHomeAssistantDevice() === undefined).toBe(part === "notifications");
+      if (expected) {
+        expect(cleanups[0]).toMatchObject({
+          deviceId: 1, url: broker.url, username: "ops", encryptedPassword, qos: 1, topics: '["ludash/a"]',
+        });
+      }
+    },
+  );
 
   test("checks the backup when it is uploaded, and waits for the parts to be chosen", async () => {
     const backup = await createBackupArchive(PASSWORD);
@@ -313,7 +527,6 @@ describe("backups", () => {
         force: false,
         parts: [...RESTORE_PARTS],
         password: PASSWORD,
-        encryptor: getEncryptor(),
         port: 3001,
       };
       const running = capture();
@@ -337,7 +550,6 @@ describe("backups", () => {
         force: false,
         parts: [...RESTORE_PARTS],
         password: "not the password",
-        encryptor: getEncryptor(),
         port: 3001,
       };
       expect(await restoreCommand(options, result.io, async () => false)).toBe(1);

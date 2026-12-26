@@ -1,6 +1,6 @@
 import { and, asc, count, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { apiTokens, userPreferences, users, webauthnCredentials } from "../db/schema";
+import { apiTokens, telegramLinks, userPreferences, users, webauthnCredentials } from "../db/schema";
 import { isOidcAutoLinkEnabled } from "../auth/auth-config";
 import { getConfiguredIssuer } from "../auth/oidc";
 import { isLinkedAccount, isOidcOnlyAccount } from "../auth/password";
@@ -79,6 +79,8 @@ export interface UserSummary {
   passkeyCount: number;
   /** The SSO identity of a local account that can use both sign-in methods. */
   oidcLink: OidcLinkSummary | null;
+  /** Telegram accounts that can send commands to the bot as this user. */
+  telegramAccounts: string[];
   createdAt: string;
   current: boolean;
 }
@@ -144,6 +146,14 @@ export function summarizeUser(user: ManagedUser, currentUserId: number): UserSum
     totpEnabled: user.totpEnabled === 1 && !!user.totpSecret,
     passkeyCount,
     oidcLink: summarizeOidcLink(user),
+    telegramAccounts: getDb()
+      .select({ id: telegramLinks.telegramUserId, name: telegramLinks.name, username: telegramLinks.username })
+      .from(telegramLinks)
+      .where(eq(telegramLinks.userId, user.id))
+      .orderBy(asc(telegramLinks.id))
+      .all()
+      // People choose their name freely, so the unique username is shown too.
+      .map(({ id, name, username }) => username ? `${name || id} (@${username})` : name || id),
     createdAt: user.createdAt,
     current: user.id === currentUserId,
   };
@@ -237,8 +247,17 @@ export function updateUserAccess(
     .run();
 }
 
+/**
+ * Disconnects the user's Telegram accounts. Also done when the credentials change, because
+ * someone who knew the old ones could have connected their own Telegram account.
+ */
+export function deleteUserTelegramLinks(userId: number): number {
+  return getDb().delete(telegramLinks).where(eq(telegramLinks.userId, userId)).run().changes;
+}
+
 /** Sets a password chosen by an administrator and ends the account's sessions. */
 export function resetUserPassword(id: number, passwordHash: string, changeRequired: boolean): void {
+  deleteUserTelegramLinks(id);
   getDb()
     .update(users)
     .set({
@@ -254,6 +273,7 @@ export function resetUserPassword(id: number, passwordHash: string, changeRequir
 export function resetUserSecondFactors(id: number): void {
   getDb().transaction((tx) => {
     tx.delete(webauthnCredentials).where(eq(webauthnCredentials.userId, id)).run();
+    deleteUserTelegramLinks(id);
     tx.update(users)
       .set({
         totpSecret: null,
@@ -266,7 +286,7 @@ export function resetUserSecondFactors(id: number): void {
   });
 }
 
-/** Passkeys, API tokens and preferences go with the account (ON DELETE CASCADE). */
+/** Passkeys, API tokens, Telegram connections and preferences go with the account (ON DELETE CASCADE). */
 export function deleteUser(id: number): void {
   getDb().delete(users).where(eq(users.id, id)).run();
 }
@@ -305,7 +325,7 @@ export function countUserApiTokens(userId: number, roleSource?: "oidc"): number 
 
 /**
  * Links an SSO identity to a local account. If the identity already has a separate
- * SSO-only account, that account is merged: its API tokens move over and stay
+ * SSO-only account, that account is merged: its API tokens and Telegram connections move over and stay
  * limited by the SSO role, so they keep exactly the access they had. A link the
  * owner verified ends the account's other sessions; one matched by username does
  * not, because that sign-in must have no effect on local sessions.
@@ -331,6 +351,10 @@ export function linkOidcIdentity(
       tx.update(apiTokens)
         .set({ userId: target.id, roleSource: "oidc" })
         .where(eq(apiTokens.userId, owner.id))
+        .run();
+      tx.update(telegramLinks)
+        .set({ userId: target.id, roleSource: "oidc" })
+        .where(eq(telegramLinks.userId, owner.id))
         .run();
       tx.delete(users).where(eq(users.id, owner.id)).run();
     }
@@ -387,6 +411,10 @@ export function unlinkOidcIdentity(userId: number): boolean {
       tx.update(apiTokens).set({ permissions: "[]" }).where(ssoTokens).run();
     }
     tx.update(apiTokens).set({ roleSource: "local" }).where(ssoTokens).run();
+    // Telegram accounts were connected with the SSO sign-in this removes.
+    tx.delete(telegramLinks)
+      .where(and(eq(telegramLinks.userId, userId), eq(telegramLinks.roleSource, "oidc")))
+      .run();
     tx.update(users)
       .set({
         authProvider: "password",

@@ -351,6 +351,10 @@ export function SystemForm({
     }
 
     setTestResult(null);
+    // The server stores approved keys, for this system or a jump host, and turns needrestart
+    // off before it answers. An answer that is late, fails or asks for another approval changes
+    // nothing about that, so saving must not turn it back on.
+    if (extra?.approvedHostKeys?.length) setHostKeyTrustChanged(true);
     testConnection.mutate(
       {
         hostname,
@@ -387,8 +391,6 @@ export function SystemForm({
             setValidatedConfigToken(data.validatedConfigToken);
           }
           if (extra?.approvedHostKeys?.length) {
-            // Approving a key for this system or a jump host turned needrestart off.
-            setHostKeyTrustChanged(true);
             const targetApproval = extra.approvedHostKeys.find(
               (approval) => approval.role === "target"
             );
@@ -441,8 +443,8 @@ export function SystemForm({
   const needsHostKeyApproval =
     hostKeyVerificationEnabled &&
     (hostKeyStatus === "needs_approval" || !approvedHostKey);
-  const approvalFlowActive =
-    hostKeyVerificationEnabled && (hasPendingHostKeyReview || needsHostKeyApproval);
+  // A jump host can need approval even if this system does not verify its own key.
+  const approvalFlowActive = hasPendingHostKeyReview || needsHostKeyApproval;
   const showHostKeyFetchAction =
     hostKeyVerificationEnabled && !hasPendingHostKeyReview && needsHostKeyApproval;
   const hostKeyFetchActionLabel = t("components.systemForm.reviewKey");
@@ -602,7 +604,7 @@ export function SystemForm({
           </div>
         )}
 
-        {hostKeyVerificationEnabled && (
+        {(hostKeyVerificationEnabled || hasPendingHostKeyReview) && (
           <div className="rounded-lg border border-border p-3 space-y-3">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
@@ -614,7 +616,7 @@ export function SystemForm({
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2 sm:shrink-0">
-                {storedHostKeyNeedsAttention ? (
+                {storedHostKeyNeedsAttention || hasPendingHostKeyReview ? (
                   <Badge variant="warning" small>{getHostKeyStatusBadgeLabel("needs_approval")}</Badge>
                 ) : approvedHostKey ? (
                   <Badge variant="success" small>{getHostKeyStatusBadgeLabel("verified")}</Badge>

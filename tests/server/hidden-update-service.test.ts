@@ -14,6 +14,7 @@ import {
   reconcileCachedKeptBackAutoHide,
   createHiddenUpdate,
   getVisibleCachedUpdates,
+  getVisibleUpdateSummaries,
   getVisibleUpdateSummary,
   listActiveHiddenUpdates,
   syncHiddenUpdatesForCheck,
@@ -80,6 +81,32 @@ describe("hidden update service", () => {
     expect(visible.map((update) => update.packageName)).toEqual(["curl"]);
     expect(summary).toEqual({ updateCount: 1, securityCount: 0, keptBackCount: 0 });
     expect(listActiveHiddenUpdates(systemId)).toHaveLength(1);
+  });
+
+  test("keeps a container update hidden by its image ID when the version shown for it changes", () => {
+    const systemId = createSystem();
+    const update = {
+      pkgManager: "docker", packageName: "web", currentVersion: "ba9876543210", currentVersionLabel: "1.0", newVersion: "0123456789ab",
+      architecture: null, repository: "acme/web:latest", isSecurity: false, isKeptBack: false,
+    };
+    getDb().insert(updateCache).values({ ...update, systemId, newVersionLabel: "1.1", isSecurity: 0, isKeptBack: 0 }).run();
+    expect(createHiddenUpdate(systemId, update)).toMatchObject({
+      newVersion: "0123456789ab", currentVersionLabel: "1.0", newVersionLabel: "1.1",
+    });
+
+    syncHiddenUpdatesForCheck(systemId, [{ ...update, newVersionLabel: "sha256:ba9876543210" }], ["docker"]);
+    expect(listActiveHiddenUpdates(systemId)).toMatchObject([{ newVersionLabel: "sha256:ba9876543210" }]);
+    expect(getVisibleCachedUpdates(systemId)).toEqual([]);
+  });
+
+  test("counts updates per package manager, whatever a custom one is named", () => {
+    const systemId = createSystem();
+    getDb().insert(updateCache).values([["apt", "curl"], ["constructor", "a"], ["constructor", "b"]].map(
+      ([pkgManager, packageName]) => ({ systemId, pkgManager, packageName, newVersion: "2" }),
+    )).run();
+
+    const counts = getVisibleUpdateSummaries([systemId]).get(systemId)!.updateCountsByManager;
+    expect(Object.entries(counts)).toEqual([["apt", 1], ["constructor", 2]]);
   });
 
   test("marks hidden updates inactive when the exact version disappears and reactivates them if it returns", () => {

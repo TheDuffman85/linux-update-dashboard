@@ -18,6 +18,13 @@ import {
   serializePackageManagerConfigs,
   type CustomPackageManagerConfigDefinition,
 } from "../package-manager-configs";
+import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
+import {
+  countServicesNeedingRestart,
+  parseServiceRestartInfo,
+  parseServiceRestartSkipPatterns,
+  resolveServiceSkipPatterns,
+} from "../../shared/service-restart";
 
 type SqliteClient = BetterSqlite3.Database;
 
@@ -187,6 +194,7 @@ const HIDDEN_UPDATE_HIDE_REASON_MIGRATION_KEY =
   "hidden_update_hide_reason_migrated";
 const BUILTIN_DEB_GET_MIGRATION_KEY = "builtin_deb_get_name_migrated";
 const KNOWN_PINS_MIGRATION_KEY = "known_pins_migrated";
+const KNOWN_BUILTIN_MANAGERS_KEY = "known_builtin_package_managers";
 const OIDC_END_SESSION_DEFAULT_MIGRATION_KEY =
   "oidc_end_session_default_migrated";
 const MAX_SCHEDULE_NAME_LENGTH = 100;
@@ -388,6 +396,8 @@ export function initDatabase(
     package_name TEXT NOT NULL,
     current_version TEXT,
     new_version TEXT NOT NULL,
+    current_version_label TEXT,
+    new_version_label TEXT,
     architecture TEXT,
     repository TEXT,
     is_security INTEGER NOT NULL DEFAULT 0,
@@ -395,6 +405,8 @@ export function initDatabase(
     cached_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, pkg_manager, package_name)
   )`);
+  addColumnIfMissing("update_cache", "current_version_label", "TEXT");
+  addColumnIfMissing("update_cache", "new_version_label", "TEXT");
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS installed_package_cache (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -417,6 +429,8 @@ export function initDatabase(
     package_name TEXT NOT NULL,
     current_version TEXT,
     new_version TEXT NOT NULL,
+    current_version_label TEXT,
+    new_version_label TEXT,
     architecture TEXT,
     repository TEXT,
     is_security INTEGER NOT NULL DEFAULT 0,
@@ -429,6 +443,8 @@ export function initDatabase(
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(system_id, pkg_manager, package_name, new_version)
   )`);
+  addColumnIfMissing("hidden_updates", "current_version_label", "TEXT");
+  addColumnIfMissing("hidden_updates", "new_version_label", "TEXT");
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS known_pins (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -573,6 +589,81 @@ export function initDatabase(
     expires_at TEXT,
     last_used_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS telegram_bot (
+    id INTEGER PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    encrypted_token TEXT,
+    username TEXT,
+    commands_enabled INTEGER NOT NULL DEFAULT 0,
+    upgrades_enabled INTEGER NOT NULL DEFAULT 0,
+    access_days INTEGER,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  addColumnIfMissing("telegram_bot", "enabled", "INTEGER NOT NULL DEFAULT 1");
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS telegram_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    telegram_user_id TEXT NOT NULL UNIQUE,
+    name TEXT,
+    username TEXT,
+    role_source TEXT NOT NULL DEFAULT 'local',
+    permissions TEXT NOT NULL DEFAULT '[]',
+    system_ids TEXT,
+    migrated INTEGER NOT NULL DEFAULT 0,
+    linked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_active_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS mqtt_brokers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    url TEXT NOT NULL,
+    username TEXT,
+    encrypted_password TEXT,
+    client_id TEXT,
+    keepalive_seconds INTEGER NOT NULL DEFAULT 60,
+    connect_timeout_ms INTEGER NOT NULL DEFAULT 10000,
+    qos INTEGER NOT NULL DEFAULT 1
+  )`);
+  addColumnIfMissing("mqtt_brokers", "enabled", "INTEGER NOT NULL DEFAULT 1");
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS home_assistant_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    broker_id INTEGER NOT NULL REFERENCES mqtt_brokers(id),
+    name TEXT NOT NULL,
+    channel_name TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    discovery_enabled INTEGER NOT NULL DEFAULT 1,
+    discovery_prefix TEXT NOT NULL,
+    base_topic TEXT NOT NULL,
+    publish_app INTEGER NOT NULL DEFAULT 1,
+    system_ids TEXT,
+    publish_packages INTEGER NOT NULL DEFAULT 1,
+    publish_connection_details INTEGER NOT NULL DEFAULT 0,
+    commands_enabled INTEGER NOT NULL DEFAULT 0,
+    payload_install TEXT NOT NULL,
+    published_topics TEXT
+  )`);
+  // Before, systems were only published for Home Assistant.
+  if (addColumnIfMissing("home_assistant_devices", "discovery_enabled", "INTEGER NOT NULL DEFAULT 1")) {
+    _db.run(sql`UPDATE home_assistant_devices SET discovery_enabled = enabled`);
+  }
+
+  _db.run(sql`CREATE TABLE IF NOT EXISTS mqtt_cleanups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    username TEXT,
+    encrypted_password TEXT,
+    client_id TEXT,
+    keepalive_seconds INTEGER NOT NULL,
+    connect_timeout_ms INTEGER NOT NULL,
+    qos INTEGER NOT NULL,
+    topics TEXT NOT NULL,
+    created_at TEXT NOT NULL
   )`);
 
   _db.run(sql`CREATE TABLE IF NOT EXISTS custom_package_managers (
@@ -1008,8 +1099,11 @@ export function initDatabase(
   addColumnIfMissing("upgrade_batch_items", "all_systems", "INTEGER NOT NULL DEFAULT 0");
   // Single updates can be left out of a system's upgrade in a batch.
   addColumnIfMissing("upgrade_batch_items", "excluded_packages", "TEXT");
+  // A system's upgrade in a batch can be limited to one package manager.
+  addColumnIfMissing("upgrade_batch_items", "only_pkg_manager", "TEXT");
   // An upgrade that a restart interrupted keeps the failures and warnings from before it.
   addColumnIfMissing("upgrade_batch_items", "upgrade_progress", "TEXT");
+  addColumnIfMissing("upgrade_batch_items", "remote_route", "TEXT");
   // A batch can run a full upgrade instead of the normal one.
   addColumnIfMissing("upgrade_batches", "operation", "TEXT NOT NULL DEFAULT 'upgrade_all'");
   // Groups can be marked with a color on the dashboard.
@@ -1028,10 +1122,16 @@ export function initDatabase(
   addColumnIfMissing("systems", "service_restart_warning_dismissed", "TEXT");
   // Read-only systems are only checked: nothing that changes the host runs on them.
   addColumnIfMissing("systems", "read_only", "INTEGER NOT NULL DEFAULT 0");
-  // Set when a detection script changed, so the next check detects package managers again.
+  // Set when a detection script changed or a release added a built-in package manager,
+  // so the next check detects package managers again.
   addColumnIfMissing("systems", "pkg_managers_detection_stale", "INTEGER NOT NULL DEFAULT 0");
 
   addColumnIfMissing("systems", "pkg_managers_detection_version", "TEXT");
+  // Set when the SSH target changed after the managers were found. A detection already
+  // pending when this column arrives may be due to such a change.
+  if (addColumnIfMissing("systems", "pkg_managers_from_old_target", "INTEGER NOT NULL DEFAULT 0")) {
+    _db.run(sql`UPDATE systems SET pkg_managers_from_old_target = 1 WHERE pkg_managers_detection_stale = 1`);
+  }
 
   // Cleanup: if the dashboard restarted mid-operation, SSH-safe maintenance is
   // expected to continue remotely and should show a warning instead of failure.
@@ -1081,6 +1181,7 @@ export function initDatabase(
   migrateCustomManagerName("pkg", "builtin_pkg_name_migrated");
   migrateCustomManagerName("docker", "builtin_docker_name_migrated");
   migrateCustomManagerName("podman", "builtin_podman_name_migrated");
+  redetectForNewBuiltinManagers();
   migrateCustomPackageManagerConfigKeys();
   migrateLegacyAptAutoHideIntoPackageManagerConfigs();
   migrateHiddenUpdateHideReasons();
@@ -1091,6 +1192,7 @@ export function initDatabase(
   migrateLegacyEmailNotificationConfigs(_db);
   migrateLegacyCredentials(_db);
   _db.transaction((tx) => syncSystemCredentialUsernames(tx));
+  recountServiceRestarts(_db);
 
   migrateOidcUnmatchedRole(_db);
   migrateOidcEndSessionDefault(_db);
@@ -1115,6 +1217,30 @@ export function initDatabase(
   migrateNotificationUpdateDedupeState(_db);
 
   return _db;
+}
+
+/**
+ * Counts the stored service-restart scans again on every start. What counts can
+ * change with a release, and a restored backup may come from an older one; the
+ * system page counts for itself, so an old number would contradict it.
+ */
+function recountServiceRestarts(db: BetterSQLite3Database<typeof schema>): void {
+  const rows = db.select({
+    id: schema.systems.id,
+    info: schema.systems.serviceRestartInfo,
+    skipPatterns: schema.systems.serviceRestartSkipPatterns,
+    count: schema.systems.serviceRestartCount,
+  }).from(schema.systems).all();
+  for (const row of rows) {
+    const info = parseServiceRestartInfo(row.info);
+    if (!info) continue;
+    const count = countServicesNeedingRestart(
+      info,
+      resolveServiceSkipPatterns(parseServiceRestartSkipPatterns(row.skipPatterns)),
+    );
+    if (count === row.count) continue;
+    db.update(schema.systems).set({ serviceRestartCount: count }).where(eq(schema.systems.id, row.id)).run();
+  }
 }
 
 /**
@@ -1539,6 +1665,39 @@ function migrateCustomManagerName(from: string, migrationKey: string): void {
       );
     }
     markMigrated.run(migrationKey, `Renamed custom ${from} package manager to ${to}`);
+  })();
+}
+
+// Systems with known package managers are not detected again on their own, so they would
+// never get a manager that a new release supports. Runs on every start and compares with
+// the built-in managers of the last one; databases from before this list have none.
+function redetectForNewBuiltinManagers(): void {
+  if (!_sqlite) return;
+  const sqlite = _sqlite;
+  const stored = sqlite
+    .prepare("SELECT value FROM settings WHERE key = ?")
+    .get(KNOWN_BUILTIN_MANAGERS_KEY) as { value: string } | undefined;
+  const current = JSON.stringify(BUILTIN_PACKAGE_MANAGERS);
+  if (stored?.value === current) return;
+
+  let known: unknown = null;
+  try {
+    known = JSON.parse(stored?.value ?? "null");
+  } catch {
+    // An unreadable list counts as none.
+  }
+  const hasNew = BUILTIN_PACKAGE_MANAGERS.some((name) => !Array.isArray(known) || !known.includes(name));
+
+  sqlite.transaction(() => {
+    if (hasNew) {
+      sqlite.exec(`UPDATE systems SET
+        pkg_managers_detection_stale = 1,
+        pkg_managers_detection_version = lower(hex(randomblob(16)))`);
+    }
+    sqlite
+      .prepare(`INSERT INTO settings (key, value, description) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .run(KNOWN_BUILTIN_MANAGERS_KEY, current, "Built-in package managers that systems were checked for");
   })();
 }
 
@@ -2260,6 +2419,7 @@ export function syncSystemCredentialUsernames(
       reboot_dismissed_boot_id = NULL,
       reboot_dismissed_uptime_seconds = NULL,
       reboot_dismissed_at = NULL,
+      pkg_managers_from_old_target = 1,
       pkg_managers_detection_stale = 1,
       pkg_managers_detection_version = lower(hex(randomblob(16)))
     WHERE id IN (SELECT id FROM affected)

@@ -18,6 +18,7 @@ import { getScriptById } from "./script-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import type { PersistentCommandInfo } from "../ssh/connection";
 import { logger } from "../logger";
+import { getManagerCount } from "../../shared/manager-counts";
 import { cleanSystemOutput } from "./output-masking";
 import { withHeldSystemSecrets } from "./secret-registry";
 
@@ -29,6 +30,8 @@ interface BatchItemInput {
   defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
   /** Available updates of the system that this run leaves out. */
   excludedPackages?: ExcludedPackage[];
+  /** Upgrades only the packages of this manager. */
+  pkgManager?: string;
 }
 
 interface CreateUpgradeBatchOptions {
@@ -90,6 +93,13 @@ function getSystemUpdateCounts(systemIds: number[], scheduled: boolean): Map<num
   );
 }
 
+/** How many updates an item covers, without those it leaves out one by one. */
+function countItemUpdates({ systemId, pkgManager }: BatchItemInput, updateCounts: Map<number, number>): number {
+  if (!pkgManager) return updateCounts.get(systemId) ?? 0;
+  const summary = hiddenUpdateService.getVisibleUpdateSummaries([systemId]).get(systemId);
+  return getManagerCount(summary?.updateCountsByManager, pkgManager);
+}
+
 function validateBatchItems(
   items: BatchItemInput[],
   scheduled: boolean,
@@ -136,12 +146,17 @@ function validateBatchItems(
     ) {
       throw new Error("defaultUpgradeModeOverride must be 'standard' or 'aggressive'");
     }
-    updateService.validateExcludedPackages(item.systemId, { ...item, operation });
+    if (item.pkgManager && countItemUpdates(item, updateCounts) === 0) {
+      const name = systemService.getSystem(item.systemId)?.name ?? `System ${item.systemId}`;
+      throw new Error(`${name}: no ${item.pkgManager} updates are left to upgrade`);
+    }
+    updateService.validateExcludedPackages(item.systemId, { ...item, onlyPkgManager: item.pkgManager, operation });
     seen.add(item.systemId);
     normalized.push({
       systemId: item.systemId,
       defaultUpgradeModeOverride: item.defaultUpgradeModeOverride,
       excludedPackages: item.excludedPackages?.length ? item.excludedPackages : undefined,
+      pkgManager: item.pkgManager || undefined,
     });
   }
   return normalized;
@@ -252,13 +267,14 @@ export function createUpgradeBatch(items: BatchItemInput[], options?: CreateUpgr
         operation,
         defaultUpgradeModeOverride: item.defaultUpgradeModeOverride,
         excludedPackages: item.excludedPackages,
+        onlyPkgManager: item.pkgManager,
       });
       const historyId = insertQueuedHistory({
         systemId: item.systemId,
         operation,
         pkgManager: snapshot.pkgManager,
         command: snapshot.command,
-        packageCount: updateCounts.get(item.systemId) ?? 0,
+        packageCount: countItemUpdates(item, updateCounts),
       });
       db.insert(upgradeBatchItems)
         .values({
@@ -274,6 +290,7 @@ export function createUpgradeBatch(items: BatchItemInput[], options?: CreateUpgr
           systemSortOrder: system.updatePriority ?? 1,
           defaultUpgradeModeOverride: item.defaultUpgradeModeOverride ?? null,
           excludedPackages: item.excludedPackages ? JSON.stringify(item.excludedPackages) : null,
+          onlyPkgManager: item.pkgManager ?? null,
           status: "queued",
           command: snapshot.command,
           pkgManager: snapshot.pkgManager,
@@ -737,6 +754,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             logFile: item.remoteLogFile,
             exitFile: item.remoteExitFile,
             scriptFile: item.remoteScriptFile ?? undefined,
+            route: item.remoteRoute ?? undefined,
           } satisfies PersistentCommandInfo,
           progress: item.upgradeProgress
             ? (JSON.parse(item.upgradeProgress) as updateService.UpgradeProgress)
@@ -754,6 +772,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
           ? item.defaultUpgradeModeOverride
           : undefined,
       excludedPackages: item.excludedPackages ? JSON.parse(item.excludedPackages) : undefined,
+      onlyPkgManager: item.onlyPkgManager ?? undefined,
       queuedHistoryId: resume ? undefined : item.historyId ?? undefined,
       resume,
       // An upgrade that was already running means its pre-upgrade script is done.
@@ -772,6 +791,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             remoteLogFile: null,
             remoteExitFile: null,
             remoteScriptFile: null,
+            remoteRoute: null,
             startedAt,
           })
           .where(eq(upgradeBatchItems.id, itemId))
@@ -784,6 +804,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
             remoteLogFile: info.logFile,
             remoteExitFile: info.exitFile,
             remoteScriptFile: info.scriptFile ?? null,
+            remoteRoute: info.route ?? null,
           })
           .where(eq(upgradeBatchItems.id, itemId))
           .run();

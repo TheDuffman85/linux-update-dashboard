@@ -2,6 +2,7 @@ import { createMiddleware } from "hono/factory";
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { isSecureRequest } from "../request-security";
+import { getTelegramRequestAccess } from "../services/telegram/gateway";
 
 const CSRF_COOKIE = "ludash_csrf";
 const CSRF_HEADER = "x-csrf-token";
@@ -46,6 +47,9 @@ export const csrfMiddleware = createMiddleware(async (c, next) => {
   if (c.req.path === BACKCHANNEL_LOGOUT_PATH && c.req.method === "POST") {
     return next();
   }
+
+  // The Telegram bot's own requests come from inside this process, not from a browser.
+  if (getTelegramRequestAccess(c.env)) return next();
 
   let token = ensureToken(c);
   if (!token) {

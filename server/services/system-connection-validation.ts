@@ -16,6 +16,8 @@ export interface SystemConnectionConfig {
   port: number;
   credentialId: number;
   proxyJumpSystemId?: number | null;
+  /** The addresses of the jump hosts when the request came in: a key is only valid for the route it was seen on. */
+  proxyJumpRoute?: string;
   hostKeyVerificationEnabled: boolean;
 }
 

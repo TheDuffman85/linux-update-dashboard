@@ -74,6 +74,8 @@ export interface NotificationProvider {
   mergeConfig(storedConfig: NotificationConfig, incomingConfig: NotificationConfig): NotificationConfig;
   prepareConfigForStorage(config: NotificationConfig): NotificationConfig;
   validateConfig(config: NotificationConfig): string | null;
+  /** Whether the integration it sends through is turned off in Settings, so that nothing is sent. */
+  isTurnedOff?(config: NotificationConfig): boolean;
   send(
     payload: NotificationPayload,
     config: NotificationConfig

@@ -4,7 +4,7 @@ import type { Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { and, eq, gt, lte } from "drizzle-orm";
 import { getDb } from "../db";
-import { revokedSessions, users } from "../db/schema";
+import { revokedSessions, telegramLinks, users } from "../db/schema";
 import { isSecureRequest } from "../request-security";
 import type { UserRole } from "./oidc";
 import { isLinkedAccount } from "./password";
@@ -69,6 +69,18 @@ export function isSessionVersionCurrent(userId: number, sessionVersion: number):
   return user?.sessionVersion === sessionVersion;
 }
 
+/**
+ * Connected Telegram accounts stay active while their user uses the dashboard: this runs
+ * for every sign-in and the daily refresh, for the links that go with this kind of sign-in.
+ */
+function renewTelegramLinks(userId: number, roleSource: "local" | "oidc"): void {
+  getDb()
+    .update(telegramLinks)
+    .set({ lastActiveAt: new Date().toISOString().replace("T", " ").slice(0, 19) })
+    .where(and(eq(telegramLinks.userId, userId), eq(telegramLinks.roleSource, roleSource)))
+    .run();
+}
+
 export async function createSession(
   c: Context,
   userId: number,
@@ -89,6 +101,7 @@ export async function createSession(
     .from(users)
     .where(eq(users.id, userId))
     .get();
+  renewTelegramLinks(userId, authMethod === "oidc" && isLinkedAccount(user) ? "oidc" : "local");
   const sessionVersion = user?.sessionVersion ?? 0;
   const lifetime =
     authMethod === "oidc" ? OIDC_SESSION_LIFETIME : SESSION_LIFETIME;

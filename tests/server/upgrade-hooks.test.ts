@@ -22,7 +22,7 @@ import { createUpgradeBatch, getQueuedOrRunningOperation, runUpgradeBatches } fr
 
 const PRE_MARK = "echo run-pre-script";
 const POST_MARK = "echo run-post-script";
-const PERSISTENT_INFO = { pid: 1, logFile: "/tmp/ludash_log", exitFile: "/tmp/ludash_exit" };
+const PERSISTENT_INFO = { pid: 1, logFile: "/tmp/ludash_log", exitFile: "/tmp/ludash_exit", route: "[[\"host\",22]]" };
 
 type PersistentResult = { stdout: string; stderr: string; exitCode: number; persistentInfo?: typeof PERSISTENT_INFO };
 type Kind = "pre" | "post" | "upgrade";
@@ -890,7 +890,7 @@ describe("pre- and post-upgrade scripts", () => {
       await runUpgradeBatches();
 
       restartAt(state!, harness);
-      expect(batchItems(batchId)[0].remotePid).toBe(PERSISTENT_INFO.pid);
+      expect(batchItems(batchId)[0]).toMatchObject({ remotePid: PERSISTENT_INFO.pid, remoteRoute: PERSISTENT_INFO.route });
       await resumeBatch();
 
       // Only the step after the interrupted one starts, and nothing before it repeats.

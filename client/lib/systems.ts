@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQueries, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
 import type { HostKeyStatus } from "./host-key-status";
@@ -7,6 +7,7 @@ import type { SystemCustomLink } from "./custom-links";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 import type { DashboardGroupColor } from "../../shared/dashboard-group-colors";
 import type { ContainerDetectionWarning } from "../../shared/containers";
+import type { ManagerCounts } from "../../shared/manager-counts";
 
 export interface ActiveOperation {
   type: "check" | "autoremove" | "upgrade_all" | "full_upgrade_all" | "upgrade_package" | "reboot" | "restart_services" | "package_manager_repair" | "post_upgrade" | "group_pre_upgrade" | "group_post_upgrade" | "custom_action";
@@ -115,6 +116,8 @@ export interface System {
   updateCount: number;
   securityCount: number;
   keptBackCount: number;
+  /** The updates per package manager that has any. Only the dashboard's list has it. */
+  updateCountsByManager?: ManagerCounts;
   lastCheck: LastCheckSummary | null;
   cacheAge: string | null;
   cacheTimestamp?: string | null;
@@ -199,6 +202,9 @@ export interface CachedUpdate {
   packageName: string;
   currentVersion: string | null;
   newVersion: string | null;
+  /** Shown instead of the versions, which are image IDs for containers. */
+  currentVersionLabel?: string | null;
+  newVersionLabel?: string | null;
   architecture: string | null;
   repository: string | null;
   isSecurity: number;
@@ -242,6 +248,16 @@ export interface PackageInfo {
   fetchedAt: string;
 }
 
+/** The current version to show. */
+export function shownCurrentVersion(update: Pick<CachedUpdate, "currentVersion" | "currentVersionLabel">): string {
+  return update.currentVersionLabel || update.currentVersion || "";
+}
+
+/** The new version to show. Requests that identify the update need `newVersion` itself. */
+export function shownNewVersion(update: Pick<CachedUpdate, "newVersion" | "newVersionLabel">): string {
+  return update.newVersionLabel || update.newVersion || "";
+}
+
 /** Lookup key for the inventory summary of a package. */
 export function packageSummaryKey(pkgManager: string, packageName: string): string {
   return `${pkgManager}\0${packageName}`;
@@ -265,6 +281,9 @@ export interface HiddenUpdate {
   packageName: string;
   currentVersion: string | null;
   newVersion: string | null;
+  /** Shown instead of the versions, which are image IDs for containers. */
+  currentVersionLabel?: string | null;
+  newVersionLabel?: string | null;
   architecture: string | null;
   repository: string | null;
   isSecurity: number;
@@ -493,10 +512,9 @@ export function isNotFoundError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 
-export function useSystem(id: number, options?: { enabled?: boolean }) {
-  const query = useQuery({
+function systemDetailQuery(id: number) {
+  return queryOptions({
     queryKey: ["system", id],
-    enabled: options?.enabled ?? true,
     queryFn: () => fetchSystemDetail(id),
     // A missing system stays missing: say so at once instead of retrying.
     retry: (failureCount, error) => !isNotFoundError(error) && failureCount < 1,
@@ -505,7 +523,20 @@ export function useSystem(id: number, options?: { enabled?: boolean }) {
       return op ? 3000 : 30_000;
     },
   });
-  return query;
+}
+
+export function useSystem(id: number, options?: { enabled?: boolean }) {
+  return useQuery({ ...systemDetailQuery(id), enabled: options?.enabled ?? true });
+}
+
+/** The available updates of several systems, by system. Those still loading are left out. */
+export function useAvailableUpdates(systemIds: number[]): Map<number, CachedUpdate[]> {
+  return useQueries({
+    queries: systemIds.map(systemDetailQuery),
+    combine: (results) => new Map(results.flatMap(({ data }, index) =>
+      data ? [[systemIds[index], data.updates] as const] : []
+    )),
+  });
 }
 
 /**

@@ -231,6 +231,37 @@ describe("upgrading everything with a custom package manager", () => {
     ]);
   });
 
+  test("runs only the package manager that the upgrade is limited to", async () => {
+    importDockcheck("upgrade_selected");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "apt"]);
+    addUpdates(systemId, ["radarr"]);
+    addUpdates(systemId, ["curl"], "apt");
+
+    expect((await applyUpgradeAll(systemId, { onlyPkgManager: "dockcheck" })).success).toBe(true);
+    expect(commands).toEqual(["dockcheck upgrade radarr"]);
+    expect(getUpgradeHistory(systemId)).toMatchObject([{ pkgManager: "dockcheck", status: "success" }]);
+
+    commands = [];
+    const result = await applyUpgradeAll(systemId, { onlyPkgManager: "snap" });
+    expect(result).toMatchObject({ success: false, output: "No snap updates are left to upgrade" });
+    expect(commands).toEqual([]);
+  });
+
+  test("upgrades a selected package only with the manager that the upgrade is limited to", async () => {
+    importDockcheck("upgrade_selected");
+    const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "apt"]);
+    addUpdates(systemId, ["nginx"]);
+    addUpdates(systemId, ["nginx", "curl"], "apt");
+
+    expect((await applyUpgradePackages(systemId, ["nginx"], { onlyPkgManager: "dockcheck" })).success).toBe(true);
+    expect(commands).toEqual(["dockcheck upgrade nginx"]);
+
+    commands = [];
+    const result = await applyUpgradePackages(systemId, ["curl"], { onlyPkgManager: "dockcheck" });
+    expect(result).toMatchObject({ success: false, output: expect.stringContaining("no longer available: curl") });
+    expect(commands).toEqual([]);
+  });
+
   test("an invalid package name does not stop the system's other managers", async () => {
     importDockcheck("upgrade_selected");
     const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "apt"]);

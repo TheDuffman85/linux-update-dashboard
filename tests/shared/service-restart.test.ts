@@ -61,7 +61,7 @@ describe("service restart helpers", () => {
     expect(listRestartableServices(info(["dbus.service", "nginx.service"]), [])).toHaveLength(2);
   });
 
-  test("counts processes outside a service only on hosts with an unknown init system", () => {
+  test("counts processes outside a service once per name on every init system", () => {
     const otherProcesses = [
       { pid: 900, comm: "askfirst" },
       { pid: 901, comm: "askfirst" },
@@ -72,9 +72,11 @@ describe("service restart helpers", () => {
     expect(countServicesNeedingRestart({ ...info([]), init: "other", otherProcesses }, ["askfirst"])).toBe(2);
     // A program needrestart already reported as a service counts once.
     expect(countServicesNeedingRestart({ ...info(["dnsmasq"]), init: "other", otherProcesses }, [])).toBe(3);
-    expect(countServicesNeedingRestart({ ...info(["nginx.service"]), otherProcesses }, [])).toBe(1);
-    expect(countServicesNeedingRestart({ ...info([]), init: "openrc", otherProcesses }, [])).toBe(0);
-    expect(countServicesNeedingRestart({ ...info(["dnsmasq"]), init: "procd", otherProcesses }, [])).toBe(1);
+    expect(countServicesNeedingRestart({ ...info(["nginx.service"]), otherProcesses }, [])).toBe(4);
+    expect(countServicesNeedingRestart({ ...info([]), otherProcesses: [{ pid: 1, comm: "kvm" }, { pid: 2, comm: "kvm" }] }, resolveServiceSkipPatterns(null))).toBe(1);
+    expect(countServicesNeedingRestart({ ...info([]), otherProcesses: [{ pid: 1, comm: "kvm" }] }, ["kvm"])).toBe(0);
+    expect(countServicesNeedingRestart({ ...info([]), init: "openrc", otherProcesses }, [])).toBe(3);
+    expect(countServicesNeedingRestart({ ...info(["dnsmasq"]), init: "procd", otherProcesses }, [])).toBe(3);
     expect(countServicesNeedingRestart(null, [])).toBe(0);
   });
 

@@ -14,7 +14,7 @@ import * as notificationRuntime from "../services/notification-runtime";
 import * as scriptService from "../services/script-service";
 import { rateLimit } from "../middleware/rate-limit";
 import * as customLinkService from "../services/custom-link-service";
-import { getSSHManager } from "../ssh/connection";
+import { ConnectionSettingsChangedError, getSSHManager } from "../ssh/connection";
 import { validatePackageName } from "../ssh/parsers/types";
 import * as outputStream from "../services/output-stream";
 import { logger } from "../logger";
@@ -128,6 +128,34 @@ function listSystemCredentialIds(system: SystemRow | null | undefined): number[]
   ];
 }
 
+/** The credentials that log in to the jump hosts of a ProxyJump chain. */
+function listProxyJumpCredentialIds(proxyJumpSystemId: number | null | undefined): number[] {
+  return systemService.getProxyJumpChain({ proxyJumpSystemId }).flatMap((hop) => {
+    const credentialId = systemService.getSystem(hop.id)?.credentialId;
+    return credentialId ? [credentialId] : [];
+  });
+}
+
+/**
+ * The credentials that depend on where a system's connection leads, besides its own: those
+ * of the jump hosts it uses, and of the systems behind it that would not notice a change.
+ */
+function listRouteCredentialIds(systemId: number, proxyJumpSystemId: number | null | undefined): number[] {
+  return [
+    ...listProxyJumpCredentialIds(proxyJumpSystemId),
+    ...systemService.listUnverifiedSystemsBehind(systemId).flatMap(listSystemCredentialIds),
+  ];
+}
+
+/** The secrets that `refs` assigns to a setting that did not use them before. */
+function listNewlyAssignedSecretIds(
+  refs: PackageManagerSecretRefs | null | undefined,
+  existing: PackageManagerSecretRefs | null,
+): number[] {
+  return Object.entries(refs ?? {}).flatMap(([manager, entries]) =>
+    Object.entries(entries).filter(([key, id]) => existing?.[manager]?.[key] !== id).map(([, id]) => id));
+}
+
 /**
  * Why an API token may not use these credentials, or null when it may. Each one must
  * allow use by API, or a token could have the dashboard send it to a host of its choice.
@@ -143,7 +171,8 @@ function getApiTokenCredentialDenial(c: Context<SystemsEnv>, credentialIds: numb
 /**
  * The credentials an update needs to be allowed to use. Changing the connection needs all
  * of them, before and after: the system's stored sudo password goes along too. Otherwise
- * only newly assigned ones count, so a system can still be renamed.
+ * only newly assigned ones count, so a system can still be renamed. A secret the system
+ * already uses counts as new for another setting, which can send it somewhere else.
  */
 function listCredentialIdsForUpdate(
   existing: SystemRow,
@@ -151,11 +180,6 @@ function listCredentialIdsForUpdate(
   secretRefs: PackageManagerSecretRefs | null | undefined,
   trustsNewHostKey: boolean,
 ): number[] {
-  const before = listSystemCredentialIds(existing);
-  const after = [
-    config.credentialId,
-    ...listSecretRefIds(secretRefs === undefined ? getSystemSecretRefs(existing) : secretRefs),
-  ];
   const connectionChanged =
     trustsNewHostKey ||
     config.hostname !== existing.hostname ||
@@ -163,11 +187,12 @@ function listCredentialIdsForUpdate(
     config.credentialId !== existing.credentialId ||
     (config.proxyJumpSystemId ?? null) !== existing.proxyJumpSystemId ||
     (config.hostKeyVerificationEnabled === false && existing.hostKeyVerificationEnabled !== 0);
-  if (!connectionChanged) return after.filter((id) => !before.includes(id));
+  if (!connectionChanged) return listNewlyAssignedSecretIds(secretRefs, getSystemSecretRefs(existing));
   return [
-    ...before,
-    ...after,
-    ...systemService.listUnverifiedSystemsBehind(existing.id).flatMap(listSystemCredentialIds),
+    ...listSystemCredentialIds(existing),
+    config.credentialId,
+    ...listSecretRefIds(secretRefs),
+    ...listRouteCredentialIds(existing.id, config.proxyJumpSystemId),
   ];
 }
 
@@ -459,6 +484,7 @@ function serializeSystem(s: Record<string, unknown>) {
     encryptedSudoPassword,
     trustedHostKey,
     pkgManagersDetectionVersion,
+    pkgManagersFromOldTarget,
     ...safe
   } = s;
   return {
@@ -559,9 +585,18 @@ function parseConnectionConfig(
       port,
       credentialId,
       proxyJumpSystemId,
+      proxyJumpRoute: describeProxyJumpRoute(proxyJumpSystemId),
       hostKeyVerificationEnabled,
     },
   };
+}
+
+function describeProxyJumpRoute(proxyJumpSystemId: number | null | undefined): string | undefined {
+  if (!proxyJumpSystemId) return undefined;
+  return JSON.stringify(systemService.getProxyJumpChain({ proxyJumpSystemId }).map(({ id }) => {
+    const hop = systemService.getSystem(id);
+    return [id, hop?.hostname, hop?.port];
+  }));
 }
 
 function parseApprovedHostKeys(value: unknown): ApprovedHostKeyInput[] | null {
@@ -612,11 +647,13 @@ function approvalsMatchChallenges(
   challenges: ApprovedHostKeyInput[],
   approvals: ApprovedHostKeyInput[]
 ): boolean {
-  return challenges.every((challenge) =>
+  // Nothing else may be approved along with them, as each approval is saved.
+  return approvals.length === challenges.length && challenges.every((challenge) =>
     approvals.some((approval) =>
       approval.role === challenge.role &&
       approval.host === challenge.host &&
       approval.port === challenge.port &&
+      approval.algorithm === challenge.algorithm &&
       approval.fingerprintSha256 === challenge.fingerprintSha256 &&
       approval.rawKey === challenge.rawKey &&
       (approval.systemId ?? null) === (challenge.systemId ?? null)
@@ -1170,6 +1207,7 @@ systems.post("/", async (c) => {
       parsedConfig.config.credentialId,
       ...listSecretRefIds(pkgManagerSecretRefs),
       ...(sourceCredentialId ? [sourceCredentialId] : []),
+      ...listProxyJumpCredentialIds(parsedConfig.config.proxyJumpSystemId),
     ]);
     if (credentialDenial) return c.json({ error: credentialDenial }, 403);
     const autoHideKeptBackUpdates =
@@ -1659,7 +1697,7 @@ systems.post("/:id/detect-package-managers", async (c) => {
       id,
       sshManager,
       conn,
-      parseJsonArrayField(system.detectedPkgManagers) ?? [],
+      systemService.previouslyDetectedManagers(system),
       configs,
     );
     // Saving an incomplete result would settle the system on it, and a manager whose
@@ -1860,8 +1898,13 @@ systems.post("/test-connection", async (c) => {
   // Trusting a new key for a system decides where that system's credentials go.
   const credentialDenial = getApiTokenCredentialDenial(c, [
     parsedConfig.config.credentialId,
-    ...approvedHostKeys.flatMap((approval) =>
-      approval.systemId ? listSystemCredentialIds(systemService.getSystem(approval.systemId)) : []),
+    ...listProxyJumpCredentialIds(parsedConfig.config.proxyJumpSystemId),
+    ...approvedHostKeys.flatMap((approval) => {
+      const approved = approval.systemId ? systemService.getSystem(approval.systemId) : null;
+      return approved
+        ? [...listSystemCredentialIds(approved), ...listRouteCredentialIds(approved.id, approved.proxyJumpSystemId)]
+        : [];
+    }),
   ]);
   if (credentialDenial) return c.json({ error: credentialDenial }, 403);
 
@@ -1908,10 +1951,17 @@ systems.post("/test-connection", async (c) => {
   }
 
   const sshManager = getSSHManager();
-  const result = await sshManager.testConnection(system, {
+  const { proxyJumpSystemId, proxyJumpRoute } = parsedConfig.config;
+  const context = {
     systemId: systemId ?? undefined,
     approvedHostKeys,
-  });
+    // Nothing keeps a jump host from being moved while these unsaved settings wait to be
+    // tested. Their login must not follow it, and a key seen there is not from this route.
+    beforeConnect: () => {
+      if (describeProxyJumpRoute(proxyJumpSystemId) !== proxyJumpRoute) throw new ConnectionSettingsChangedError();
+    },
+  };
+  const result = await sshManager.testConnection(system, context);
 
   if (result.hostKeyChallenges?.length) {
     return c.json({
@@ -1932,15 +1982,24 @@ systems.post("/test-connection", async (c) => {
       approvedHostKeys.find((approval) => approval.role === "target")
     );
     try {
-      const conn = await sshManager.connect(system, {
-        systemId: systemId ?? undefined,
-        approvedHostKeys,
-      });
+      const conn = await sshManager.connect(system, context);
       try {
         const detectionSystem = systemId ? systemService.getSystem(systemId) : undefined;
         const detectionRevision = scriptService.currentDetectionRevision(detectionSystem);
+        // Managers known from this same machine count as found before. After a change of
+        // address, login, or host key they may belong to another one.
+        const sameTarget = detectionSystem
+          && !approvedHostKeys.some((approval) => approval.role === "target")
+          && systemService.connectionTargetKey(detectionSystem) === systemService.connectionTargetKey({
+            hostname: parsedConfig.config.hostname,
+            port: parsedConfig.config.port,
+            username: credential.username,
+            proxyJumpSystemId: parsedConfig.config.proxyJumpSystemId,
+            trustedHostKeyFingerprintSha256: detectionSystem.trustedHostKeyFingerprintSha256,
+          });
+        const previous = sameTarget ? systemService.previouslyDetectedManagers(detectionSystem) : [];
         const { detected, unanswered, detectionWarnings } = await scriptService.detectPackageManagersWithScripts(
-          systemId ?? 0, sshManager, conn, [], detectionSystem?.pkgManagerConfigs ?? null,
+          systemId ?? 0, sshManager, conn, previous, detectionSystem?.pkgManagerConfigs ?? null,
         );
         // An incomplete detection is left out like a failed one, so saving the form
         // cannot replace the managers a system has with a partial list.

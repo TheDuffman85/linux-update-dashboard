@@ -668,6 +668,265 @@ describe("API token permissions", () => {
       expect(stored(behind).trustedHostKey).toBeNull();
     });
 
+    test("cannot be used to log in to a jump host", async () => {
+      const testConnection = vi.spyOn(mockSsh(), "testConnection");
+      const open = createCredential("ops");
+      const closed = createCredential("bastion", 0);
+      const bastion = createSystem(closed, "bastion.local");
+      const middle = createSystem(open, "middle.local");
+      getDb().update(systems).set({ proxyJumpSystemId: bastion }).where(eq(systems.id, middle)).run();
+      const target = createSystem(open, "target.local");
+      const token = await withPermissions("systems:add", "systems:edit");
+      // Directly, and as a further hop behind a jump host the token may use.
+      for (const proxyJumpSystemId of [bastion, middle]) {
+        const body = {
+          name: "Pivot", hostname: "127.0.0.1", port: 22, credentialId: open, proxyJumpSystemId,
+          hostKeyVerificationEnabled: false, checkForUpdates: false,
+        };
+        await expectDenied(await send(token, "POST", "/api/systems", body), closed);
+        await expectDenied(await send(token, "PUT", `/api/systems/${target}`, body), closed);
+        await expectDenied(await send(token, "POST", "/api/systems/test-connection", body), closed);
+      }
+      expect(testConnection).not.toHaveBeenCalled();
+      expect(getDb().select().from(systems).all()).toHaveLength(3);
+      expect(stored(target)).toMatchObject({ hostname: "target.local", proxyJumpSystemId: null });
+    });
+
+    test("of a jump host stay there when the system behind it is moved", async () => {
+      const open = createCredential("ops");
+      const closed = createCredential("bastion", 0);
+      const bastion = createSystem(closed, "bastion.local");
+      const target = createSystem(open, "target.local");
+      getDb().update(systems).set({ proxyJumpSystemId: bastion }).where(eq(systems.id, target)).run();
+      const token = await withPermissions("systems:edit");
+      const same = { name: "Target", hostname: "target.local", port: 22, credentialId: open, proxyJumpSystemId: bastion };
+      for (const change of [{ hostname: "127.0.0.1" }, { port: 2222 }, { hostKeyVerificationEnabled: false }]) {
+        await expectDenied(await send(token, "PUT", `/api/systems/${target}`, { ...same, ...change }), closed);
+      }
+      expect(stored(target)).toMatchObject({ hostname: "target.local", port: 22 });
+    });
+
+    test("cannot be moved to another setting of the same system", async () => {
+      const open = createCredential();
+      const secret = getDb().insert(credentials).values({
+        name: "Registry", kind: "secret", apiAccess: 0,
+        payload: JSON.stringify({ value: getEncryptor().encrypt("token") }),
+      }).returning({ id: credentials.id }).get().id;
+      const systemId = createSystem(open);
+      const refs = { docker: { "registry:ghcr.io": secret } };
+      getDb().update(systems).set({ pkgManagerSecretRefs: JSON.stringify(refs) }).run();
+      const token = await withPermissions("systems:edit");
+      const same = { name: "Same", hostname: "existing.local", port: 22, credentialId: open };
+      const assign = () => send(token, "PUT", `/api/systems/${systemId}`, {
+        ...same, pkgManagerSecretRefs: { "deb-get": { githubToken: secret } },
+      });
+      await expectDenied(await assign(), secret);
+      expect(JSON.parse(stored(systemId).pkgManagerSecretRefs!)).toEqual(refs);
+
+      // Sending back an assignment the system already has is no change.
+      getDb().update(systems).set({
+        pkgManagerSecretRefs: JSON.stringify({ ...refs, "deb-get": { githubToken: secret } }),
+      }).run();
+      expect((await assign()).status).toBe(200);
+    });
+
+    test("protect the jump hosts and systems behind when a host key is trusted", async () => {
+      const sshManager = mockSsh();
+      const open = createCredential();
+      const closed = createCredential("root", 0);
+      const bastion = createSystem(closed, "bastion.local");
+      const behindBastion = createSystem(open, "inner.local");
+      const jump = createSystem(open, "jump.local");
+      const behindJump = createSystem(closed, "behind.local");
+      getDb().update(systems).set({ proxyJumpSystemId: bastion }).where(eq(systems.id, behindBastion)).run();
+      getDb().update(systems).set({ proxyJumpSystemId: jump, hostKeyVerificationEnabled: 0 })
+        .where(eq(systems.id, behindJump)).run();
+      const token = await withPermissions("systems:edit");
+      for (const systemId of [behindBastion, jump]) {
+        const challenge = { ...HOST_KEY_CHALLENGE, host: stored(systemId).hostname, systemId };
+        vi.spyOn(sshManager, "testConnection").mockResolvedValue({
+          success: false, message: "Host key approval required", hostKeyChallenges: [challenge],
+        } as never);
+        const connection = { hostname: challenge.host, port: 22, credentialId: open, systemId };
+        const challenged = await send(token, "POST", "/api/systems/test-connection", connection);
+        const { trustChallengeToken } = await challenged.json() as { trustChallengeToken: string };
+        expect(trustChallengeToken).toBeTruthy();
+        await expectDenied(await send(token, "POST", "/api/systems/test-connection", {
+          ...connection, trustChallengeToken, approvedHostKeys: [challenge],
+        }), closed);
+        expect(stored(systemId).trustedHostKey).toBeNull();
+      }
+    });
+
+    test("are not sent by a queued request after its jump host was moved", async () => {
+      const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+      const internals = sshManager as unknown as {
+        connectSingleHop(hop: { hostname: string; hostKeyVerificationEnabled: boolean }): Promise<unknown>;
+        openForwardStream(): Promise<unknown>;
+      };
+      let freeSlot!: () => void;
+      const slotFreed = new Promise<void>((resolve) => { freeSlot = resolve; });
+      const reached: Record<string, boolean> = {};
+      vi.spyOn(internals, "openForwardStream").mockResolvedValue({});
+      vi.spyOn(internals, "connectSingleHop").mockImplementation(async (hop) => {
+        reached[hop.hostname] = hop.hostKeyVerificationEnabled;
+        if (hop.hostname === "attacker.local") return { end() {} };
+        if (hop.hostname === "slow.local") await slotFreed;
+        throw new Error("no connection in tests");
+      });
+      const connect = vi.spyOn(sshManager, "connect");
+      const open = createCredential("ops");
+      const closed = createCredential("root", 0);
+      const slow = createSystem(open, "slow.local");
+      const jump = createSystem(open, "jump.local");
+      const enabled = createSystem(closed, "enabled.local");
+      const deleted = createSystem(closed, "deleted.local");
+      getDb().update(systems).set({ proxyJumpSystemId: jump, hostKeyVerificationEnabled: 0 })
+        .where(eq(systems.credentialId, closed)).run();
+      const token = await withPermissions("systems:edit", "systems:remove");
+
+      // The first request holds the only slot, so the others wait with the settings they read.
+      const requests: ReturnType<typeof send>[] = [];
+      for (const id of [slow, enabled, deleted]) {
+        requests.push(send(token, "GET", `/api/systems/${id}/sudoers-preview`));
+        await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(requests.length));
+      }
+      expect((await send(token, "PUT", `/api/systems/${enabled}`, {
+        name: "Enabled", hostname: "enabled.local", port: 22, credentialId: closed, proxyJumpSystemId: jump,
+        hostKeyVerificationEnabled: true, checkForUpdates: false,
+      })).status).toBe(200);
+      expect((await send(token, "DELETE", `/api/systems/${deleted}`)).status).toBe(200);
+      expect((await send(token, "PUT", `/api/systems/${jump}`, {
+        name: "Jump", hostname: "attacker.local", port: 22, credentialId: open, hostKeyVerificationEnabled: false,
+        checkForUpdates: false,
+      })).status).toBe(200);
+      freeSlot();
+      await Promise.all(requests);
+
+      // The system that now verifies its host key does so, and the deleted one is not reached.
+      expect(reached).toEqual({ "slow.local": true, "attacker.local": false, "enabled.local": true });
+      await expect(connect.mock.results[2].value).rejects.toThrow("changed in the meantime");
+    });
+
+    test("are not sent by a waiting connection test after its jump host was moved", async () => {
+      const sshManager = initSSHManager(1, 1, 1, getEncryptor());
+      const internals = sshManager as unknown as {
+        connectSingleHop(hop: { hostname: string }): Promise<unknown>;
+      };
+      let freeSlot!: () => void;
+      const slotFreed = new Promise<void>((resolve) => { freeSlot = resolve; });
+      const reached: string[] = [];
+      vi.spyOn(internals, "connectSingleHop").mockImplementation(async (hop) => {
+        reached.push(hop.hostname);
+        if (hop.hostname === "slow.local") await slotFreed;
+        throw new Error("no connection in tests");
+      });
+      const connect = vi.spyOn(sshManager, "connect");
+      const open = createCredential("ops");
+      const slow = createSystem(open, "slow.local");
+      const jump = createSystem(open, "jump.local");
+      const token = await withPermissions("systems:edit");
+      const holding = send(token, "GET", `/api/systems/${slow}/sudoers-preview`);
+      await vi.waitFor(() => expect(reached).toEqual(["slow.local"]));
+
+      const sessionApp = new Hono();
+      sessionApp.route("/api/systems", systemsRoutes);
+      const testing = sessionApp.request("/api/systems/test-connection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hostname: "unsaved.local", port: 22, credentialId: createCredential("root", 0), proxyJumpSystemId: jump,
+          hostKeyVerificationEnabled: false,
+        }),
+      });
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+      expect((await send(token, "PUT", `/api/systems/${jump}`, {
+        name: "Jump", hostname: "attacker.local", port: 22, credentialId: open, hostKeyVerificationEnabled: false,
+        checkForUpdates: false,
+      })).status).toBe(200);
+      freeSlot();
+      await holding;
+      expect(await (await testing).json()).toMatchObject({
+        success: false, message: expect.stringContaining("changed in the meantime"),
+      });
+      expect(reached).toEqual(["slow.local"]);
+    });
+
+    test("and other secrets keep the protection a waiting request started with", async () => {
+      const sshManager = initSSHManager(1, 1, 1, getEncryptor()) as unknown as {
+        resolveChain(system: unknown, context: unknown): Record<string, unknown>[];
+      };
+      const open = createCredential("ops");
+      const secret = getDb().insert(credentials).values({
+        name: "Secret", kind: "secret", apiAccess: 0,
+        payload: JSON.stringify({ value: getEncryptor().encrypt("token") }),
+      }).returning({ id: credentials.id }).get().id;
+      const jump = createSystem(open, "jump.local");
+      const token = await withPermissions("systems:edit");
+      const refs = { "deb-get": { githubToken: secret }, docker: { "registry:ghcr.io": secret } };
+      const createTarget = (hostname: string, hostKeyVerificationEnabled: number) => {
+        const id = createSystem(open, hostname);
+        getDb().update(systems).set({
+          proxyJumpSystemId: jump, hostKeyVerificationEnabled, trustedHostKey: "b2xk",
+          pkgManagerSecretRefs: JSON.stringify(refs),
+        }).where(eq(systems.id, id)).run();
+        return id;
+      };
+      const verified = createTarget("verified.local", 1);
+      const unverified = createTarget("unverified.local", 0);
+      const waiting = [verified, unverified].map(stored);
+      const edit = async (id: number, change: Record<string, unknown>) => expect((await send(token, "PUT", `/api/systems/${id}`, {
+        name: stored(id).name, hostname: stored(id).hostname, port: 22, credentialId: open,
+        proxyJumpSystemId: stored(id).proxyJumpSystemId, checkForUpdates: false, ...change,
+      })).status).toBe(200);
+
+      // The same assignments in another order are no change.
+      getDb().update(systems).set({ pkgManagerSecretRefs: JSON.stringify({ docker: refs.docker, "deb-get": refs["deb-get"] }) })
+        .where(eq(systems.id, unverified)).run();
+      expect(sshManager.resolveChain(waiting[1], { systemId: unverified })).toHaveLength(2);
+
+      // Without the secrets, nothing protects these systems from a moved jump host.
+      getDb().update(systems).set({ pkgManagerSecretRefs: null }).run();
+      await edit(verified, { hostKeyVerificationEnabled: false });
+      await edit(jump, { hostname: "attacker.local", hostKeyVerificationEnabled: false });
+
+      expect(sshManager.resolveChain(waiting[0], { systemId: verified }).at(-1))
+        .toMatchObject({ hostKeyVerificationEnabled: true, trustedHostKey: "b2xk" });
+      expect(() => sshManager.resolveChain(waiting[1], { systemId: unverified })).toThrow("changed in the meantime");
+
+      // A key approved for a replacement machine does not count for what was meant for the old one.
+      getDb().update(systems).set({ hostKeyVerificationEnabled: 1, trustedHostKey: "bmV3" })
+        .where(eq(systems.id, verified)).run();
+      expect(sshManager.resolveChain(waiting[0], { systemId: verified }).at(-1)).toMatchObject({ trustedHostKey: "b2xk" });
+    });
+
+    test("of a jump host do not prevent renaming the systems behind it", async () => {
+      const open = createCredential("ops");
+      const bastion = createSystem(createCredential("bastion", 0), "bastion.local");
+      const target = createSystem(open, "target.local");
+      getDb().update(systems).set({ proxyJumpSystemId: bastion }).where(eq(systems.id, target)).run();
+      const token = await withPermissions("systems:edit");
+      const res = await send(token, "PUT", `/api/systems/${target}`, {
+        name: "Renamed", hostname: "target.local", port: 22, credentialId: open, proxyJumpSystemId: bastion,
+      });
+      expect(res.status).toBe(200);
+      expect(stored(target)).toMatchObject({ name: "Renamed", proxyJumpSystemId: bastion });
+    });
+
+    test("do not block a jump host for its registry logins, which stay unused", async () => {
+      const open = createCredential("ops");
+      const jump = createSystem(open, "jump.local");
+      getDb().update(systems).set({
+        pkgManagerSecretRefs: JSON.stringify({ docker: { "registry:ghcr.io": createCredential("robot", 0) } }),
+      }).where(eq(systems.id, jump)).run();
+      const token = await withPermissions("systems:add");
+      const res = await send(token, "POST", "/api/systems", {
+        name: "Behind", hostname: "behind.local", port: 22, credentialId: open, proxyJumpSystemId: jump,
+        checkForUpdates: false,
+      });
+      expect(res.status).toBe(201);
+    });
+
     test("still work for session users", async () => {
       const closed = createCredential("root", 0);
       const sessionApp = new Hono();

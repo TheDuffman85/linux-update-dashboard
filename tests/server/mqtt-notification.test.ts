@@ -4,15 +4,12 @@ import { randomBytes } from "crypto";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { Hono } from "hono";
-import { eq } from "drizzle-orm";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { notifications, settings, systems, updateCache } from "../../server/db/schema";
+import { homeAssistantDevices, mqttBrokers, notifications, settings, systems, updateCache } from "../../server/db/schema";
 import { initEncryptor } from "../../server/security";
-import notificationsRoutes from "../../server/routes/notifications";
-import { __testing as mqttClientTesting } from "../../server/services/mqtt-client";
+import { __testing as mqttClientTesting } from "../../server/services/mqtt/client";
 import * as notificationRuntime from "../../server/services/notification-runtime";
-import { __testing as mqttRuntimeTesting } from "../../server/services/mqtt-runtime";
+import { __testing as mqttRuntimeTesting } from "../../server/services/mqtt/runtime";
 import { resetAppUpdateStatusCache } from "../../server/services/app-update-service";
 import { testNotification } from "../../server/services/notification-service";
 import { getAppLogo, saveAppLogo } from "../../server/services/branding-service";
@@ -79,9 +76,27 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function addBroker(): number {
+  return getDb().insert(mqttBrokers).values({ url: "mqtt://broker.example.com:1883" }).returning().get().id;
+}
+
+/** A device that only shows systems, unless `values` says otherwise. */
+function addDevice(values: Partial<typeof homeAssistantDevices.$inferInsert> = {}): void {
+  getDb().insert(homeAssistantDevices).values({
+    brokerId: addBroker(),
+    name: "Home Lab Updates",
+    discoveryPrefix: "homeassistant",
+    baseTopic: "ludash",
+    publishApp: 0,
+    payloadInstall: "install",
+    ...values,
+  }).run();
+}
+
+const APP_ONLY = { publishApp: 1, systemIds: "[]" };
+
 describe("mqtt notifications", () => {
   let tempDir: string;
-  let app: Hono;
   let clients: FakeMqttClient[];
   let envSnapshot: NodeJS.ProcessEnv;
   const originalFetch = globalThis.fetch;
@@ -100,9 +115,6 @@ describe("mqtt notifications", () => {
     initEncryptor(randomBytes(32).toString("base64"));
     resetAppUpdateStatusCache();
     envSnapshot = { ...process.env };
-
-    app = new Hono();
-    app.route("/api/notifications", notificationsRoutes);
 
     clients = [];
     mqttClientTesting.setConnectFactory((brokerUrl, options) => {
@@ -133,71 +145,8 @@ describe("mqtt notifications", () => {
     }
   });
 
-  test("creates mqtt notifications with encrypted passwords and masked reads", async () => {
-    const createRes = await app.request("/api/notifications", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "MQTT Ops",
-        type: "mqtt",
-        enabled: true,
-        notifyOn: ["updates"],
-        systemIds: null,
-        config: {
-          brokerUrl: "mqtt://broker.example.com:1883",
-          username: "ops",
-          password: "broker-secret",
-          topic: "ludash/events",
-          publishEvents: true,
-          homeAssistantEnabled: true,
-          discoveryPrefix: "homeassistant",
-          baseTopic: "ludash",
-          publishAppEntity: true,
-          commandsEnabled: true,
-          payloadInstall: "install",
-          qos: 1,
-          keepaliveSeconds: 60,
-          connectTimeoutMs: 10000,
-        },
-      }),
-    });
-
-    expect(createRes.status).toBe(201);
-    const { id } = await createRes.json() as { id: number };
-
-    const stored = getDb().select().from(notifications).where(eq(notifications.id, id)).get();
-    expect(stored?.config).toContain("\"password\":\"");
-    expect(stored?.config).not.toContain("broker-secret");
-
-    const getRes = await app.request(`/api/notifications/${id}`);
-    expect(getRes.status).toBe(200);
-    const channel = await getRes.json() as { config: Record<string, unknown> };
-    expect(channel.config.password).toBe("(stored)");
-  });
-
-  test("rejects mqtt notifications with invalid broker schemes", async () => {
-    const res = await app.request("/api/notifications", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "MQTT Ops",
-        type: "mqtt",
-        enabled: true,
-        notifyOn: ["updates"],
-        systemIds: null,
-        config: {
-          brokerUrl: "http://broker.example.com",
-          topic: "ludash/events",
-        },
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    const body = await res.json() as { error: string };
-    expect(body.error).toContain("mqtt://");
-  });
-
   test("test notification publishes canonical mqtt payload metadata", async () => {
+    addBroker();
     const inserted = getDb().insert(notifications).values({
       name: "MQTT Events",
       type: "mqtt",
@@ -205,13 +154,7 @@ describe("mqtt notifications", () => {
       notifyOn: '["updates"]',
       systemIds: "[1,2]",
       schedule: "0 * * * *",
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        topic: "ludash/events",
-        publishEvents: true,
-        homeAssistantEnabled: false,
-        qos: 1,
-      }),
+      config: JSON.stringify({ topic: "ludash/events", retainEvents: false }),
     }).returning({ id: notifications.id }).get();
 
     const result = await testNotification(inserted.id);
@@ -229,40 +172,18 @@ describe("mqtt notifications", () => {
   });
 
   test("disabled mqtt notifications cannot be used for saved test sends", async () => {
+    addBroker();
     const inserted = getDb().insert(notifications).values({
       name: "Disabled MQTT",
       type: "mqtt",
       enabled: 0,
       notifyOn: '["updates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        topic: "ludash/events",
-        publishEvents: true,
-      }),
+      config: JSON.stringify({ topic: "ludash/events" }),
     }).returning({ id: notifications.id }).get();
 
-    const serviceResult = await testNotification(inserted.id);
-    expect(serviceResult.success).toBe(false);
-    expect(serviceResult.error).toContain("disabled");
-
-    const routeResult = await app.request("/api/notifications/test", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "mqtt",
-        existingId: inserted.id,
-        config: {
-          brokerUrl: "mqtt://broker.example.com:1883",
-          topic: "ludash/events",
-          publishEvents: true,
-        },
-      }),
-    });
-
-    expect(routeResult.status).toBe(400);
-    const routeBody = await routeResult.json() as { error: string };
-    expect(routeBody.error).toContain("disabled");
+    const result = await testNotification(inserted.id);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("disabled");
     expect(clients).toHaveLength(0);
   });
 
@@ -282,29 +203,11 @@ describe("mqtt notifications", () => {
     getDb().insert(updateCache).values([
       { systemId: systemRow.id, pkgManager: "apt", packageName: "bash", newVersion: "1", isSecurity: 0 },
       { systemId: systemRow.id, pkgManager: "apt", packageName: "curl", newVersion: "1", isSecurity: 0, isKeptBack: 1 },
-      { systemId: systemRow.id, pkgManager: "apt", packageName: "openssl", newVersion: "1", isSecurity: 1 },
+      { systemId: systemRow.id, pkgManager: "apt", packageName: "openssl", newVersion: "1", isSecurity: 1,
+        currentVersion: "ba9876543210", currentVersionLabel: "26.12.1", newVersionLabel: "26.12.2" },
     ]).run();
 
-    getDb().insert(notifications).values({
-      name: "HA MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["updates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        topic: "ludash/events",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        deviceName: "Home Lab Updates",
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: false,
-        commandsEnabled: true,
-        payloadInstall: "install",
-        qos: 1,
-      }),
-    }).run();
+    addDevice({ commandsEnabled: 1 });
 
     let commandSystemId: number | null = null;
     mqttRuntimeTesting.setCommandExecutor(async (systemId: number) => {
@@ -351,10 +254,16 @@ describe("mqtt notifications", () => {
     expect(attributesPayload.needs_reboot).toBe(false);
     expect(attributesPayload.kept_back_update_count).toBe(1);
     expect(attributesPayload.system.os_name).toBe("Ubuntu");
+    expect(attributesPayload.system.hostname).toBeUndefined();
     expect(attributesPayload.packages).toHaveLength(3);
     expect(attributesPayload.packages[0].package_name).toBe("bash");
     expect(attributesPayload.packages[1].is_kept_back).toBe(true);
     expect(attributesPayload.packages[2].is_security).toBe(true);
+    // The labels are extra, so automations can keep comparing the versions themselves.
+    expect(attributesPayload.packages[0]).toMatchObject({ new_version: "1", current_version_label: null, new_version_label: null });
+    expect(attributesPayload.packages[2]).toMatchObject({
+      current_version: "ba9876543210", new_version: "1", current_version_label: "26.12.1", new_version_label: "26.12.2",
+    });
 
     expect(runtimeClient.subscriptions.some((entry) => entry.topics.some((topic) => topic.endsWith("/system_1/command")))).toBe(true);
 
@@ -381,23 +290,7 @@ describe("mqtt notifications", () => {
       );
     }) as typeof fetch;
 
-    getDb().insert(notifications).values({
-      name: "HA App MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["appUpdates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: true,
-        commandsEnabled: false,
-        qos: 1,
-      }),
-    }).run();
+    addDevice(APP_ONLY);
 
     await notificationRuntime.start();
     await flush();
@@ -413,35 +306,6 @@ describe("mqtt notifications", () => {
     const attributes = runtimeClient.publishes.find((entry) => entry.topic.endsWith("/app_update/attributes"));
     expect(attributes).toBeTruthy();
     expect(JSON.parse(attributes!.payload).origin_url).toBe("https://linux-update-dashboard.i.tausend.me");
-  });
-
-  test("legacy home assistant mqtt configs migrate channel name into device name", async () => {
-    const inserted = getDb().insert(notifications).values({
-      name: "Legacy HA MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["updates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        topic: "ludash/events",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: false,
-        commandsEnabled: false,
-        qos: 1,
-      }),
-    }).returning({ id: notifications.id }).get();
-
-    const getRes = await app.request(`/api/notifications/${inserted.id}`);
-    expect(getRes.status).toBe(200);
-    const channel = await getRes.json() as { config: Record<string, unknown> };
-    expect(channel.config.deviceName).toBe("Legacy HA MQTT");
-
-    const stored = getDb().select().from(notifications).where(eq(notifications.id, inserted.id)).get();
-    expect(stored?.config).toContain("\"deviceName\":\"Legacy HA MQTT\"");
   });
 
   test("runtime excludes hidden systems from Home Assistant entities", async () => {
@@ -471,25 +335,7 @@ describe("mqtt notifications", () => {
       { systemId: hiddenSystem.id, pkgManager: "apt", packageName: "curl", newVersion: "1", isSecurity: 0 },
     ]).run();
 
-    getDb().insert(notifications).values({
-      name: "HA MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["updates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        topic: "ludash/events",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: false,
-        commandsEnabled: true,
-        payloadInstall: "install",
-        qos: 1,
-      }),
-    }).run();
+    addDevice({ commandsEnabled: 1 });
 
     await notificationRuntime.start();
     await flush();
@@ -527,25 +373,7 @@ describe("mqtt notifications", () => {
       { systemId: readOnlySystem.id, pkgManager: "apt", packageName: "curl", newVersion: "1", isSecurity: 0 },
     ]).run();
 
-    getDb().insert(notifications).values({
-      name: "HA MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["updates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        topic: "ludash/events",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: false,
-        commandsEnabled: true,
-        payloadInstall: "install",
-        qos: 1,
-      }),
-    }).run();
+    addDevice({ commandsEnabled: 1 });
 
     const commandSystemIds: number[] = [];
     mqttRuntimeTesting.setCommandExecutor(async (systemId: number) => {
@@ -589,23 +417,7 @@ describe("mqtt notifications", () => {
       );
     }) as typeof fetch;
 
-    getDb().insert(notifications).values({
-      name: "HA App MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["appUpdates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: true,
-        commandsEnabled: false,
-        qos: 1,
-      }),
-    }).run();
+    addDevice(APP_ONLY);
 
     await notificationRuntime.start();
     await flush();
@@ -655,23 +467,7 @@ describe("mqtt notifications", () => {
       throw new Error(`Unexpected fetch: ${url}`);
     }) as typeof fetch;
 
-    getDb().insert(notifications).values({
-      name: "HA Dev App MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["appUpdates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: true,
-        commandsEnabled: false,
-        qos: 1,
-      }),
-    }).run();
+    addDevice(APP_ONLY);
 
     await notificationRuntime.start();
     await flush();
@@ -715,23 +511,7 @@ describe("mqtt notifications", () => {
       throw new Error(`Unexpected fetch: ${url}`);
     }) as typeof fetch;
 
-    getDb().insert(notifications).values({
-      name: "HA Dev App MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["appUpdates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: true,
-        commandsEnabled: false,
-        qos: 1,
-      }),
-    }).run();
+    addDevice(APP_ONLY);
 
     await notificationRuntime.start();
     await flush();
@@ -753,19 +533,14 @@ describe("mqtt notifications", () => {
   });
 
   test("test notifications mention the configured application name", async () => {
+    addBroker();
     getDb().insert(settings).values({ key: "app_name", value: "Acme Patch Center" }).run();
     const inserted = getDb().insert(notifications).values({
       name: "MQTT Events",
       type: "mqtt",
       enabled: 1,
       notifyOn: '["updates"]',
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        topic: "ludash/events",
-        publishEvents: true,
-        homeAssistantEnabled: false,
-        qos: 1,
-      }),
+      config: JSON.stringify({ topic: "ludash/events", retainEvents: false }),
     }).returning({ id: notifications.id }).get();
 
     const result = await testNotification(inserted.id);
@@ -788,23 +563,7 @@ describe("mqtt notifications", () => {
       contentType: "image/png",
       data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
     });
-    getDb().insert(notifications).values({
-      name: "HA App MQTT",
-      type: "mqtt",
-      enabled: 1,
-      notifyOn: '["appUpdates"]',
-      systemIds: null,
-      config: JSON.stringify({
-        brokerUrl: "mqtt://broker.example.com:1883",
-        publishEvents: false,
-        homeAssistantEnabled: true,
-        discoveryPrefix: "homeassistant",
-        baseTopic: "ludash",
-        publishAppEntity: true,
-        commandsEnabled: false,
-        qos: 1,
-      }),
-    }).run();
+    addDevice(APP_ONLY);
 
     await notificationRuntime.start();
     await flush();
