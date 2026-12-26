@@ -22,6 +22,8 @@ export interface RefreshScheduleConfig {
 
 export interface UpdateScheduleConfig {
   cron: string;
+  /** Upgrades only the packages of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface AutoremoveScheduleConfig {
@@ -59,6 +61,8 @@ export interface SerializedSchedule {
   enabled: boolean;
   systemIds: number[] | null;
   config: ScheduleConfig;
+  /** The stored configuration cannot be read, so `config` is a stand-in that must not be run. */
+  configUnreadable: boolean;
   lastStartedAt: string | null;
   lastRunAt: string | null;
   lastRunStatus: string | null;
@@ -129,14 +133,15 @@ export function legacyIntervalMinutesToCron(intervalMinutes: number): string {
   return `0 */${roundedHours} * * *`;
 }
 
-function parseConfig(configJson: string): Record<string, unknown> {
+/** The stored configuration, or null when it cannot be read. */
+function parseConfig(configJson: string): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(configJson);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed
-      : {};
+      : null;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -161,6 +166,18 @@ function normalizePositiveIntegerArray(value: unknown): number[] {
         .filter((entry) => Number.isInteger(entry) && entry > 0),
     ),
   );
+}
+
+/**
+ * The package managers an Update schedule is limited to, or undefined for all of them. A limit
+ * that cannot be read stays one without managers, so it never extends to all of them.
+ */
+function normalizePkgManagers(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) return [];
+  return Array.from(new Set(
+    value.filter((entry): entry is string => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean),
+  ));
 }
 
 function normalizeScheduleConfig(
@@ -207,7 +224,8 @@ function normalizeScheduleConfig(
   if (type === "reboot") {
     return {
       cron: cron || DEFAULT_UPDATE_CONFIG.cron,
-      onlyIfRequired: source.onlyIfRequired === true,
+      // A value that is not a boolean must not extend the reboots to all systems.
+      onlyIfRequired: source.onlyIfRequired !== undefined && source.onlyIfRequired !== false,
     };
   }
 
@@ -215,6 +233,14 @@ function normalizeScheduleConfig(
     return {
       cron: cron || DEFAULT_UPDATE_CONFIG.cron,
       scriptId: typeof source.scriptId === "string" ? source.scriptId.trim() : "",
+    };
+  }
+
+  if (type === "update") {
+    const pkgManagers = normalizePkgManagers(source.pkgManagers);
+    return {
+      cron: cron || DEFAULT_UPDATE_CONFIG.cron,
+      ...(pkgManagers ? { pkgManagers } : {}),
     };
   }
 
@@ -227,14 +253,30 @@ function normalizeScheduleConfig(
   };
 }
 
+/**
+ * What stands in for an unreadable configuration. Those of Update and Reboot schedules could
+ * have been restricted, so they get the restriction instead of the unrestricted default.
+ */
+function getUnreadableConfigFallback(type: ScheduleType): Record<string, unknown> {
+  if (type === "update") return { pkgManagers: [] };
+  if (type === "reboot") return { onlyIfRequired: true };
+  return {};
+}
+
+function normalizeStoredConfig(type: ScheduleType, stored: Record<string, unknown> | null): ScheduleConfig {
+  return normalizeScheduleConfig(type, stored ?? getUnreadableConfigFallback(type));
+}
+
 function serializeSchedule(row: typeof schedules.$inferSelect): SerializedSchedule {
   const type = VALID_TYPES.includes(row.type as ScheduleType)
     ? (row.type as ScheduleType)
     : "refresh";
-  const config = normalizeScheduleConfig(type, parseConfig(row.config));
+  const storedConfig = parseConfig(row.config);
+  const config = normalizeStoredConfig(type, storedConfig);
   const serializedConfig = JSON.stringify(config);
 
-  if (serializedConfig !== row.config) {
+  // What cannot be read is kept, so it can still be looked up and corrected.
+  if (storedConfig && serializedConfig !== row.config) {
     getDb()
       .update(schedules)
       .set({ config: serializedConfig })
@@ -249,6 +291,7 @@ function serializeSchedule(row: typeof schedules.$inferSelect): SerializedSchedu
     enabled: row.enabled === 1,
     systemIds: parseSystemIds(row.systemIds),
     config,
+    configUnreadable: storedConfig === null,
     lastStartedAt: row.lastStartedAt || null,
     lastRunAt: row.lastRunAt || null,
     lastRunStatus: row.lastRunStatus || null,
@@ -331,6 +374,20 @@ export function validateScheduleConfig(type: ScheduleType, config: unknown): str
   const minIntervalMs = getCronMinimumIntervalMs(cron);
   if (minIntervalMs !== null && minIntervalMs < minScheduleIntervalMinutes * 60_000) {
     return `cron must not run more often than every ${minScheduleIntervalMinutes} minute${minScheduleIntervalMinutes === 1 ? "" : "s"}`;
+  }
+
+  if (type === "update") {
+    const pkgManagers = (config as Record<string, unknown>).pkgManagers;
+    // Unknown names are fine, as a chosen package manager can be deleted later on.
+    if (
+      pkgManagers !== undefined &&
+      pkgManagers !== null &&
+      (!Array.isArray(pkgManagers) ||
+        pkgManagers.length === 0 ||
+        !pkgManagers.every((name) => typeof name === "string" && name.trim()))
+    ) {
+      return "pkgManagers must be null or a non-empty array of package manager names";
+    }
   }
 
   if (type === "reboot") {
@@ -456,8 +513,11 @@ export function updateSchedule(
   if (!existing) return false;
 
   const type = data.type ?? (existing.type as ScheduleType);
-  const configSource = data.config ?? (data.type ? {} : parseConfig(existing.config));
-  const nextConfig = normalizeScheduleConfig(type, configSource);
+  // Repeating the type changes nothing. Only another type starts with its own defaults.
+  const typeChanged = type !== existing.type;
+  const nextConfig = data.config !== undefined || typeChanged
+    ? normalizeScheduleConfig(type, data.config)
+    : normalizeStoredConfig(type, parseConfig(existing.config));
   if (type === "notification_digest") {
     const targetError = validateNotificationScheduleTargets(getScheduleNotificationIds(nextConfig));
     if (targetError) throw new Error(targetError);
@@ -472,7 +532,7 @@ export function updateSchedule(
   if (data.systemIds !== undefined) {
     updates.systemIds = type === "notification_digest" ? null : data.systemIds ? JSON.stringify(data.systemIds) : null;
   }
-  if (data.type !== undefined || data.config !== undefined) {
+  if (typeChanged || data.config !== undefined) {
     updates.config = JSON.stringify(nextConfig);
     if (type === "notification_digest") updates.systemIds = null;
   }
@@ -593,6 +653,11 @@ export function updateNotificationScheduleAssignment(
   );
 }
 
+/** Why a channel cannot be assigned to a schedule with a damaged configuration. */
+export function describeUnreadableConfig(scheduleName: string): string {
+  return `The stored configuration of schedule ${scheduleName} cannot be read. Edit the schedule to correct it first`;
+}
+
 export function updateNotificationScheduleAssignments(
   notificationId: number,
   scheduleIds: number[],
@@ -620,10 +685,15 @@ export function updateNotificationScheduleAssignments(
   if (missingIds.length > 0) {
     throw new Error(`Schedule not found: ${missingIds.join(", ")}`);
   }
+  const damaged = notificationScheduleRows.find((row) => targetIds.has(row.id) && !parseConfig(row.config));
+  if (damaged) throw new Error(describeUnreadableConfig(damaged.name));
 
   const now = nowSql();
   for (const row of notificationScheduleRows) {
-    const config = normalizeScheduleConfig("notification_digest", parseConfig(row.config));
+    const storedConfig = parseConfig(row.config);
+    // Storing the stand-in would make a damaged schedule look intact.
+    if (!storedConfig) continue;
+    const config = normalizeScheduleConfig("notification_digest", storedConfig);
     if (!("notificationIds" in config)) continue;
 
     const ids = config.notificationIds.filter((id) => id !== notificationId);

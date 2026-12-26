@@ -197,7 +197,7 @@ updates.post("/systems/upgrade-all", async (c) => {
       systemId,
       defaultUpgradeModeOverride,
       ...(excludedPackages.length ? { excludedPackages } : {}),
-      ...(pkgManager ? { pkgManager } : {}),
+      ...(pkgManager ? { pkgManagers: [pkgManager] } : {}),
     };
   });
   if (items.some((item) => item === null)) {
@@ -208,7 +208,7 @@ updates.post("/systems/upgrade-all", async (c) => {
       systemId: number;
       defaultUpgradeModeOverride?: "standard" | "aggressive";
       excludedPackages?: updateService.ExcludedPackage[];
-      pkgManager?: string;
+      pkgManagers?: string[];
     }>, { operation: body.fullUpgrade ? "full_upgrade_all" : "upgrade_all" });
     return c.json({ status: "queued", batchId });
   } catch (error) {
@@ -261,7 +261,7 @@ updates.post("/systems/:id/upgrade", async (c) => {
   const jobId = startJob([id], async () => {
     const result = await updateService.applyUpgradeAll(id, {
       defaultUpgradeModeOverride,
-      onlyPkgManager,
+      onlyPkgManagers: onlyPkgManager === undefined ? undefined : [onlyPkgManager],
     });
     return {
       status: result.cancelled ? "cancelled" : result.warning ? "warning" : result.success ? "success" : "failed",

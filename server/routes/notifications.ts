@@ -60,6 +60,7 @@ function validateScheduleIds(ids: number[] | null | undefined): string | null {
     if (!schedule || schedule.type !== "notification_digest") {
       return "schedule IDs must reference existing notification schedules";
     }
+    if (schedule.configUnreadable) return scheduleService.describeUnreadableConfig(schedule.name);
   }
   return null;
 }

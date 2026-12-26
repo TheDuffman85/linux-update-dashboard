@@ -143,8 +143,8 @@ export interface ExcludedPackage {
 interface UpgradeAllExecutionOptions {
   defaultUpgradeModeOverride?: DefaultUpgradeModeOverride;
   excludedPackages?: ExcludedPackage[];
-  /** Upgrades only the packages of this manager. */
-  onlyPkgManager?: string;
+  /** Upgrades only the packages of these managers. An empty list upgrades nothing. */
+  onlyPkgManagers?: string[];
   queuedHistoryId?: number;
   resume?: QueuedUpgradeResumeState;
   onStepStarted?: (input: {
@@ -811,7 +811,7 @@ export type UpgradeAllOperation = "upgrade_all" | "full_upgrade_all";
 function getUpgradeAllPkgManagers(
   systemId: number,
   system: { pkgManager?: string | null },
-  onlyPkgManager?: string,
+  onlyPkgManagers?: string[],
 ): string[] {
   const db = getDb();
   const cachedManagers = db
@@ -826,7 +826,7 @@ function getUpgradeAllPkgManagers(
     : system.pkgManager
       ? [system.pkgManager]
       : [];
-  return onlyPkgManager ? managers.filter((manager) => manager === onlyPkgManager) : managers;
+  return onlyPkgManagers ? managers.filter((manager) => onlyPkgManagers.includes(manager)) : managers;
 }
 
 function isAptFullUpgrade(operation: UpgradeAllOperation, configs: PackageManagerConfigs | null): boolean {
@@ -865,7 +865,7 @@ function uniquePackageNames(updates: VisibleCachedUpdate[]): string[] {
 }
 
 type UpgradeAllSelection =
-  Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages" | "onlyPkgManager"> & { operation?: UpgradeAllOperation };
+  Pick<UpgradeAllExecutionOptions, "defaultUpgradeModeOverride" | "excludedPackages" | "onlyPkgManagers"> & { operation?: UpgradeAllOperation };
 
 export function getUpgradeAllCommandSnapshot(
   systemId: number,
@@ -881,7 +881,7 @@ export function getUpgradeAllCommandSnapshot(
   );
   const operation = options?.operation ?? "upgrade_all";
   const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
-  const pkgManagers = getUpgradeAllPkgManagers(systemId, system, options?.onlyPkgManager)
+  const pkgManagers = getUpgradeAllPkgManagers(systemId, system, options?.onlyPkgManagers)
     .filter((pmName) => remaining.get(pmName)?.length !== 0);
   const commands = pkgManagers.flatMap((pmName) => {
     const updates = remaining.get(pmName);
@@ -3451,7 +3451,7 @@ async function runUpgradeAll(
     const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
     // A resumed upgrade follows the interrupted manager first, whatever the cache lists now.
     const resumedManager = options?.resume?.pkgManager;
-    const cachedManagers = getUpgradeAllPkgManagers(systemId, system, options?.onlyPkgManager);
+    const cachedManagers = getUpgradeAllPkgManagers(systemId, system, options?.onlyPkgManagers);
     const managers = resumedManager
       ? [
           resumedManager,
@@ -3474,8 +3474,8 @@ async function runUpgradeAll(
         ? `Watchtower is disabled for ${candidates.join(", ")}. Check for updates again.`
         : remaining.size
           ? "Every available update was left out of this upgrade"
-          : options?.onlyPkgManager
-            ? `No ${options.onlyPkgManager} updates are left to upgrade`
+          : options?.onlyPkgManagers
+            ? `No ${options.onlyPkgManagers.join(", ")} updates are left to upgrade`
             : "No package manager detected";
       if (options?.queuedHistoryId) finishEntry(options.queuedHistoryId, "failed", { error: message });
       return { success: false, output: message };

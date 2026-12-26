@@ -99,7 +99,7 @@ describe("updates routes validation", () => {
       expect((await post("upgrade", { pkgManager: "apt" })).status).toBe(200);
       expect((await post("upgrade-packages", { packageNames: ["curl"], pkgManager: "apt" })).status).toBe(200);
       await vi.waitFor(() => {
-        expect(upgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ onlyPkgManager: "apt" }));
+        expect(upgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ onlyPkgManagers: ["apt"] }));
         expect(upgradePackages).toHaveBeenCalledWith(systemId, ["curl"], { onlyPkgManager: "apt" });
       });
     } finally {

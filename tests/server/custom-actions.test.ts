@@ -201,6 +201,23 @@ describe("custom actions", () => {
       expect(getSystemOverrides(alpha)).toEqual({});
     });
 
+    test("fail without running anything when their configuration cannot be read", async () => {
+      const alpha = insertSystem("Alpha");
+      const recreate = createAction("Recreate Nextcloud", { isDefault: true });
+      const runCustomAction = vi.spyOn(updateService, "runCustomAction").mockResolvedValue({ success: true, output: "done" });
+      const id = scheduleService.createSchedule({
+        name: "Nightly recreate", type: "custom_action", systemIds: [alpha], config: { cron: "0 3 * * *", scriptId: recreate },
+      });
+      getDb().update(schedules).set({ config: `{"cron":"0 3 * * *","scriptId":"${recreate}"` }).where(eq(schedules.id, id)).run();
+
+      await schedulerTesting.runCustomActionSchedule(scheduleService.getSchedule(id)!);
+      expect(runCustomAction).not.toHaveBeenCalled();
+      expect(scheduleService.getSchedule(id)).toMatchObject({
+        lastRunStatus: "failed",
+        lastRunMessage: "No action run: the stored configuration cannot be read. Edit the schedule to correct it",
+      });
+    });
+
     test("run the action on targeted systems that offer it and skip the others", async () => {
       const alpha = insertSystem("Alpha");
       const bravo = insertSystem("Bravo");

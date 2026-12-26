@@ -60,6 +60,40 @@ describe("maintenance schedules", () => {
     expect(row?.lastRunMessage).toBe("Ran autoremove on 1 system, 1 failed");
   });
 
+  test("an autoremove schedule fails without removing packages when its configuration cannot be read", async () => {
+    const applyAutoremove = vi.spyOn(updateService, "applyAutoremove").mockResolvedValue({ success: true, output: "clean" });
+    // Without systems in its scope it must not report success either.
+    for (const systemIds of [insertSystems(), []]) {
+      const id = scheduleService.createSchedule({
+        name: "Nightly cleanup", type: "autoremove", systemIds, config: { cron: "30 4 * * *" },
+      });
+      getDb().update(schedules).set({ config: '{"cron":"30 4 *' }).where(eq(schedules.id, id)).run();
+
+      await schedulerTesting.runAutoremoveSchedule(scheduleService.getSchedule(id)!);
+      expect(scheduleService.getSchedule(id)).toMatchObject({
+        lastRunStatus: "failed",
+        lastRunMessage: "No packages removed: the stored configuration cannot be read. Edit the schedule to correct it",
+      });
+      expect(applyAutoremove).not.toHaveBeenCalled();
+    }
+  });
+
+  test("a notification schedule fails instead of reporting success when its configuration cannot be read", async () => {
+    const deliver = vi.spyOn(notificationService, "processScheduledNotificationDeliveries")
+      .mockResolvedValue({ sent: 0, skipped: 0, failed: 0 });
+    const id = scheduleService.createSchedule({
+      name: "Digest", type: "notification_digest", config: { cron: "30 4 * * *", notificationIds: [] },
+    });
+    getDb().update(schedules).set({ config: '{"cron":"30 4 *' }).where(eq(schedules.id, id)).run();
+
+    await schedulerTesting.runNotificationSchedule(scheduleService.getSchedule(id)!);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(scheduleService.getSchedule(id)).toMatchObject({
+      lastRunStatus: "failed",
+      lastRunMessage: "No notifications sent: the stored configuration cannot be read. Edit the schedule to correct it",
+    });
+  });
+
   test("keeps recurring reboot schedules enabled across runs", async () => {
     const [systemId] = insertSystems();
     const rebootSystem = vi
@@ -83,6 +117,45 @@ describe("maintenance schedules", () => {
     expect(row?.enabled).toBe(1);
     expect(row?.lastRunStatus).toBe("success");
     expect(row?.lastRunMessage).toBe("Sent reboot to 1 system");
+  });
+
+  test("a reboot schedule fails without reboots when its configuration cannot be read", async () => {
+    const systemIds = insertSystems();
+    const reboot = vi.spyOn(updateService, "rebootSystem").mockResolvedValue({ success: true, message: "sent" });
+    const check = vi.spyOn(updateService, "checkUpdates").mockResolvedValue([]);
+    const id = scheduleService.createSchedule({
+      name: "Nightly reboot", type: "reboot", systemIds, config: { cron: "30 4 * * *", onlyIfRequired: true },
+    });
+    const store = (config: string) =>
+      getDb().update(schedules).set({ config, lastRunStatus: null }).where(eq(schedules.id, id)).run();
+
+    for (const broken of ['{"cron":"30 4 * * *","onlyIfReq', "null", "[]"]) {
+      store(broken);
+      const schedule = scheduleService.getSchedule(id)!;
+      // The form opens with the restriction on, so saving it does not drop it unnoticed.
+      expect(schedule).toMatchObject({ configUnreadable: true, config: { onlyIfRequired: true } });
+      await schedulerTesting.runRebootSchedule(schedule);
+      expect(getDb().select().from(schedules).where(eq(schedules.id, id)).get()).toMatchObject({
+        config: broken,
+        lastRunStatus: "failed",
+        lastRunMessage: "No system rebooted: the stored configuration cannot be read. Edit the schedule to correct it",
+      });
+    }
+    expect(check).not.toHaveBeenCalled();
+    expect(reboot).not.toHaveBeenCalled();
+
+    // A value that is not a boolean keeps the restriction, too. Without one, there never was any.
+    for (const [stored, onlyIfRequired] of [
+      ['"yes"', true], ["null", true], ["0", true], ["true", true], ["false", false], [undefined, false],
+    ] as const) {
+      store(`{"cron":"30 4 * * *"${stored === undefined ? "" : `,"onlyIfRequired":${stored}`}}`);
+      expect(scheduleService.getSchedule(id)).toMatchObject({ configUnreadable: false, config: { onlyIfRequired } });
+    }
+
+    // Once corrected, it runs again.
+    scheduleService.updateSchedule(id, { config: { cron: "30 4 * * *", onlyIfRequired: false } });
+    await schedulerTesting.runRebootSchedule(scheduleService.getSchedule(id)!);
+    expect(reboot.mock.calls.map(([systemId]) => systemId)).toEqual(systemIds);
   });
 
   test("does not start a reboot schedule again before its last run has finished", async () => {

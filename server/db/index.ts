@@ -1101,6 +1101,8 @@ export function initDatabase(
   addColumnIfMissing("upgrade_batch_items", "excluded_packages", "TEXT");
   // A system's upgrade in a batch can be limited to one package manager.
   addColumnIfMissing("upgrade_batch_items", "only_pkg_manager", "TEXT");
+  // Update schedules can limit it to several.
+  addColumnIfMissing("upgrade_batch_items", "only_pkg_managers", "TEXT");
   // An upgrade that a restart interrupted keeps the failures and warnings from before it.
   addColumnIfMissing("upgrade_batch_items", "upgrade_progress", "TEXT");
   addColumnIfMissing("upgrade_batch_items", "remote_route", "TEXT");

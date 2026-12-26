@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
+import type { System } from "./systems";
+import { getActiveManagers } from "./upgrade-mode";
 
 export type ScheduleType =
   | "refresh"
@@ -17,6 +19,8 @@ export interface RefreshScheduleConfig {
 
 export interface UpdateScheduleConfig {
   cron: string;
+  /** Upgrades only the packages of these managers. Left out for all of them. */
+  pkgManagers?: string[];
 }
 
 export interface AutoremoveScheduleConfig {
@@ -54,6 +58,8 @@ export interface Schedule {
   enabled: boolean;
   systemIds: number[] | null;
   config: ScheduleConfig;
+  /** The stored configuration is damaged, and `config` holds stand-in values. */
+  configUnreadable: boolean;
   lastStartedAt: string | null;
   lastRunAt: string | null;
   lastRunStatus: ScheduleRunStatus | string | null;
@@ -91,6 +97,19 @@ export function isNotificationScheduleConfig(
   config: ScheduleConfig,
 ): config is NotificationScheduleConfig {
   return "cron" in config && "notificationIds" in config;
+}
+
+/**
+ * The package managers an Update schedule can be limited to: the active ones of the systems in
+ * its scope, and any other in `chosen`, as those still apply once a system has them again.
+ */
+export function getSelectableManagers(
+  systems: Pick<System, "id" | "pkgManager" | "detectedPkgManagers" | "disabledPkgManagers">[],
+  systemIds: number[] | null,
+  chosen: readonly string[],
+): string[] {
+  const inScope = systemIds === null ? systems : systems.filter((system) => systemIds.includes(system.id));
+  return [...new Set([...inScope.flatMap(getActiveManagers), ...chosen])].toSorted();
 }
 
 export function useSchedules() {

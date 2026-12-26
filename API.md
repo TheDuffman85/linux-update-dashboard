@@ -398,12 +398,20 @@ says whether MQTT is `enabled`. `PUT` does not change that.
 Schedule `type` can be `refresh`, `update`, `autoremove`, `reboot`,
 `custom_action`, or `notification_digest`. All schedule types use `config.cron`. System-targeted
 schedules accept `systemIds: null` for all systems or an array of system IDs.
+`update` schedules accept an optional `config.pkgManagers`, a non-empty array of
+package manager names such as `["apt", "flatpak"]`. Only the updates of those are
+installed, while the refresh before still covers all package managers. Leave it out
+or send `null` for all of them.
 `reboot` schedules accept an optional `config.onlyIfRequired` boolean; when
 `true`, scoped systems are refreshed first and only those that still report a
 pending reboot are rebooted. Systems are rebooted in the order of their group
 and system priorities, as with `POST /api/systems/reboot-all`, after upgrade
 batches have finished with their groups. A `reboot` schedule that is due again
 while its last run has not finished is skipped.
+Schedules are returned with `configUnreadable: true` when their stored configuration
+is damaged. `config` then holds stand-in values. Until a new `config` is sent, runs
+fail without doing anything, except that `refresh` schedules still check for updates,
+and no notification channel can be assigned to the schedule.
 `custom_action` schedules require `config.scriptId`, the ID of a custom script
 with the `custom_action` operation, such as `"custom:7"`. They run the action on
 the scoped systems that offer it and skip the others.

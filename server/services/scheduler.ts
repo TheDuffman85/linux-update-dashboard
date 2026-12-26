@@ -27,6 +27,7 @@ let schedulerGeneration = 0;
 let scheduleCrons: Cron[] = [];
 
 const STARTUP_REFRESH_DELAY_MS = 30_000;
+const CONFIG_UNREADABLE_MESSAGE = "the stored configuration cannot be read. Edit the schedule to correct it";
 
 function isRefreshConfig(config: SerializedSchedule["config"]): config is RefreshScheduleConfig {
   return "cron" in config && "cacheDurationHours" in config;
@@ -209,8 +210,14 @@ async function runUpdateSchedule(
 ): Promise<void> {
   if (generation !== schedulerGeneration || !isUpdateConfig(schedule.config)) return;
 
+  const { pkgManagers } = schedule.config;
   scheduleService.markScheduleStarted(schedule.id);
   try {
+    // A limit without package managers stands for one that cannot be read.
+    if (schedule.configUnreadable || pkgManagers?.length === 0) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No system upgraded: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     // Before the refresh, which fails on a system that is restarting.
     let waited = await upgradeBatchService.waitForRebootsBeforeUpgrade(getScheduleSystemIds(schedule));
     const isOutdated = () => {
@@ -235,12 +242,10 @@ async function runUpdateSchedule(
     // batch is created, as later reboots only wait for batches that exist.
     waited = await upgradeBatchService.waitForRebootsBeforeUpgrade(checkedIds) || waited;
     if (isOutdated()) return;
-    // Read-only systems are checked like the others but never upgraded.
-    const upgradeIds = checkedIds.filter((id) => {
-      if (systemService.isSystemReadOnly(id)) return false;
-      const summary = hiddenUpdateService.getVisibleUpdateSummary(id);
-      return summary.updateCount > 0;
-    });
+    // Read-only systems are checked like the others but never upgraded. The check also covers
+    // package managers that the schedule does not upgrade, so their updates are still reported.
+    const upgradeIds = checkedIds.filter((id) =>
+      !systemService.isSystemReadOnly(id) && upgradeBatchService.countVisibleUpdates(id, pkgManagers) > 0);
 
     let upgraded = 0;
     let upgradeWarnings = 0;
@@ -252,7 +257,7 @@ async function runUpdateSchedule(
     const batchIds = upgradeIds.filter((id) => !upgradeBatchService.getQueuedUpgrade(id));
     if (batchIds.length > 0) {
       const { batchId } = upgradeBatchService.createUpgradeBatch(
-        batchIds.map((systemId) => ({ systemId })),
+        batchIds.map((systemId) => ({ systemId, pkgManagers })),
         { autoRun: false, scheduled: true },
       );
       await upgradeBatchService.waitForUpgradeBatch(batchId);
@@ -315,6 +320,10 @@ async function runAutoremoveSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
+    if (schedule.configUnreadable) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No packages removed: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const scheduledIds = getScheduleSystemIds(schedule);
     const scopedIds = scheduledIds.filter((id) => !systemService.isSystemReadOnly(id));
     const readOnlySkipped = scheduledIds.length - scopedIds.length;
@@ -392,6 +401,10 @@ async function runRebootSchedule(
 
   try {
     scheduleService.markScheduleStarted(schedule.id);
+    if (schedule.configUnreadable) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No system rebooted: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const { onlyIfRequired } = schedule.config;
     // Before the check below, as an upgrade can be what makes a reboot necessary.
     const waited = await upgradeBatchService.waitForBatchesBeforeReboot(getScheduleSystemIds(schedule));
@@ -481,6 +494,10 @@ async function runCustomActionSchedule(
   scheduleService.markScheduleStarted(schedule.id);
 
   try {
+    if (schedule.configUnreadable) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No action run: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const { scriptId } = schedule.config;
     const script = scriptService.getScriptById(scriptId);
     if (script?.operation !== "custom_action") {
@@ -554,6 +571,10 @@ async function runNotificationSchedule(
 
   scheduleService.markScheduleStarted(schedule.id);
   try {
+    if (schedule.configUnreadable) {
+      scheduleService.markScheduleFinished(schedule.id, "failed", `No notifications sent: ${CONFIG_UNREADABLE_MESSAGE}`);
+      return;
+    }
     const notificationIds = schedule.config.notificationIds;
     logger.info("Notification schedule running", {
       scheduleId: schedule.id,
@@ -749,4 +770,6 @@ export const schedulerTesting = {
     runRebootSchedule(schedule, schedulerGeneration),
   runCustomActionSchedule: (schedule: SerializedSchedule) =>
     runCustomActionSchedule(schedule, schedulerGeneration),
+  runNotificationSchedule: (schedule: SerializedSchedule) =>
+    runNotificationSchedule(schedule, schedulerGeneration),
 };

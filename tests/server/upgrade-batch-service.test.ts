@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { closeDatabase, getDb, initDatabase } from "../../server/db";
-import { dashboardGroups, systems, updateCache, updateHistory, upgradeBatchItems, upgradeBatches } from "../../server/db/schema";
+import { dashboardGroups, schedules, systems, updateCache, updateHistory, upgradeBatchItems, upgradeBatches } from "../../server/db/schema";
 import {
   createUpgradeBatch,
   getQueuedOrRunningOperation,
@@ -152,15 +152,15 @@ describe("upgrade batch service", () => {
       systemId, pkgManager, packageName, newVersion: "2",
     }))).run();
 
-    expect(() => createUpgradeBatch([{ systemId, pkgManager: "dnf" }], { autoRun: false }))
+    expect(() => createUpgradeBatch([{ systemId, pkgManagers: ["dnf"] }], { autoRun: false }))
       .toThrow("Alpha: no dnf updates are left to upgrade");
     // The rest of the system does not make up for a manager that has nothing left.
     expect(() => createUpgradeBatch(
-      [{ systemId, pkgManager: "snap", excludedPackages: [{ pkgManager: "snap", packageName: "lxd" }] }],
+      [{ systemId, pkgManagers: ["snap"], excludedPackages: [{ pkgManager: "snap", packageName: "lxd" }] }],
       { autoRun: false },
     )).toThrow("Alpha: no updates are left to upgrade");
 
-    createUpgradeBatch([{ systemId, pkgManager: "apt" }], { autoRun: false });
+    createUpgradeBatch([{ systemId, pkgManagers: ["apt"] }], { autoRun: false });
     const entry = db.select().from(updateHistory).get();
     expect(entry).toMatchObject({ pkgManager: "apt", packageCount: 2 });
     expect(entry?.command).not.toContain("snap");
@@ -168,7 +168,28 @@ describe("upgrade batch service", () => {
     const applyUpgradeAll = vi.spyOn(updateService, "applyUpgradeAll")
       .mockResolvedValue({ success: true, warning: false, cancelled: false, output: "" });
     await runUpgradeBatches();
-    expect(applyUpgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ onlyPkgManager: "apt" }));
+    expect(applyUpgradeAll).toHaveBeenCalledWith(systemId, expect.objectContaining({ onlyPkgManagers: ["apt"] }));
+  });
+
+  test("limits an item to several package managers, also when it was queued by an older version", async () => {
+    const db = getDb();
+    const [several, older] = db.insert(systems).values(["Alpha", "Bravo"].map((name) => ({
+      name, hostname: `${name}.local`, username: "root", pkgManager: "apt", detectedPkgManagers: '["apt","snap","dockcheck"]',
+    }))).returning({ id: systems.id }).all().map((row) => row.id);
+    db.insert(updateCache).values([several, older].flatMap((systemId) =>
+      [["apt", "bash"], ["snap", "lxd"], ["dockcheck", "radarr"]].map(([pkgManager, packageName]) => ({
+        systemId, pkgManager, packageName, newVersion: "2",
+      })))).run();
+
+    createUpgradeBatch([{ systemId: several, pkgManagers: ["apt", "snap"] }, { systemId: older }], { autoRun: false });
+    expect(db.select().from(updateHistory).where(eq(updateHistory.systemId, several)).get()?.packageCount).toBe(2);
+    db.update(upgradeBatchItems).set({ onlyPkgManager: "snap" }).where(eq(upgradeBatchItems.systemId, older)).run();
+
+    const applyUpgradeAll = vi.spyOn(updateService, "applyUpgradeAll")
+      .mockResolvedValue({ success: true, warning: false, cancelled: false, output: "" });
+    await runUpgradeBatches();
+    expect(applyUpgradeAll).toHaveBeenCalledWith(several, expect.objectContaining({ onlyPkgManagers: ["apt", "snap"] }));
+    expect(applyUpgradeAll).toHaveBeenCalledWith(older, expect.objectContaining({ onlyPkgManagers: ["snap"] }));
   });
 
   test("advances system priorities independently inside equal-priority groups", async () => {
@@ -1291,6 +1312,60 @@ describe("upgrade batch service", () => {
 
       expect(events).toEqual(["pre", `upgrade:${nodeIds[0]}`, `upgrade:${nodeIds[1]}`, "post"]);
       expect(scheduleService.getSchedule(id)?.lastRunMessage).toBe("Checked 2 systems, upgraded 1, skipped 0, 1 failed");
+    });
+
+    test("an update schedule leaves out systems and groups without updates of its package managers", async () => {
+      const { nodeIds } = seedCluster();
+      getDb().insert(updateCache).values({
+        systemId: nodeIds[0], pkgManager: "dockcheck", packageName: "radarr", newVersion: "2",
+      }).run();
+      getDb().update(updateCache).set({ pkgManager: "dockcheck" }).where(eq(updateCache.systemId, nodeIds[1])).run();
+      vi.spyOn(updateService, "checkUpdates").mockResolvedValue([]);
+      const report = vi.spyOn(notificationService, "processScheduledResults").mockResolvedValue(undefined as never);
+      vi.spyOn(notificationService, "processAppUpdateNotifications").mockResolvedValue(undefined as never);
+      const { events } = mockRuns();
+      const run = async (pkgManagers: string[]) => {
+        events.length = 0;
+        const id = scheduleService.createSchedule({
+          name: "Nightly upgrade", type: "update", systemIds: nodeIds, config: { cron: "0 3 * * *", pkgManagers },
+        });
+        await schedulerTesting.runUpdateSchedule(scheduleService.getSchedule(id)!);
+        return scheduleService.getSchedule(id);
+      };
+
+      expect(await run(["apt"])).toMatchObject({
+        lastRunStatus: "success", lastRunMessage: "Checked 2 systems, upgraded 1, skipped 1",
+      });
+      expect(events).toEqual(["pre", `upgrade:${nodeIds[0]}`, "post"]);
+      expect(updateService.applyUpgradeAll).toHaveBeenCalledWith(nodeIds[0], expect.objectContaining({ onlyPkgManagers: ["apt"] }));
+      // The updates that are left for later are still reported.
+      expect(report.mock.calls[0][0]).toMatchObject([{ updateCount: 2 }, { updateCount: 1 }]);
+
+      // A package manager that is gone upgrades nothing.
+      expect(await run(["removed-manager"])).toMatchObject({
+        lastRunStatus: "success", lastRunMessage: "Checked 2 systems, upgraded 0, skipped 2",
+      });
+      expect(events).toEqual([]);
+    });
+
+    test("an update schedule fails without upgrades when its configuration cannot be read", async () => {
+      const { nodeIds } = seedCluster();
+      vi.spyOn(updateService, "checkUpdates").mockResolvedValue([]);
+      vi.spyOn(notificationService, "processScheduledResults").mockResolvedValue(undefined as never);
+      vi.spyOn(notificationService, "processAppUpdateNotifications").mockResolvedValue(undefined as never);
+      const { events } = mockRuns();
+      const id = scheduleService.createSchedule({
+        name: "Nightly upgrade", type: "update", systemIds: nodeIds, config: { cron: "0 3 * * *", pkgManagers: ["apt"] },
+      });
+      for (const config of ['{"cron":"0 3 * * *","pkgMana', '{"cron":"0 3 * * *","pkgManagers":"apt"}']) {
+        getDb().update(schedules).set({ config, lastRunStatus: null }).where(eq(schedules.id, id)).run();
+        await schedulerTesting.runUpdateSchedule(scheduleService.getSchedule(id)!);
+        expect(events).toEqual([]);
+        expect(scheduleService.getSchedule(id)).toMatchObject({
+          lastRunStatus: "failed",
+          lastRunMessage: "No system upgraded: the stored configuration cannot be read. Edit the schedule to correct it",
+        });
+      }
     });
 
     test("an update schedule reports a failed group script even when every upgrade succeeded", async () => {

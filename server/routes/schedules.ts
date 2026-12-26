@@ -170,8 +170,8 @@ schedulesRouter.put("/:id", async (c) => {
     allowed.config = incoming.config;
   }
 
-  if (incoming.type !== undefined || incoming.config !== undefined) {
-    const type = (allowed.type ?? existing.type) as ScheduleType;
+  const type = allowed.type ?? existing.type;
+  if (type !== existing.type || incoming.config !== undefined) {
     const config = incoming.config ?? existing.config;
     const configError = scheduleService.validateScheduleConfig(type, config);
     if (configError) return c.json({ error: configError }, 400);

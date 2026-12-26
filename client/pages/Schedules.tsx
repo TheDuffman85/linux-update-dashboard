@@ -4,6 +4,7 @@ import { Cron } from "croner";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Layout } from "../components/Layout";
 import { Modal } from "../components/Modal";
+import { Notice } from "../components/Notice";
 import {
   isAutoremoveConfig,
   isCustomActionScheduleConfig,
@@ -11,6 +12,7 @@ import {
   isNotificationScheduleConfig,
   isRebootConfig,
   isUpdateConfig,
+  getSelectableManagers,
   useCreateSchedule,
   useDeleteSchedule,
   useReorderSchedules,
@@ -19,10 +21,11 @@ import {
   type Schedule,
   type ScheduleConfig,
   type ScheduleType,
+  type UpdateScheduleConfig,
 } from "../lib/schedules";
 import { useNotifications } from "../lib/notifications";
 import { useScripts } from "../lib/scripts";
-import { useVisibleSystems } from "../lib/systems";
+import { useSystems, useVisibleSystems } from "../lib/systems";
 import { getMinScheduleIntervalMinutes } from "../lib/schedule-interval";
 import { getCronPreview } from "../lib/cron-preview";
 import { useToast } from "../context/ToastContext";
@@ -158,6 +161,8 @@ function describeSchedule(
   use24HourTimeFormat: boolean,
   actionNames?: ReadonlyMap<string, string>,
 ): string {
+  if (schedule.configUnreadable) return t("pages.schedules.invalidConfig");
+
   if (schedule.type === "custom_action" && isCustomActionScheduleConfig(schedule.config)) {
     return t("pages.schedules.descriptionWithAction", {
       action: actionNames?.get(schedule.config.scriptId) ?? t("pages.schedules.unknownCustomAction"),
@@ -184,10 +189,18 @@ function describeSchedule(
       : description;
   }
 
-  if (
-    (schedule.type === "update" && isUpdateConfig(schedule.config)) ||
-    (schedule.type === "autoremove" && isAutoremoveConfig(schedule.config))
-  ) {
+  if (schedule.type === "update" && isUpdateConfig(schedule.config)) {
+    const description = describeCronExpression(schedule.config.cron, t, language, use24HourTimeFormat);
+    const { pkgManagers } = schedule.config;
+    return pkgManagers
+      ? t("pages.schedules.descriptionWithManagers", {
+          managers: pkgManagers.join(", ") || t("pages.schedules.none"),
+          schedule: description,
+        })
+      : description;
+  }
+
+  if (schedule.type === "autoremove" && isAutoremoveConfig(schedule.config)) {
     return describeCronExpression(schedule.config.cron, t, language, use24HourTimeFormat);
   }
 
@@ -297,7 +310,7 @@ type ScheduleFormData = {
   config: ScheduleConfig;
 };
 
-function ScheduleForm({
+export function ScheduleForm({
   initial,
   onSubmit,
   onCancel,
@@ -312,6 +325,8 @@ function ScheduleForm({
   const { browserTimeFormat, timeFormat, timeZone } = useDateTime();
   const resolvedTimeFormat = timeFormat === "browser" ? browserTimeFormat : timeFormat;
   const { data: systemsList } = useVisibleSystems();
+  // A schedule for all systems includes hidden ones.
+  const { data: allSystems } = useSystems();
   const { data: notificationsList } = useNotifications();
   const { data: scriptsData } = useScripts();
   const customActions = (scriptsData?.scripts ?? [])
@@ -322,7 +337,7 @@ function ScheduleForm({
     initial?.config && isRefreshConfig(initial.config)
       ? initial.config
       : { cron: "*/15 * * * *", cacheDurationHours: 12 };
-  const initialUpdateConfig =
+  const initialUpdateConfig: UpdateScheduleConfig =
     initial?.type === "update" && isUpdateConfig(initial.config)
       ? initial.config
       : { cron: "0 3 * * 0" };
@@ -342,8 +357,11 @@ function ScheduleForm({
     initial?.config && isNotificationScheduleConfig(initial.config)
       ? initial.config
       : { cron: "0 9 * * 1", notificationIds: [] };
-  const initialCron =
-    initialType === "refresh"
+  // Its time is lost. Without one the form cannot be saved, so the stand-in is never taken over unnoticed.
+  const configUnreadable = initial?.configUnreadable === true;
+  const initialCron = configUnreadable
+    ? ""
+    : initialType === "refresh"
       ? initialRefreshConfig.cron
       : initialType === "notification_digest"
         ? initialNotificationScheduleConfig.cron
@@ -369,6 +387,17 @@ function ScheduleForm({
   const [cacheDurationHours, setCacheDurationHours] = useState(String(initialRefreshConfig.cacheDurationHours));
   const [rebootOnlyIfRequired, setRebootOnlyIfRequired] = useState(initialRebootConfig.onlyIfRequired);
   const [customActionScriptId, setCustomActionScriptId] = useState(initialCustomActionConfig.scriptId);
+  const initialManagers = initialUpdateConfig.pkgManagers ?? [];
+  const [managerScope, setManagerScope] = useState<"all" | "selected">(
+    initialUpdateConfig.pkgManagers ? "selected" : "all",
+  );
+  const [selectedManagers, setSelectedManagers] = useState<string[]>(initialManagers);
+  // The saved ones stay listed after they are unchecked, so that can be undone.
+  const selectableManagers = getSelectableManagers(
+    allSystems ?? [],
+    scope === "all" ? null : selectedSystemIds,
+    [...initialManagers, ...selectedManagers],
+  );
   const [cronPreset, setCronPreset] = useState(initialCronPreset);
   const [customCron, setCustomCron] = useState(initialCronPreset === "custom" ? initialCron : "");
   const [error, setError] = useState("");
@@ -380,6 +409,12 @@ function ScheduleForm({
     );
   };
 
+  const toggleManager = (name: string) => {
+    setSelectedManagers((prev) =>
+      prev.includes(name) ? prev.filter((value) => value !== name) : [...prev, name],
+    );
+  };
+
   const toggleNotification = (id: number) => {
     setSelectedNotificationIds((prev) =>
       prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id],
@@ -388,6 +423,7 @@ function ScheduleForm({
 
   const handleTypeChange = (nextType: ScheduleType) => {
     setType(nextType);
+    if (configUnreadable) return;
     const nextCron =
       nextType === "refresh"
         ? "*/15 * * * *"
@@ -455,7 +491,14 @@ function ScheduleForm({
             ? { cron, onlyIfRequired: rebootOnlyIfRequired }
             : type === "custom_action"
               ? { cron, scriptId: customActionScriptId }
-              : { cron };
+              : type === "update" && managerScope === "selected"
+                ? { cron, pkgManagers: selectedManagers }
+                : { cron };
+
+    if (type === "update" && managerScope === "selected" && selectedManagers.length === 0) {
+      setError(t("pages.schedules.packageManagerRequired"));
+      return;
+    }
 
     if (type === "custom_action" && !customActionScriptId) {
       setError(t("pages.schedules.customActionRequired"));
@@ -496,6 +539,12 @@ function ScheduleForm({
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-300 text-sm">
           {error}
         </div>
+      )}
+
+      {configUnreadable && (
+        <Notice variant="warning" title={t("pages.schedules.configUnreadableTitle")}>
+          {t("pages.schedules.configUnreadableHint")}
+        </Notice>
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -623,6 +672,62 @@ function ScheduleForm({
                 </div>
               )}
             </div>
+          )}
+        </div>
+      )}
+
+      {type === "update" && (
+        <div role="group" aria-labelledby="schedule-package-managers">
+          <div id="schedule-package-managers" className={labelClass}>{t("pages.schedules.packageManagers")}</div>
+          <div className="flex flex-wrap gap-3">
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="scheduleManagerScope"
+                checked={managerScope === "all"}
+                onChange={() => setManagerScope("all")}
+                className={checkboxClass}
+              />
+              <span className="text-sm">{t("pages.schedules.allPackageManagers")}</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="scheduleManagerScope"
+                checked={managerScope === "selected"}
+                onChange={() => setManagerScope("selected")}
+                className={checkboxClass}
+              />
+              <span className="text-sm">{t("pages.schedules.selectedPackageManagers")}</span>
+            </label>
+          </div>
+          {managerScope === "selected" && (
+            <>
+              <div className="mt-3 max-h-44 overflow-y-auto rounded-lg border border-border divide-y divide-border">
+                {selectableManagers.map((name) => (
+                  <label
+                    key={name}
+                    className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-700/50"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedManagers.includes(name)}
+                      onChange={() => toggleManager(name)}
+                      className={checkboxClass}
+                    />
+                    <span>{name}</span>
+                  </label>
+                ))}
+                {allSystems && selectableManagers.length === 0 && (
+                  <div className="px-3 py-2 text-sm text-slate-500 dark:text-slate-400">
+                    {t("pages.schedules.noPackageManagers")}
+                  </div>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {t("pages.schedules.packageManagersHint")}
+              </p>
+            </>
           )}
         </div>
       )}
