@@ -243,6 +243,10 @@ describe("system form", () => {
     expect(own).toContain('value="--scope prod"');
     expect(own).toContain("Set for this system. Default: --cleanup");
     expect(own).toContain("Reset to default");
+    // Also a value that equals the default, which it keeps when the default changes.
+    const same = form({ watchtowerEnabled: true, watchtowerArgs: "--cleanup" });
+    expect(same).toContain("Set for this system. Default: --cleanup");
+    expect(same).toContain("Reset to default");
   });
 
   test("edits registry assignments separately from custom secrets", () => {
@@ -641,6 +645,13 @@ describe("system form", () => {
       "deb-get": { autoHideKeptBackUpdates: false },
       "custom-apt": { channel: "beta" },
     });
+    // A built-in entry was never filled in, so the user set it to the current default.
+    for (const watchtowerArgs of ["", "--cleanup"]) {
+      const docker = { name: "docker", configEntries: [{ key: "watchtowerArgs", defaultValue: watchtowerArgs, builtin: true }] };
+      const configs = { docker: { watchtowerEnabled: true, watchtowerArgs } };
+      expect(normalizePackageManagerConfigs(withoutCustomManagerDefaults(configs, [docker]), [docker] as never, false)).toEqual(configs);
+      expect(withoutCustomManagerDefaults({ docker: { watchtowerEnabled: true } }, [docker])).toEqual({ docker: { watchtowerEnabled: true } });
+    }
     // A manager left entirely at its defaults stores nothing, so it follows them.
     expect(withoutCustomManagerDefaults(
       { "custom-apt": { channel: "stable", mirror: "https://mirror" } },

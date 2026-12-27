@@ -8,6 +8,7 @@ import { useCreateCredential, useCredentials } from "../../lib/credentials";
 import {
   getLegacyCustomConfigKey,
   getOwnConfigValue,
+  overridesConfigDefault,
   SUPPORTED_PACKAGE_MANAGER_CONFIGS,
   type CustomPackageManagerConfig,
   type CustomPackageManagerConfigEntry,
@@ -52,7 +53,7 @@ function ConfigEntryInput({
   const value = draft.configs[manager];
   const config = value && typeof value === "object" && !Array.isArray(value) ? value as CustomPackageManagerConfig : {};
   const own = getOwnConfigValue(config, manager, entry.key);
-  const overridesDefault = own !== undefined && own !== entry.defaultValue;
+  const overridesDefault = overridesConfigDefault(own, entry);
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3">

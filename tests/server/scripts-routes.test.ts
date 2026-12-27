@@ -103,6 +103,34 @@ describe("scripts routes security", () => {
     });
   });
 
+  test("package manager update rejects an invalid default of a built-in entry and keeps the stored one", async () => {
+    const app = new Hono();
+    app.route("/api/scripts", scriptsRoutes);
+    const update = (...configEntries: unknown[]) => app.request("/api/scripts/package-managers/docker", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ configEntries }),
+    });
+    const watchtowerArgs = async () => {
+      const { packageManagers } = await (await app.request("/api/scripts")).json();
+      return packageManagers.find((manager: { name: string }) => manager.name === "docker")
+        .configEntries.find((entry: { key: string }) => entry.key === "watchtowerArgs").defaultValue;
+    };
+    const valid = { key: "watchtowerArgs", defaultValue: "--disable-containers=db" };
+    expect((await update(valid)).status).toBe(200);
+
+    for (const defaultValue of [1, null, undefined, false, ["--cleanup"], {}]) {
+      for (const entries of [[{ key: "watchtowerArgs", defaultValue }], [valid, { key: "watchtowerArgs", defaultValue, builtin: true }]]) {
+        const res = await update(...entries);
+        expect(res.status, JSON.stringify(entries)).toBe(400);
+        expect((await res.json()).error).toBe("The defaultValue of watchtowerArgs must be a string");
+        expect(await watchtowerArgs()).toBe("--disable-containers=db");
+      }
+    }
+    expect((await update({ key: "watchtowerArgs", defaultValue: "" })).status).toBe(200);
+    expect(await watchtowerArgs()).toBe("");
+  });
+
   test("package manager import route rejects existing manager keys", async () => {
     createCustomPackageManager({ name: "brewlinux", label: "Linuxbrew" });
     const app = new Hono();

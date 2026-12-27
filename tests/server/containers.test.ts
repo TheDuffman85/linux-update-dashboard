@@ -48,6 +48,8 @@ describe("additional Watchtower options", () => {
     expect(parseWatchtowerArgs("--scope $(id);`id`|x")).toEqual(["--scope=$(id);`id`|x"]);
     // Not a container name: Watchtower rejects the value of a switch.
     expect(parseWatchtowerArgs("--cleanup web")).toEqual(["--cleanup=web"]);
+    // An option it does not know can only be set with a value.
+    expect(parseWatchtowerArgs("--new-switch=true --scope= --scope ''")).toEqual(["--new-switch=true", "--scope=", "--scope="]);
     expect(parseWatchtowerArgs("--log-level debug --notify=x")).toEqual(["--log-level=debug", "--notify=x"]);
   });
 
@@ -58,9 +60,13 @@ describe("additional Watchtower options", () => {
     ["--scope {{package}}", "placeholders"],
     ["--run-once=false", "--run-once"], ['--"monitor-only"=false', "--monitor-only"], ["--porcelain v1", "--porcelain"],
     ["--include-stopped", "--include-stopped"], ["--cooldown-delay 1h", "--cooldown-delay"],
+    ["--revive-stopped", "--revive-stopped"], ["--revive-stopped=true", "--revive-stopped"],
+    // Would take the next argument, such as --monitor-only or the name of a container.
+    ["--disable-containers", "needs a value for --disable-containers"], ["--scope --cleanup", "needs a value for --scope"],
+    ["--cleanup --stop-timeout", "needs a value for --stop-timeout"], ["--new-switch", "needs a value for --new-switch"],
     ["--label-take-precedence", "--label-take-precedence"], ["--schedule '@daily'", "--schedule"], ["--interval 5", "--interval"],
     ["--host tcp://x", "--host"], ["--http-api-token x", "--http-api-token"], ["--trace", "--trace"],
-    ["--log-level TRACE", "--log-level trace"], ["--notification-url x://y", "--notification-url"],
+    ["--log-level TRACE", "--log-level trace"], ['--log-level " trace "', "--log-level trace"], ["--log-level='\ttrace\u0085'", "--log-level trace"], ["--notification-url x://y", "--notification-url"],
     ["--notifications slack", "--notifications"], ["--notifications-level info", "--notifications-level"],
     ["--git-password x", "--git-password"], ["--help", "--help"],
   ])("rejects %s", (value, message) => {
@@ -115,6 +121,17 @@ describe.each(["docker", "podman"])("%s", engine => {
     for (const command of [...commands({ watchtowerIncludeStopped: true }), ...commands({ watchtowerIncludeStopped: true, watchtowerMinImageAgeHours: 72 })]) {
       expect(command.match(/ --include-stopped\b/g)).toHaveLength(command.match(/ --run-once\b/g)!.length);
       expect(command).not.toContain("--revive-stopped");
+    }
+  });
+
+  test("restarts one at a time only in runs that upgrade", () => {
+    for (const watchtowerArgs of ["--cleanup --rolling-restart", "--rolling-restart=true --cleanup"]) {
+      const settings = { ...enabled, watchtowerArgs, watchtowerMinImageAgeHours: 72 };
+      const runs = [parser.getCheckCommands(settings)[0], parser.getUpgradeAllCommand(settings), parser.getUpgradePackagesCommand(["web"], settings)]
+        .flatMap(command => command.split("\n").filter(line => line.includes("--run-once")));
+      expect(runs.map(run => [run.includes("--monitor-only"), run.includes("--rolling-restart")]))
+        .toEqual([[true, false], [true, false], [false, true], [true, false], [false, true]]);
+      for (const run of runs) expect(run).toContain("'--cleanup'");
     }
   });
 

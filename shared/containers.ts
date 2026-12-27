@@ -21,13 +21,25 @@ export const WATCHTOWER_ARGS_KEY = "watchtowerArgs";
 // Options the dashboard sets itself, or that change what a run does or prints:
 // - label-take-precedence lets a container label turn off --monitor-only, so that a check
 //   installs updates, and shorten the minimum image age.
+// - revive-stopped starts stopped containers, which are promised to stay stopped.
 // - trace prints the registry logins.
 // - Passwords and notification URLs would be readable in the settings and the activity.
 const RESERVED_WATCHTOWER_OPTION = new RegExp(`^(${[
   "run-once", "porcelain", "monitor-only", "include-stopped", "cooldown-delay", "label-take-precedence",
+  "revive-stopped",
   "schedule", "interval", "update-on-start", "host", "health-check", "help", "trace",
   "http-api-.*", "notifications?(-.*)?", "git-auth-token", "git-password",
 ].join("|")})$`);
+
+// The options of Watchtower that work without a value. Any other one would take the next
+// argument as its value, such as --monitor-only, so that a check installs updates. A switch
+// that is missing here, for example of a newer version, can still be set with =true.
+const WATCHTOWER_SWITCHES = new Set([
+  "cleanup", "debug", "disable-memory-swappiness", "enable-changelog", "enable-lifecycle-hooks",
+  "ephemeral-self-update", "git-compose-stash", "git-enable", "git-insecure-skip-tls", "include-restarting",
+  "label-enable", "no-color", "no-pull", "no-restart", "no-startup-message", "registry-tls-skip",
+  "remove-volumes", "rolling-restart", "tlsverify", "use-compose-depends-on",
+]);
 
 /**
  * Splits Watchtower options as a shell would, without expanding anything, and joins each
@@ -54,7 +66,10 @@ export function parseWatchtowerArgs(value: string): string[] {
     args.push(word);
     takesValue = option[2] === undefined;
   }
-  if (args.some(arg => /^--log-level=trace$/i.test(arg))) throw new Error("cannot contain --log-level trace");
+  const incomplete = args.find(arg => !arg.includes("=") && !WATCHTOWER_SWITCHES.has(arg.slice(2)));
+  if (incomplete) throw new Error(`needs a value for ${incomplete}, such as ${incomplete}=value`);
+  // Watchtower ignores spaces around the level.
+  if (args.some(arg => /^--log-level=\W*trace\W*$/i.test(arg))) throw new Error("cannot contain --log-level trace");
   return args;
 }
 

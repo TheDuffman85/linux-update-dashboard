@@ -2482,6 +2482,15 @@ export function updateCustomPackageManager(name: string, input: {
   const builtinEntryKeys = new Set(shippedEntries.map((entry) => entry.key));
   const storedConfigEntries = parseJson<unknown>(existing?.configEntries, []);
   const rawConfigEntries = input.configEntries === undefined ? storedConfigEntries : input.configEntries;
+  // Without this, a default that is not a string would reset the stored one.
+  const changeableKeys = new Set(shippedEntries.filter((entry) => !entry.secret).map((entry) => entry.key));
+  if (Array.isArray(input.configEntries)) {
+    for (const entry of input.configEntries as unknown[]) {
+      if (isRecord(entry) && changeableKeys.has(String(entry.key)) && typeof entry.defaultValue !== "string") {
+        throw new Error(`The defaultValue of ${entry.key} must be a string`);
+      }
+    }
+  }
   // Built-in entries are part of the definition, not user data; drop them when
   // a client sends the full entry list back. Only changed defaults are stored.
   // An entry the client leaves out keeps the default it has.

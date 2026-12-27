@@ -341,10 +341,22 @@ export function getOwnConfigValue(
 }
 
 /**
- * Keeps only the non-secret entries a system set to something other than their
- * default. An entry left at its default is not stored, so the system follows the
- * default when the package manager's definition changes it. Other settings of the
- * manager, such as deb-get's pinned-update setting, are kept as they are.
+ * Whether a system has a value of its own for a config entry. Older versions filled in
+ * the defaults of custom managers, so there a value that equals the default is none.
+ * That of a built-in entry was set by the user, and stays when the default changes.
+ */
+export function overridesConfigDefault(
+  own: string | undefined,
+  entry: CustomPackageManagerConfigEntry,
+): own is string {
+  return own !== undefined && (entry.builtin === true || own !== entry.defaultValue);
+}
+
+/**
+ * Keeps only the non-secret entries a system has a value of its own for. An entry
+ * left at its default is not stored, so the system follows the default when the
+ * package manager's definition changes it. Other settings of the manager, such as
+ * deb-get's pinned-update setting, are kept as they are.
  */
 export function withoutCustomManagerDefaults(
   configs: PackageManagerConfigs,
@@ -364,7 +376,7 @@ export function withoutCustomManagerDefaults(
       const own = getOwnConfigValue(current, manager.name, entry.key);
       delete kept[entry.key];
       delete kept[storedKey];
-      if (own !== undefined && own !== entry.defaultValue) kept[storedKey] = own;
+      if (overridesConfigDefault(own, entry)) kept[storedKey] = own;
     }
     if (Object.keys(kept).length > 0) next[manager.name] = kept;
     else delete next[manager.name];

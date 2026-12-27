@@ -33,7 +33,7 @@ In an **Upgrade selected** script, use `{{packages}}` or `{{quotedPackages}}` to
 
 Copies of the built-in Docker and Podman scripts use `{{config.watchtowerCheck}}`, `{{config.watchtowerAll}}`, and `{{config.watchtowerSelected}}` to run [Watchtower](README.md#container-updates). A placeholder on a line of its own ends the step if Watchtower fails. To handle the failure in the script, write for example `{{config.watchtowerCheck}} || status=$?`. Custom scripts without these placeholders run independently of the **Use Watchtower** setting.
 
-These placeholders already include the [additional Watchtower options](README.md#container-updates). A script that starts Watchtower itself can insert them with `{{config.watchtowerArgs}}`, which quotes each option for the shell.
+These placeholders already include the [additional Watchtower options](README.md#container-updates). A script that starts Watchtower itself can insert them with `{{config.watchtowerArgs}}`, which quotes each option for the shell. It inserts all of them, so a script that uses `--monitor-only` fails if they include `--rolling-restart`.
 
 ### Mailcow
 

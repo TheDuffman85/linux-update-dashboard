@@ -111,7 +111,7 @@ export function watchtowerCommand(
   // Checked when saved. If a later version allows fewer options, the run fails with the reason.
   const argsError = watchtowerArgsError(watchtowerArgs);
   if (argsError) return `echo ${shellQuote(argsError)} >&2; exit 1`;
-  const args = parseWatchtowerArgs(watchtowerArgs).map(arg => ` ${shellQuote(arg)}`).join("");
+  const args = parseWatchtowerArgs(watchtowerArgs);
   const patterns = packages.map(name => name.replaceAll(".", "[.]"));
   const lines: string[] = [];
   lines.push(engine === "docker"
@@ -134,9 +134,13 @@ export function watchtowerCommand(
   // Unlike -v, --mount fails if the engine cannot see the file, for example because
   // it has a private /tmp. -v would mount an empty directory and ignore the logins.
   const names = selected ? patterns.map(name => ` '${name}'`).join("") : "";
-  // Watchtower recreates a stopped container without starting it, as --revive-stopped is not set.
+  // Watchtower recreates a stopped container without starting it, as --revive-stopped is not allowed.
   const stopped = watchtowerIncludeStopped ? " --include-stopped" : "";
-  const run = (flags: string, name = helper) => `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${stopped}${args}${flags}${names}`;
+  const run = (flags: string, name = helper) => {
+    // Watchtower refuses to combine these two.
+    const runArgs = flags.includes("--monitor-only") ? args.filter(arg => !/^--rolling-restart(=|$)/.test(arg)) : args;
+    return `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${stopped}${runArgs.map(arg => ` ${shellQuote(arg)}`).join("")}${flags}${names}`;
+  };
   if (check) {
     return [
       ...lines,
