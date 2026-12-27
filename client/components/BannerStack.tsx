@@ -50,8 +50,14 @@ export function getShownBannerIndex(keys: string[], selection: BannerSelection |
   return index >= 0 ? index : Math.max(0, Math.min(selection.index, keys.length - 1));
 }
 
-/** A lone banner's dismiss button, which BannerContent lines up with its own buttons. */
-const DismissButtonContext = createContext<ReactNode>(null);
+interface BannerLayout {
+  /** The stack's controls are in the top row, so the banner puts its icon and title there too. */
+  topRow: boolean;
+  /** A lone banner's dismiss button, which BannerContent lines up with its own buttons. */
+  dismissButton?: ReactNode;
+}
+
+const BannerLayoutContext = createContext<BannerLayout>({ topRow: false });
 
 /** Icon, title, text and buttons of one banner. */
 export function BannerContent({
@@ -68,14 +74,39 @@ export function BannerContent({
   tall?: boolean;
   children?: ReactNode;
 }) {
-  const dismissButton = useContext(DismissButtonContext);
+  const { topRow, dismissButton } = useContext(BannerLayoutContext);
+  const iconElement = (
+    <svg className="size-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={ICON_PATHS[icon]} />
+    </svg>
+  );
+
+  if (topRow) {
+    // Without a title, the text itself takes the top row.
+    const body = title ? children : null;
+    const hasBody = !!body || !!actions;
+    return (
+      <div className="text-sm">
+        {/* The end padding keeps the title clear of the stack's controls. */}
+        <div className={`flex min-h-9 gap-3 py-2 ps-4 pe-44 ${hasBody ? "border-b border-current/15" : ""}`}>
+          {iconElement}
+          <div className={`min-w-0 flex-1 ${title ? "font-medium" : ""}`}>{title || children}</div>
+        </div>
+        {hasBody && (
+          <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
+            <div className="min-w-0 flex-1 space-y-1">{body}</div>
+            {actions && <div className="flex flex-wrap justify-end gap-2 sm:shrink-0">{actions}</div>}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="flex gap-3 px-4 py-3 text-sm">
       <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center">
         <div className="flex min-w-0 flex-1 gap-3">
-          <svg className="size-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={ICON_PATHS[icon]} />
-          </svg>
+          {iconElement}
           <div className="min-w-0 flex-1 space-y-1">
             {title && <div className="font-medium">{title}</div>}
             {children}
@@ -130,9 +161,10 @@ export function BannerStack({ banners }: { banners: StackedBanner[] }) {
   );
 
   return (
-    <div className={`mb-6 rounded-xl border ${TONES[shown.neutral ? "neutral" : shown.severity]}`}>
+    <div className={`relative mb-6 rounded-xl border ${TONES[shown.neutral ? "neutral" : shown.severity]}`}>
       {multiple && (
-        <div className="flex items-center justify-end gap-1 border-b border-current/15 px-2 py-1 text-xs">
+        // Laid over the shown banner's top row, so the arrows keep focus when the banner changes.
+        <div className="absolute end-2 top-1 flex items-center gap-1 text-xs">
           <StackButton label={t("components.bannerStack.previous")} path="m15 6-6 6 6 6" onClick={() => move(-1)} />
           <span aria-live="polite" className="min-w-12 text-center tabular-nums">
             {t("components.bannerStack.position", { index: shownIndex + 1, count: sorted.length })}
@@ -145,9 +177,9 @@ export function BannerStack({ banners }: { banners: StackedBanner[] }) {
       {/* Hidden banners stay mounted, so a selection made in one is kept. */}
       {sorted.map((banner, index) => (
         <div key={banner.key} hidden={index !== shownIndex}>
-          <DismissButtonContext value={multiple ? null : dismissButton}>
+          <BannerLayoutContext value={{ topRow: multiple, dismissButton: multiple ? undefined : dismissButton }}>
             {banner.content}
-          </DismissButtonContext>
+          </BannerLayoutContext>
         </div>
       ))}
     </div>
