@@ -83,7 +83,6 @@ vi.mock("../../client/lib/systems", () => ({
   useCreateSystem: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateSystem: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateSystemPackageManagers: () => ({ mutate: vi.fn(), isPending: false }),
-  useUpdateSystemScriptOverrides: () => ({ mutate: vi.fn(), isPending: false }),
   useDeleteSystem: () => ({ mutate: vi.fn(), isPending: false }),
   useSudoersPreview: () => ({ data: undefined, isLoading: false }),
 }));

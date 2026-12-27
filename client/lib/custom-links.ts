@@ -118,8 +118,15 @@ export interface SystemCustomLinkOrder {
   ownOrder: boolean;
 }
 
-export function useSystemCustomLinkOrder(systemId: number) {
+/** What to save of a system's links: `order` sets its own order, null goes back to the page's, and leaving it out keeps it. */
+export interface SystemCustomLinkChoices {
+  linkIds: number[];
+  order?: number[] | null;
+}
+
+export function useSystemCustomLinkOrder(systemId: number, options?: { enabled?: boolean }) {
   return useQuery({
+    enabled: options?.enabled ?? true,
     // Under the links' key, so a link change fetches it again.
     queryKey: [...CUSTOM_LINKS_QUERY_KEY, "system", systemId],
     queryFn: () => apiFetch<SystemCustomLinkOrder>(`/systems/${systemId}/custom-links`),
@@ -175,19 +182,6 @@ export function useDeleteCustomLink() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => apiFetch(`/custom-links/${id}`, { method: "DELETE" }),
-    onSuccess: () => invalidateLinkMenus(qc),
-  });
-}
-
-export function useSetSystemCustomLinks() {
-  const qc = useQueryClient();
-  return useMutation({
-    // `order` sets the system's own order, null goes back to the page's, and leaving it out keeps it.
-    mutationFn: ({ systemId, linkIds, order }: { systemId: number; linkIds: number[]; order?: number[] | null }) =>
-      apiFetch<{ customLinks: SystemCustomLink[] }>(`/systems/${systemId}/custom-links`, {
-        method: "PUT",
-        body: JSON.stringify(order === undefined ? { linkIds } : { linkIds, order }),
-      }),
     onSuccess: () => invalidateLinkMenus(qc),
   });
 }

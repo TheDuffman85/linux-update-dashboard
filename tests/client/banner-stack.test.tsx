@@ -57,6 +57,20 @@ describe("BannerStack", () => {
     expect(locked).toContain('<span class="size-7"></span>');
   });
 
+  test("several banners put the title in the top row, a single one keeps it above its text", () => {
+    const titled: StackedBanner = {
+      key: "titled",
+      severity: "danger",
+      content: <BannerContent icon="info" title="Heading" actions={<button>Go</button>}><p>text</p></BannerContent>,
+    };
+    const topRow = /border-b[^>]*><svg.*?<\/svg><div class="[^"]*font-medium">Heading<\/div><\/div>/;
+    expect(render([titled, banner("tip", "info")])).toMatch(topRow);
+    expect(render([titled])).not.toMatch(topRow);
+    expect(render([titled])).toContain("Heading");
+    // Without a title or buttons, the text is the top row and nothing follows it.
+    expect(render([banner("a", "info"), banner("b", "info")])).not.toContain("border-b border-current");
+  });
+
   test("disables dismissal while it is not possible", () => {
     const warning = banner("warning", "warning", () => {});
     expect(render([{ ...warning, dismissDisabled: true }])).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Dismiss"/);

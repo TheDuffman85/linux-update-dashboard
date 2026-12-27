@@ -264,6 +264,14 @@ export class CustomLinkOrderListError extends Error {
   }
 }
 
+/** Checks choices without storing them. Returns the reason they are invalid, or null. */
+export function getSystemCustomLinksError(linkIds: number[], order?: number[] | null): string | null {
+  const known = new Set(listAllLinks().map((link) => link.id));
+  if ([...linkIds, ...(order ?? [])].some((id) => !known.has(id))) return new CustomLinkNotFoundError().message;
+  if (order && new Set(order).size !== order.length) return new CustomLinkOrderListError().message;
+  return null;
+}
+
 /**
  * Sets which of the other links a system offers. Links on all systems are always
  * offered and cannot be chosen here, so their rows stay as they are: a choice made

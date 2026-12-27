@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "crypto";
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
+import { listGloballyDisabledPkgManagers } from "./active-pkg-managers";
 import {
   customPackageManagers,
   customScripts,
@@ -31,7 +32,14 @@ import {
   parseBuiltinInstalledPackages,
   type InstalledPackage,
 } from "../ssh/installed-packages";
-import { isContainerEngine, type ContainerDetectionWarning } from "../../shared/containers";
+import {
+  containerConfig,
+  isContainerEngine,
+  parseWatchtowerArgs,
+  WATCHTOWER_ARGS_KEY,
+  watchtowerArgsError,
+  type ContainerDetectionWarning,
+} from "../../shared/containers";
 import { watchtowerCommand, watchtowerEnabled } from "../ssh/parsers/containers";
 import { getParser, type ParsedUpdate } from "../ssh/parsers";
 import { APT_DPKG_AUDIT_SCRIPT, APT_UPDATE_COMMAND } from "../ssh/parsers/apt";
@@ -171,6 +179,8 @@ export interface CustomPackageManagerDefinition {
   label: string;
   parserConfig: CustomParserConfig | null;
   configEntries: CustomPackageManagerConfigEntry[];
+  /** False when it is turned off for all systems. */
+  enabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -946,7 +956,7 @@ export function renderCommandTemplate(
     const engine = context.pkgManager;
     command = command.replace(/\{\{config\.watchtower(Check|All|Selected)\}\}/g, (placeholder: string, operation: string, offset: number, source: string) => {
       const action = operation === "Check" ? "check" : operation === "All" ? "all" : "selected";
-      const helper = watchtowerCommand(engine, action, context.config, packages);
+      const helper = watchtowerCommand(engine, action, config, packages);
       if (!helper) return "";
       // A failure must end the step when the placeholder is a command of its own,
       // or the next command would hide it. Inside an expression, such as
@@ -959,6 +969,8 @@ export function renderCommandTemplate(
       // The braces keep `$({{...}})` from becoming an arithmetic expansion.
       return `{ (\n${helper}\n)${ownCommand ? " || exit $?" : ""}; }`;
     });
+    command = command.replaceAll(`{{config.${WATCHTOWER_ARGS_KEY}}}`, () =>
+      parseWatchtowerArgs(containerConfig(config).watchtowerArgs ?? "").map(shellQuote).join(" "));
   }
   let rendered = command
     .replaceAll("{{manager}}", context.pkgManager ?? "")
@@ -1687,6 +1699,8 @@ function serializeCustomScript(row: typeof customScripts.$inferSelect): ScriptDe
 
 function serializeCustomPackageManager(row: typeof customPackageManagers.$inferSelect): CustomPackageManagerDefinition {
   const builtin = BUILTIN_MANAGER_ORDER.includes(row.name);
+  const storedEntries = parseJson<unknown>(row.configEntries, []);
+  const builtinEntries = builtin ? getBuiltinConfigEntries(row.name, storedEntries) : [];
   return {
     id: row.id,
     builtin,
@@ -1694,9 +1708,11 @@ function serializeCustomPackageManager(row: typeof customPackageManagers.$inferS
     label: builtin ? MANAGER_LABELS[row.name] ?? row.name : row.label,
     parserConfig: builtin ? null : parseJson<CustomParserConfig | null>(row.parserConfig, null),
     configEntries: [
-      ...(builtin ? getBuiltinConfigEntries(row.name) : []),
-      ...normalizeCustomPackageManagerConfigEntriesForManager(row.name, parseJson<unknown>(row.configEntries, [])),
+      ...builtinEntries,
+      ...normalizeCustomPackageManagerConfigEntriesForManager(row.name, storedEntries)
+        .filter((entry) => !builtinEntries.some(({ key }) => key === entry.key)),
     ],
+    enabled: row.enabled,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -1734,6 +1750,7 @@ export function listPackageManagerDefinitions(): CustomPackageManagerDefinition[
     label: MANAGER_LABELS[name] ?? name,
     parserConfig: null,
     configEntries: getBuiltinConfigEntries(name),
+    enabled: true,
     createdAt: now,
     updatedAt: now,
   });
@@ -2012,7 +2029,8 @@ function isManagerActiveForSystem(system: {
   pkgManager?: string | null;
   detectedPkgManagers: string | null;
   disabledPkgManagers: string | null;
-}, manager: string): boolean {
+}, manager: string, globallyDisabled: readonly string[]): boolean {
+  if (globallyDisabled.includes(manager)) return false;
   const disabled = parseJson<string[]>(system.disabledPkgManagers, []);
   if (disabled.includes(manager)) return false;
   const detected = parseJson<string[]>(system.detectedPkgManagers, []);
@@ -2022,6 +2040,7 @@ function isManagerActiveForSystem(system: {
 }
 
 function listSystemsUsingPackageManager(manager: string): ScriptUsage[] {
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   return getDb()
     .select({
       systemId: systems.id,
@@ -2033,7 +2052,7 @@ function listSystemsUsingPackageManager(manager: string): ScriptUsage[] {
     .from(systems)
     .orderBy(asc(systems.name), asc(systems.id))
     .all()
-    .filter((system) => isManagerActiveForSystem(system, manager))
+    .filter((system) => isManagerActiveForSystem(system, manager, globallyDisabled))
     .map((system) => ({
       systemId: system.systemId,
       systemName: system.systemName,
@@ -2168,6 +2187,7 @@ function getEffectiveDefaultScriptId(script: ScriptDefinition): string | null {
 }
 
 function listSystemsUsingDefault(script: ScriptDefinition, operationKey: string): ScriptUsage[] {
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   const rows = getDb()
     .select({
       systemId: systems.id,
@@ -2181,7 +2201,7 @@ function listSystemsUsingDefault(script: ScriptDefinition, operationKey: string)
     .all();
 
   return rows
-    .filter((system) => !script.pkgManager || isManagerActiveForSystem(system, script.pkgManager))
+    .filter((system) => !script.pkgManager || isManagerActiveForSystem(system, script.pkgManager, globallyDisabled))
     .filter((system) => {
       const override = getDb()
         .select({ id: systemScriptOverrides.id })
@@ -2204,6 +2224,7 @@ export function listScriptUsages(scriptId: string): ScriptUsage[] {
   const script = getScriptById(scriptId);
   if (!script) return [];
   const operationKey = scriptAssignmentKey(script);
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   const usageMap = new Map<string, ScriptUsage>();
   const addUsage = (usage: ScriptUsage) => {
     usageMap.set(`${usage.systemId}:${usage.operationKey}`, usage);
@@ -2225,7 +2246,7 @@ export function listScriptUsages(scriptId: string): ScriptUsage[] {
     .all()
     .forEach((usage) => {
       const [manager] = usage.operationKey.split("/");
-      if (manager && manager !== "system" && !isManagerActiveForSystem(usage, manager)) return;
+      if (manager && manager !== "system" && !isManagerActiveForSystem(usage, manager, globallyDisabled)) return;
       addUsage({
         systemId: usage.systemId,
         systemName: usage.systemName,
@@ -2256,6 +2277,7 @@ export function listSystemsKeepingOwnChoice(scriptId: string): Array<{ systemId:
   const script = getScriptById(scriptId);
   if (!script || script.operation === "custom_action") return [];
   const operationKey = buildOperationKey(script.operation, script.pkgManager);
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   return getDb()
     .select({
       systemId: systems.id,
@@ -2271,7 +2293,7 @@ export function listSystemsKeepingOwnChoice(scriptId: string): Array<{ systemId:
     .orderBy(asc(systems.name), asc(systems.id))
     .all()
     .filter((row) => row.scriptId !== scriptId)
-    .filter((row) => script.operation === "detect" || !script.pkgManager || isManagerActiveForSystem(row, script.pkgManager))
+    .filter((row) => script.operation === "detect" || !script.pkgManager || isManagerActiveForSystem(row, script.pkgManager, globallyDisabled))
     .map((row) => ({ systemId: row.systemId, systemName: row.systemName }));
 }
 
@@ -2456,12 +2478,28 @@ export function updateCustomPackageManager(name: string, input: {
     const parserConfigError = validateParserConfig(input.parserConfig);
     if (parserConfigError) throw new Error(parserConfigError);
   }
-  const builtinEntryKeys = new Set(getBuiltinConfigEntries(normalizedName).map((entry) => entry.key));
-  const rawConfigEntries = input.configEntries === undefined
-    ? parseJson<unknown>(existing?.configEntries, [])
-    : input.configEntries;
+  const shippedEntries = getBuiltinConfigEntries(normalizedName);
+  const builtinEntryKeys = new Set(shippedEntries.map((entry) => entry.key));
+  const storedConfigEntries = parseJson<unknown>(existing?.configEntries, []);
+  const rawConfigEntries = input.configEntries === undefined ? storedConfigEntries : input.configEntries;
+  // Without this, a default that is not a string would reset the stored one.
+  const changeableKeys = new Set(shippedEntries.filter((entry) => !entry.secret).map((entry) => entry.key));
+  if (Array.isArray(input.configEntries)) {
+    for (const entry of input.configEntries as unknown[]) {
+      if (isRecord(entry) && changeableKeys.has(String(entry.key)) && typeof entry.defaultValue !== "string") {
+        throw new Error(`The defaultValue of ${entry.key} must be a string`);
+      }
+    }
+  }
   // Built-in entries are part of the definition, not user data; drop them when
-  // a client sends the full entry list back.
+  // a client sends the full entry list back. Only changed defaults are stored.
+  // An entry the client leaves out keeps the default it has.
+  const changedDefaults = getBuiltinConfigEntries(
+    normalizedName,
+    [...(Array.isArray(rawConfigEntries) ? rawConfigEntries : []), ...(Array.isArray(storedConfigEntries) ? storedConfigEntries : [])],
+  )
+    .map(({ key, defaultValue }) => ({ key, defaultValue: defaultValue.trim() }))
+    .filter(({ key, defaultValue }) => defaultValue !== shippedEntries.find((entry) => entry.key === key)?.defaultValue);
   const userConfigEntries = Array.isArray(rawConfigEntries)
     ? rawConfigEntries.filter((entry) =>
         !(isRecord(entry) && (entry.builtin === true || builtinEntryKeys.has(String(entry.key)))))
@@ -2472,7 +2510,13 @@ export function updateCustomPackageManager(name: string, input: {
     normalizedName,
   );
   if (configEntryError) throw new Error(configEntryError);
-  const configEntries = normalizeCustomPackageManagerConfigEntriesForManager(normalizedName, userConfigEntries);
+  const changedArgs = changedDefaults.find((entry) => isContainerEngine(normalizedName) && entry.key === WATCHTOWER_ARGS_KEY);
+  const argsError = changedArgs && watchtowerArgsError(changedArgs.defaultValue);
+  if (argsError) throw new Error(argsError);
+  const configEntries = [
+    ...changedDefaults,
+    ...normalizeCustomPackageManagerConfigEntriesForManager(normalizedName, userConfigEntries),
+  ];
 
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   const values = {
@@ -2500,6 +2544,29 @@ export function updateCustomPackageManager(name: string, input: {
   pruneSystemSecretRefs();
   if ((existing?.configEntries ?? null) !== values.configEntries) markPackageManagerDetectionStale();
   return serializeCustomPackageManager(row);
+}
+
+/**
+ * Saves whether systems may use a package manager, and tells if that changed. What the
+ * systems hold for it is up to `setPackageManagerEnabled` in the system service.
+ */
+export function storePackageManagerEnabled(
+  name: string,
+  enabled: boolean,
+): { manager: CustomPackageManagerDefinition; changed: boolean } {
+  const normalizedName = name.trim().toLowerCase();
+  const existing = listPackageManagerDefinitions().find((manager) => manager.name === normalizedName);
+  if (!existing) throw new Error("Package manager not found");
+  if (existing.enabled === enabled) return { manager: existing, changed: false };
+  const updatedAt = new Date().toISOString().replace("T", " ").slice(0, 19);
+  // A built-in manager only has a row once something about it was changed.
+  const row = getDb()
+    .insert(customPackageManagers)
+    .values({ name: normalizedName, label: existing.label, enabled, updatedAt })
+    .onConflictDoUpdate({ target: customPackageManagers.name, set: { enabled, updatedAt } })
+    .returning()
+    .get();
+  return { manager: serializeCustomPackageManager(row), changed: true };
 }
 
 export function deleteCustomPackageManager(name: string, options: { deleteScripts?: boolean } = {}): void {
@@ -2843,10 +2910,11 @@ export function replaceSystemOverrides(systemId: number, overrides: Record<strin
 
 /** Drops a system's overrides of the given package managers' scripts. */
 export function removeSystemOverridesForPackageManagers(systemId: number, managers: readonly string[]): void {
-  const prefixes = managers.filter((manager) => manager && manager !== "system").map((manager) => `${manager}/`);
-  if (prefixes.length === 0) return;
+  // Compared as a whole: "system/custom_action" is no manager, but the start of other keys.
+  const names = new Set(managers.filter((manager) => manager !== "system"));
+  if (names.size === 0) return;
   const changes = Object.keys(getSystemOverrides(systemId))
-    .filter((key) => prefixes.some((prefix) => key.startsWith(prefix)))
+    .filter((key) => names.has(key.split("/")[0]))
     .map((key) => [key, null] as const);
   if (changes.length) setSystemOverrides(systemId, Object.fromEntries(changes));
 }
@@ -3079,8 +3147,8 @@ function withConfigDefaults(
     ? config as Record<string, unknown>
     : {};
   const builtinDefaults: Record<string, Record<string, unknown>> = {
-    docker: { watchtowerEnabled: false, watchtowerMinImageAgeHours: 0 },
-    podman: { watchtowerEnabled: false, watchtowerMinImageAgeHours: 0 },
+    docker: { watchtowerEnabled: false, watchtowerIncludeStopped: false, watchtowerMinImageAgeHours: 0 },
+    podman: { watchtowerEnabled: false, watchtowerIncludeStopped: false, watchtowerMinImageAgeHours: 0 },
     apt: {
       defaultUpgradeMode: "upgrade",
     },
@@ -3214,6 +3282,23 @@ export interface PackageManagerDetection {
   unanswered: string[];
 }
 
+/** The package managers a detection looks for: those not turned off for all systems. */
+export function listPackageManagersToDetect(): string[] {
+  return listPackageManagerDefinitions().filter((manager) => manager.enabled).map((manager) => manager.name);
+}
+
+/**
+ * YUM is often DNF under its old name, and detection normally prefers DNF. With DNF turned
+ * off for all systems, this built-in command tells such a host from one with the real YUM,
+ * so that it does not come back as a YUM system. No script assigned to DNF runs for it.
+ */
+export function getYumAliasProbe(): ScriptStep | null {
+  const enabled = listPackageManagersToDetect();
+  if (enabled.includes("dnf") || !enabled.includes("yum")) return null;
+  const command = getPackageManagerDetectionCommands().find((entry) => entry.name === "dnf")!.command;
+  return { label: "Check whether YUM is DNF", command };
+}
+
 /**
  * Runs each package manager's detection on the host. A manager whose detection could
  * not run or finish (the connection dropped, or it timed out) keeps its answer from
@@ -3241,27 +3326,14 @@ export async function detectPackageManagersWithScripts(
     ? getDb().select({ configs: systems.pkgManagerConfigs }).from(systems).where(eq(systems.id, systemId)).get()?.configs
     : serializedConfigs;
   const configs = parsePackageManagerConfigs(savedConfigs, definitions);
-  const candidates = [...BUILTIN_MANAGER_ORDER, ...listCustomPackageManagers().map((manager) => manager.name)];
-  for (const name of candidates) {
+  const runDetection = async (pkgManager: string, { label, command }: ScriptStep) => {
     if (signal?.aborted) throw new OperationCancelledError();
-    const steps = resolveRuntimeSteps({
-      systemId,
-      operation: "detect",
-      pkgManager: name,
-      pkgManagerConfig: getManagerConfig(configs, name),
-    });
-    if (!steps.length) continue;
-    const started = {
-      label: steps[0].label || `Detect ${MANAGER_LABELS[name] ?? name}`,
-      command: steps[0].command,
-      pkgManager: name,
-      startedAt: activityTimestamp(),
-    };
+    const started = { label, command, pkgManager, startedAt: activityTimestamp() };
     reporter?.started?.(started);
-    let result;
     try {
-      result = await sshManager.runCommand(conn, started.command, 10, undefined, undefined, signal);
+      const result = await sshManager.runCommand(conn, command, 10, undefined, undefined, signal);
       if (signal?.aborted) throw new OperationCancelledError();
+      return { started, result };
     } catch (error) {
       const failure = signal?.aborted ? new OperationCancelledError() : error;
       reporter?.finished({
@@ -3273,6 +3345,22 @@ export async function detectPackageManagersWithScripts(
       });
       throw failure;
     }
+  };
+  for (const name of listPackageManagersToDetect()) {
+    if (signal?.aborted) throw new OperationCancelledError();
+    // Asked each time, as one can be turned off while the managers before it are looked for.
+    if (listGloballyDisabledPkgManagers().includes(name)) continue;
+    const steps = resolveRuntimeSteps({
+      systemId,
+      operation: "detect",
+      pkgManager: name,
+      pkgManagerConfig: getManagerConfig(configs, name),
+    });
+    if (!steps.length) continue;
+    const { started, result } = await runDetection(name, {
+      label: steps[0].label || `Detect ${MANAGER_LABELS[name] ?? name}`,
+      command: steps[0].command,
+    });
     const { stdout, exitCode } = result;
     const found = exitCode === 0 && stdout.includes("found");
     const warning = containerDetectionWarning(name, result);
@@ -3296,7 +3384,30 @@ export async function detectPackageManagersWithScripts(
   if (detected.includes("dnf") && detected.includes("yum")) {
     detected.splice(detected.indexOf("yum"), 1);
   }
-  return { detected, unanswered, detectionWarnings: detectionWarnings.length ? detectionWarnings : undefined };
+  const yumAliasProbe = getYumAliasProbe();
+  if (yumAliasProbe && detected.includes("yum")) {
+    const { started, result } = await runDetection("yum", yumAliasProbe);
+    const unknown = result.exitCode === -1;
+    const isDnf = result.exitCode === 0 && result.stdout.includes("found");
+    if (unknown && !unanswered.includes("yum")) unanswered.push("yum");
+    if (isDnf || (unknown && !previous.includes("yum"))) detected.splice(detected.indexOf("yum"), 1);
+    reporter?.finished({
+      ...started,
+      output: unknown ? null : isDnf ? "YUM is DNF, which is turned off for all systems" : "YUM is not DNF",
+      error: unknown ? "Detection could not run or finish; it is repeated at the next check." : null,
+      status: unknown ? "warning" : "success",
+      completedAt: activityTimestamp(),
+    });
+  }
+  // One that was turned off during its own detection is not missed if that had no answer.
+  const globallyDisabled = listGloballyDisabledPkgManagers();
+  const isEnabled = (name: string) => !globallyDisabled.includes(name);
+  const warnings = detectionWarnings.filter((warning) => isEnabled(warning.engine));
+  return {
+    detected: detected.filter(isEnabled),
+    unanswered: unanswered.filter(isEnabled),
+    detectionWarnings: warnings.length ? warnings : undefined,
+  };
 }
 
 export function isCustomPackageManager(name: string): boolean {

@@ -13,8 +13,8 @@ import { getEncryptor, initEncryptor } from "../../server/security";
 import { EXIT_FILES_GONE, EXIT_MONITORING_LOST, getSSHManager, initSSHManager } from "../../server/ssh/connection";
 import { OperationCancelledError } from "../../server/services/active-operation-store";
 import { importCustomPackageManagerBundle } from "../../server/services/script-service";
-import { createSystem } from "../../server/services/system-service";
-import { applyFullUpgradeAll, applyUpgradeAll, applyUpgradePackages, getUpgradeAllCommandSnapshot } from "../../server/services/update-service";
+import { createSystem, setPackageManagerEnabled, updateSystemPackageManagers } from "../../server/services/system-service";
+import { applyAutoremove, applyFullUpgradeAll, applyUpgradeAll, applyUpgradePackages, getUpgradeAllCommandSnapshot } from "../../server/services/update-service";
 import { createUpgradeBatch, getUpgradeBatchResults, runUpgradeBatches, waitForUpgradeBatch } from "../../server/services/upgrade-batch-service";
 import { SYSTEM_INFO_OUTPUT } from "../helpers/script-harness";
 
@@ -149,6 +149,171 @@ describe("upgrading everything with a custom package manager", () => {
     vi.useRealTimers();
     closeDatabase();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  describe("a manager turned off while the one before it runs", () => {
+    const turnOff = {
+      "for all systems": () => { setPackageManagerEnabled("snap", false); },
+      "for the system": (systemId: number) => updateSystemPackageManagers(systemId, { disabledPkgManagers: ["snap"] }),
+    };
+
+    function setUp(turnOffSnap: (systemId: number) => void): number {
+      const systemId = addSystem("Ubuntu", "127.0.0.1", ["apt", "snap"]);
+      addUpdates(systemId, ["curl"], "apt");
+      addUpdates(systemId, ["zoom"], "snap");
+      respond = () => {
+        turnOffSnap(systemId);
+        return { exitCode: 0 };
+      };
+      return systemId;
+    }
+
+    test.each(Object.entries(turnOff))("is not upgraded with everything: %s", async (_name, turnOffSnap) => {
+      const systemId = setUp(turnOffSnap);
+
+      const result = await applyUpgradeAll(systemId);
+
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toContain("apt-get");
+      expect(result).toMatchObject({ success: true, warning: true });
+      expect(result.output).toContain("[snap] Not upgraded, as snap was turned off");
+      expect(getUpgradeHistory(systemId)).toMatchObject([
+        { pkgManager: "apt", status: "success" },
+        { pkgManager: "snap", status: "warning", command: null },
+      ]);
+    });
+
+    test.each(Object.entries(turnOff))("is not upgraded by selected packages: %s", async (_name, turnOffSnap) => {
+      const systemId = setUp(turnOffSnap);
+
+      const result = await applyUpgradePackages(systemId, ["curl", "zoom"]);
+
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toContain("curl");
+      expect(result.success).toBe(false);
+      expect(result.output).toContain("[snap] Not upgraded, as snap was turned off: zoom");
+    });
+
+    test.each([
+      ["for all systems", () => {
+        setPackageManagerEnabled("dockcheck", false);
+        setPackageManagerEnabled("dockcheck", true);
+      }],
+      ["for the system", (id: number) => {
+        updateSystemPackageManagers(id, { disabledPkgManagers: ["dockcheck"] });
+        updateSystemPackageManagers(id, { disabledPkgManagers: [] });
+      }],
+    ] as Array<[string, (id: number) => void]>)("and on again does not run its next package: %s", async (_name, toggle) => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["radarr", "sonarr"]);
+      respond = () => {
+        toggle(systemId);
+        return { exitCode: 0 };
+      };
+
+      const result = await applyUpgradePackages(systemId, ["radarr", "sonarr"]);
+
+      expect(commands).toEqual(["dockcheck upgrade radarr"]);
+      expect(result.output).toContain("Not upgraded, as dockcheck was turned off: sonarr");
+      // It is on, so a new upgrade runs.
+      addUpdates(systemId, ["lidarr"]);
+      respond = () => ({ exitCode: 0 });
+      expect((await applyUpgradePackages(systemId, ["lidarr"])).success).toBe(true);
+    });
+
+    test("does not run its next package", async () => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["radarr", "sonarr"]);
+      respond = () => {
+        setPackageManagerEnabled("dockcheck", false);
+        return { exitCode: 0 };
+      };
+
+      const result = await applyUpgradePackages(systemId, ["radarr", "sonarr"]);
+
+      expect(commands).toEqual(["dockcheck upgrade radarr"]);
+      expect(result.success).toBe(false);
+      expect(result.output).toContain("Not upgraded, as dockcheck was turned off: sonarr");
+    });
+
+    test("is not cleaned up", async () => {
+      const systemId = addSystem("Ubuntu", "127.0.0.1", ["apt", "flatpak"]);
+      respond = () => {
+        setPackageManagerEnabled("flatpak", false);
+        return { exitCode: 0 };
+      };
+
+      const result = await applyAutoremove(systemId);
+
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toContain("apt-get");
+      expect(result).toMatchObject({ success: true, warning: true });
+      expect(result.output).toContain("[flatpak] Not run, as flatpak was turned off");
+    });
+  });
+
+  describe("a queued upgrade whose updates are gone once it runs", () => {
+    /** Queues an upgrade of a system with APT and Snap, then runs it once `change` was made. */
+    async function runAfter(updates: Array<[pkgManager: string, name: string]>, change: (systemId: number) => void) {
+      const systemId = addSystem("Ubuntu", "127.0.0.1", ["apt", "snap"]);
+      for (const [pkgManager, name] of updates) addUpdates(systemId, [name], pkgManager);
+      const { batchId } = createUpgradeBatch([{ systemId }], { autoRun: false });
+      change(systemId);
+      await waitForUpgradeBatch(batchId);
+      return { systemId, status: getUpgradeBatchResults(batchId)[0].status };
+    }
+
+    test.each([
+      ["for all systems", () => { setPackageManagerEnabled("apt", false); }],
+      ["for the system", (id: number) => updateSystemPackageManagers(id, { disabledPkgManagers: ["apt"] })],
+    ] as Array<[string, (id: number) => void]>)("upgrades no other manager if its own was turned off %s", async (_name, turnOff) => {
+      const { systemId, status } = await runAfter([["apt", "curl"]], turnOff);
+
+      expect(commands).toEqual([]);
+      expect(status).toBe("failed");
+      expect(getUpgradeHistory(systemId)).toMatchObject([
+        { pkgManager: "apt", status: "failed", error: "Not upgraded, as apt was turned off" },
+      ]);
+    });
+
+    test("upgrades no other manager if its own is no longer found", async () => {
+      const { systemId, status } = await runAfter([["apt", "curl"]], (id) => {
+        getDb().delete(updateCache).run();
+        getDb().update(systems).set({ pkgManager: "snap", detectedPkgManagers: '["snap"]' }).where(eq(systems.id, id)).run();
+      });
+
+      expect(commands).toEqual([]);
+      expect(status).toBe("failed");
+      expect(getUpgradeHistory(systemId)).toMatchObject([{ error: "No apt updates are left to upgrade" }]);
+    });
+
+    test("still upgrades the other managers it was queued for", async () => {
+      const { status } = await runAfter([["apt", "curl"], ["snap", "zoom"]], () => { setPackageManagerEnabled("apt", false); });
+
+      expect(commands).toEqual([expect.stringContaining("snap refresh")]);
+      expect(status).toBe("success");
+    });
+
+    test("runs nothing blindly", async () => {
+      const { systemId, status } = await runAfter([["snap", "zoom"]], () => { getDb().delete(updateCache).run(); });
+
+      expect(commands).toEqual([]);
+      expect(status).toBe("failed");
+      expect(getUpgradeHistory(systemId)).toMatchObject([{ error: "No snap updates are left to upgrade" }]);
+    });
+
+    test("leaves out updates that another manager found since", async () => {
+      const { systemId, status } = await runAfter([["apt", "curl"]], (id) => {
+        setPackageManagerEnabled("apt", false);
+        addUpdates(id, ["zoom"], "snap");
+      });
+
+      expect(commands).toEqual([]);
+      expect(status).toBe("failed");
+      expect(getDb().select().from(updateCache).where(eq(updateCache.systemId, systemId)).all()).toHaveLength(1);
+    });
   });
 
   // custom-upgrade-selected-fallback.test.ts covers the normal upgrade.
@@ -663,6 +828,63 @@ describe("upgrading everything with a custom package manager", () => {
       const entries = getUpgradeHistory(systemId);
       expect(entries).toHaveLength(1);
       expect(getPackageSteps(entries[0])).toEqual([["bazarr", "success"], ["radarr", "success"], ["sonarr", "success"]]);
+    });
+
+    test("starts nothing for a manager that was turned off meanwhile", async () => {
+      importDockcheck("upgrade_all");
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck", "snap"]);
+      addUpdates(systemId, ["radarr"]);
+      addUpdates(systemId, ["core22"], "snap");
+      (getSSHManager() as any).resumePersistentCommand = async () => {
+        setPackageManagerEnabled("snap", false);
+        return { stdout: "updated", stderr: "", exitCode: 0 };
+      };
+
+      const batchId = await restartDuring(systemId, (command) => command.includes("dockcheck"));
+
+      expect(commands).toEqual([]);
+      expect(getUpgradeHistory(systemId)).toMatchObject([
+        { pkgManager: "dockcheck", status: "success" },
+        { pkgManager: "snap", status: "warning", command: null, error: "Not upgraded, as snap was turned off" },
+      ]);
+      expect(getUpgradeBatchResults(batchId)).toMatchObject([{ systemId, status: "warning" }]);
+    });
+
+    test("a single-package script stops when its manager was turned off and on before the restart", async () => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["radarr", "sonarr"]);
+      respond = (command) => {
+        if (command.includes("radarr")) {
+          setPackageManagerEnabled("dockcheck", false);
+          setPackageManagerEnabled("dockcheck", true);
+        }
+        return { exitCode: 0 };
+      };
+
+      const batchId = await restartDuring(systemId, (command) => command.includes("radarr"));
+
+      expect(commands).toEqual([]);
+      expect(getUpgradeBatchResults(batchId)).toMatchObject([{ status: "warning" }]);
+      expect(getUpgradeHistory(systemId)[0].error).toContain("dockcheck was turned off: sonarr");
+    });
+
+    test("a single-package script stops once its manager is turned off", async () => {
+      importDockcheckScripts([{ operation: "upgrade_selected", commands: ["dockcheck upgrade {{package}}"] }]);
+      const systemId = addSystem("Docker host", "127.0.0.1", ["dockcheck"]);
+      addUpdates(systemId, ["bazarr", "radarr", "sonarr"]);
+      (getSSHManager() as any).resumePersistentCommand = async () => {
+        setPackageManagerEnabled("dockcheck", false);
+        return { stdout: "updated", stderr: "", exitCode: 0 };
+      };
+
+      await restartDuring(systemId, (command) => command.includes("radarr"));
+
+      // The one that was running is followed to its end.
+      expect(commands).toEqual([]);
+      const [entry] = getUpgradeHistory(systemId);
+      expect(entry).toMatchObject({ status: "warning", error: "Not upgraded, as dockcheck was turned off: sonarr" });
+      expect(getPackageSteps(entry)).toEqual([["bazarr", "success"], ["radarr", "success"]]);
     });
 
     test("follows the interrupted manager and then only those after it, whatever the cache lists now", async () => {

@@ -330,3 +330,56 @@ export function normalizePackageManagerSecretRefs(
   }
   return Object.keys(next).length > 0 ? next : null;
 }
+
+/** The value a system set for a manager's config entry, if it set one. */
+export function getOwnConfigValue(
+  config: CustomPackageManagerConfig,
+  manager: string,
+  key: string,
+): string | undefined {
+  return config[key] ?? config[getLegacyCustomConfigKey(manager, key)];
+}
+
+/**
+ * Whether a system has a value of its own for a config entry. Older versions filled in
+ * the defaults of custom managers, so there a value that equals the default is none.
+ * That of a built-in entry was set by the user, and stays when the default changes.
+ */
+export function overridesConfigDefault(
+  own: string | undefined,
+  entry: CustomPackageManagerConfigEntry,
+): own is string {
+  return own !== undefined && (entry.builtin === true || own !== entry.defaultValue);
+}
+
+/**
+ * Keeps only the non-secret entries a system has a value of its own for. An entry
+ * left at its default is not stored, so the system follows the default when the
+ * package manager's definition changes it. Other settings of the manager, such as
+ * deb-get's pinned-update setting, are kept as they are.
+ */
+export function withoutCustomManagerDefaults(
+  configs: PackageManagerConfigs,
+  managers: readonly CustomPackageManagerConfigDefinition[],
+): PackageManagerConfigs {
+  const next: PackageManagerConfigs = { ...configs };
+  for (const manager of managers) {
+    if (!manager.configEntries?.length) continue;
+    const value = next[manager.name];
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const current = value as CustomPackageManagerConfig;
+    const kept: CustomPackageManagerConfig = { ...current };
+    for (const entry of manager.configEntries) {
+      if (entry.secret) continue;
+      // Stored under the key without the manager's prefix, as the settings are read.
+      const storedKey = getLegacyCustomConfigKey(manager.name, entry.key);
+      const own = getOwnConfigValue(current, manager.name, entry.key);
+      delete kept[entry.key];
+      delete kept[storedKey];
+      if (overridesConfigDefault(own, entry)) kept[storedKey] = own;
+    }
+    if (Object.keys(kept).length > 0) next[manager.name] = kept;
+    else delete next[manager.name];
+  }
+  return next;
+}

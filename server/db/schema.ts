@@ -160,6 +160,8 @@ export const systems = sqliteTable("systems", {
   // Set when the SSH target changed since the list above was found, so it may describe another machine.
   pkgManagersFromOldTarget: integer("pkg_managers_from_old_target").notNull().default(0),
   disabledPkgManagers: text("disabled_pkg_managers"),
+  /** JSON `{ "apt": 2 }`: how often each manager was turned off, for this system or for all. */
+  pkgManagerTurnOffs: text("pkg_manager_turn_offs"),
   pkgManagerConfigs: text("pkg_manager_configs"),
   pkgManagerSecretRefs: text("pkg_manager_secret_refs"),
   autoHideKeptBackUpdates: integer("auto_hide_kept_back_updates")
@@ -515,6 +517,8 @@ export const upgradeBatchItems = sqliteTable("upgrade_batch_items", {
   onlyPkgManager: text("only_pkg_manager"),
   /** JSON `["apt"]`: the package managers an "upgrade" is limited to, or null for all of them. */
   onlyPkgManagers: text("only_pkg_managers"),
+  /** JSON `["apt"]`: the package managers that had updates when an "upgrade" was queued. It upgrades no others. */
+  queuedPkgManagers: text("queued_pkg_managers"),
   status: text("status").notNull().default("queued"),
   command: text("command"),
   pkgManager: text("pkg_manager").notNull().default("system"),
@@ -582,6 +586,8 @@ export const customPackageManagers = sqliteTable("custom_package_managers", {
   label: text("label").notNull(),
   parserConfig: text("parser_config"),
   configEntries: text("config_entries"),
+  /** Off means no system uses it: it is not detected, checked or upgraded anywhere. */
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),

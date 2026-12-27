@@ -3,6 +3,7 @@ import Sortable from "sortablejs";
 import { Layout } from "../components/Layout";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
+import { Switch } from "../components/Switch";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ViewToggle } from "../components/ViewToggle";
 import { useStoredFlag } from "../hooks/useStoredFlag";
@@ -19,6 +20,7 @@ import {
   formatScriptCommand,
   useImportPackageManagerBundle,
   useScripts,
+  useSetPackageManagerEnabled,
   useSwitchSystemsToDefault,
   useUpdatePackageManager,
   useUpdateScript,
@@ -53,6 +55,7 @@ import {
   toOutputRuleDrafts,
   type EditorStep,
 } from "../lib/output-rules";
+import { WATCHTOWER_ARGS_KEY } from "../../shared/containers";
 import { getOutputRuleScope } from "../../shared/output-rules";
 import { findPrivilegeEscalation } from "../../shared/privilege-escalation";
 import { BUILTIN_PACKAGE_MANAGER_LABELS, BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
@@ -315,6 +318,7 @@ const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
 const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "service_restart_scan", "needrestart_scan", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
 const WATCHTOWER_KEYS = [
   { key: "watchtowerEnabled", descriptionKey: "components.systemForm.useWatchtower", description: "Use Watchtower" },
+  { key: "watchtowerIncludeStopped", descriptionKey: "components.systemForm.watchtowerIncludeStopped", description: "Include stopped containers" },
   { key: "watchtowerMinImageAgeHours", descriptionKey: "components.systemForm.watchtowerMinImageAge", description: "Minimum image age (hours)" },
   { key: "watchtowerCheck", descriptionKey: "pages.scripts.operation.checkUpdates", description: "Check updates" },
   { key: "watchtowerAll", descriptionKey: "pages.scripts.operation.upgradeAll", description: "Upgrade all" },
@@ -432,6 +436,7 @@ type PackageManagerDraft = {
 type ManagedPackageManager = PackageManagerDraft & {
   builtin: boolean;
   registered: boolean;
+  enabled: boolean;
   scriptCount: number;
   customScriptCount: number;
   operations: ScriptOperation[];
@@ -737,6 +742,12 @@ function isGeneratedConfigPlaceholder(placeholder: PlaceholderHelpEntry): boolea
 function translateStepBadge(label: string, t: Translate): string {
   const key = STEP_BADGE_LABEL_KEYS[label];
   return key ? t(key) : label;
+}
+
+function configEntryDescription(entry: CustomPackageManagerConfigEntry, t: Translate): string | undefined {
+  return entry.builtin && entry.key === WATCHTOWER_ARGS_KEY
+    ? t("components.systemForm.watchtowerArgsDescription")
+    : entry.description?.trim();
 }
 
 function translatePlaceholderDescription(placeholder: PlaceholderHelpEntry, t: Translate): string {
@@ -1128,7 +1139,7 @@ export function ScriptEditor({
       : {
           id: `config.${entry.key}`,
           token: `{{config.${entry.key}}}`,
-          description: entry.description?.trim()
+          description: configEntryDescription(entry, t)
             || (entry.defaultValue
               ? t("pages.scripts.defaultValueInline", { value: entry.defaultValue })
               : t("pages.scripts.customConfigValue")),
@@ -1977,8 +1988,9 @@ export function PackageManagerEditor({
                   <input
                     value={entry.key}
                     onChange={(e) => updateConfigEntry(index, { key: e.target.value })}
-                    className={inputClass}
+                    className={`${inputClass} disabled:opacity-60`}
                     placeholder="channel"
+                    disabled={entry.builtin}
                   />
                 </div>
                 {entry.secret ? (
@@ -1998,64 +2010,69 @@ export function PackageManagerEditor({
                       value={entry.defaultValue}
                       onChange={(e) => updateConfigEntry(index, { defaultValue: e.target.value })}
                       className={inputClass}
-                      placeholder="stable"
+                      placeholder={entry.builtin ? undefined : "stable"}
                     />
                   </div>
                 )}
                 <div>
                   <label className={labelClass}>{t("pages.scripts.description")}</label>
                   <input
-                    value={entry.description ?? ""}
+                    value={(entry.builtin ? configEntryDescription(entry, t) : entry.description) ?? ""}
                     onChange={(e) => updateConfigEntry(index, { description: e.target.value })}
-                    className={inputClass}
+                    className={`${inputClass} disabled:opacity-60`}
+                    disabled={entry.builtin}
                     placeholder={t("pages.scripts.optional")}
                   />
                 </div>
-                <div className="flex items-end">
-                  <button
-                    type="button"
-                    onClick={() => removeConfigEntry(index)}
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20"
-                    title={t("pages.scripts.removeConfigEntry")}
-                    aria-label={t("pages.scripts.removeConfigEntry")}
-                  >
-                    -
-                  </button>
-                </div>
-                <div className="flex flex-col gap-2 text-sm md:col-span-4 sm:flex-row sm:flex-wrap sm:gap-x-6">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={entry.secret === true}
-                      onChange={(e) => updateConfigEntry(index, e.target.checked
-                        ? {
-                            secret: true,
-                            defaultValue: "",
-                            envVar: entry.envVar || suggestSecretEnvVar(entry.key),
-                            sudoEnvKeep: entry.sudoEnvKeep ?? false,
-                          }
-                        : { secret: undefined, envVar: undefined, sudoEnvKeep: undefined })}
-                      className="rounded"
-                    />
-                    <span>{t("pages.scripts.secretEntry")}</span>
-                  </label>
-                  {entry.secret && (
+                {!entry.builtin && (
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => removeConfigEntry(index)}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20"
+                      title={t("pages.scripts.removeConfigEntry")}
+                      aria-label={t("pages.scripts.removeConfigEntry")}
+                    >
+                      -
+                    </button>
+                  </div>
+                )}
+                {!entry.builtin && (
+                  <div className="flex flex-col gap-2 text-sm md:col-span-4 sm:flex-row sm:flex-wrap sm:gap-x-6">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={entry.sudoEnvKeep === true}
-                        onChange={(e) => updateConfigEntry(index, { sudoEnvKeep: e.target.checked })}
+                        checked={entry.secret === true}
+                        onChange={(e) => updateConfigEntry(index, e.target.checked
+                          ? {
+                              secret: true,
+                              defaultValue: "",
+                              envVar: entry.envVar || suggestSecretEnvVar(entry.key),
+                              sudoEnvKeep: entry.sudoEnvKeep ?? false,
+                            }
+                          : { secret: undefined, envVar: undefined, sudoEnvKeep: undefined })}
                         className="rounded"
                       />
-                      <span>{t("pages.scripts.secretSudoEnvKeep")}</span>
+                      <span>{t("pages.scripts.secretEntry")}</span>
                     </label>
-                  )}
-                  {entry.secret && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 sm:basis-full">
-                      {t("pages.scripts.secretEntryHint")}
-                    </p>
-                  )}
-                </div>
+                    {entry.secret && (
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={entry.sudoEnvKeep === true}
+                          onChange={(e) => updateConfigEntry(index, { sudoEnvKeep: e.target.checked })}
+                          className="rounded"
+                        />
+                        <span>{t("pages.scripts.secretSudoEnvKeep")}</span>
+                      </label>
+                    )}
+                    {entry.secret && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 sm:basis-full">
+                        {t("pages.scripts.secretEntryHint")}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -2084,6 +2101,8 @@ function PackageManagersPanel({
   onEditManager,
   onExportManager,
   onDeleteManager,
+  onToggleManager,
+  toggling,
 }: {
   managers: ManagedPackageManager[];
   open: boolean;
@@ -2091,6 +2110,8 @@ function PackageManagersPanel({
   onEditManager: (manager: ManagedPackageManager) => void;
   onExportManager: (manager: ManagedPackageManager) => void;
   onDeleteManager: (manager: ManagedPackageManager) => void;
+  onToggleManager: (manager: ManagedPackageManager) => void;
+  toggling: boolean;
 }) {
   const { t } = useI18n();
   const customCount = managers.filter((manager) => !manager.builtin).length;
@@ -2130,7 +2151,8 @@ function PackageManagersPanel({
       {open && (
         <div className="border-t border-border px-4 pb-4 pt-3">
           <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-            {t("pages.scripts.packageManagersDescription")}
+            {t("pages.scripts.packageManagersDescription")}{" "}
+            {t("pages.scripts.packageManagersDisableHint")}
           </p>
           <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3">
             {managers.map((manager) => (
@@ -2154,6 +2176,11 @@ function PackageManagersPanel({
                           {t("pages.scripts.scriptOnly")}
                         </Badge>
                       )}
+                      {!manager.enabled && (
+                        <Badge variant="warning" small>
+                          {t("common.disabled")}
+                        </Badge>
+                      )}
                       <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-slate-900 dark:text-slate-300">
                         {manager.name}
                       </code>
@@ -2167,7 +2194,14 @@ function PackageManagersPanel({
                     </div>
                   </div>
                   {manager.registered && (
-                    <div className="flex shrink-0 gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Switch
+                        checked={manager.enabled}
+                        onChange={() => onToggleManager(manager)}
+                        label={t("pages.scripts.useManagerOnAllSystems", { name: manager.label })}
+                        title={t("pages.scripts.useManagerOnAllSystems", { name: manager.label })}
+                        disabled={toggling}
+                      />
                       <button
                         type="button"
                         onClick={() => onEditManager(manager)}
@@ -2245,6 +2279,7 @@ export default function Scripts() {
   const updatePackageManager = useUpdatePackageManager();
   const deletePackageManager = useDeletePackageManager();
   const importPackageManagerBundle = useImportPackageManagerBundle();
+  const setPackageManagerEnabled = useSetPackageManagerEnabled();
   const switchSystemsToDefault = useSwitchSystemsToDefault();
   const { addToast } = useToast();
   const { t } = useI18n();
@@ -2270,6 +2305,7 @@ export default function Scripts() {
   const [deleteTarget, setDeleteTarget] = useState<ScriptDefinition | null>(null);
   const [deleteManagerTarget, setDeleteManagerTarget] = useState<ManagedPackageManager | null>(null);
   const [deleteManagerScripts, setDeleteManagerScripts] = useState(false);
+  const [disableManagerTarget, setDisableManagerTarget] = useState<ManagedPackageManager | null>(null);
   const [usageTarget, setUsageTarget] = useState<ScriptDefinition | null>(null);
   const [packageManagerDraft, setPackageManagerDraft] = useState(emptyPackageManager());
   const [packageManagerImportBundle, setPackageManagerImportBundle] = useState<CustomPackageManagerBundle | null>(null);
@@ -2312,6 +2348,7 @@ export default function Scripts() {
         configEntries: [],
         builtin: BUILTIN_PACKAGE_MANAGERS.includes(manager),
         registered: BUILTIN_PACKAGE_MANAGERS.includes(manager),
+        enabled: true,
         scriptCount: 0,
         customScriptCount: 0,
         operations: [],
@@ -2336,6 +2373,7 @@ export default function Scripts() {
         configEntries: manager.configEntries ?? [],
         builtin: manager.builtin,
         registered: true,
+        enabled: manager.enabled !== false,
       });
     }
     for (const script of data?.scripts ?? []) {
@@ -2553,9 +2591,9 @@ export default function Scripts() {
       name: existing.name,
       label: existing.label,
       parserConfig: existing.parserConfig ? { ...existing.parserConfig } : null,
-      // Entries shipped with a built-in manager are fixed; only user entries are editable.
+      // Of the entries shipped with a built-in manager, only the default of a non-secret one is editable.
       configEntries: (existing.configEntries ?? [])
-        .filter((entry) => !entry.builtin)
+        .filter((entry) => !entry.builtin || !entry.secret)
         .map((entry) => ({ ...entry })),
       builtin: existing.builtin,
     });
@@ -2599,6 +2637,19 @@ export default function Scripts() {
     } catch (error) {
       addToast(error instanceof Error ? error.message : t("pages.scripts.invalidPackageManagerExportFile"), "danger");
     }
+  };
+
+  const saveManagerEnabled = (manager: ManagedPackageManager, enabled: boolean) => {
+    setPackageManagerEnabled.mutate({ name: manager.name, enabled }, {
+      onSuccess: () => {
+        setDisableManagerTarget(null);
+        addToast(
+          t(enabled ? "pages.scripts.managerEnabled" : "pages.scripts.managerDisabled", { name: manager.label }),
+          "success",
+        );
+      },
+      onError: (err) => addToast(err.message, "danger"),
+    });
   };
 
   const createScriptForManager = (manager: ManagedPackageManager) => {
@@ -2671,6 +2722,12 @@ export default function Scripts() {
               setDeleteManagerScripts(false);
               setDeleteManagerTarget(manager);
             }}
+            onToggleManager={(manager) => {
+              // Turning it off discards what was found with it, so that is confirmed first.
+              if (manager.enabled) setDisableManagerTarget(manager);
+              else saveManagerEnabled(manager, true);
+            }}
+            toggling={setPackageManagerEnabled.isPending}
           />
 
           <div className="grid grid-cols-2 gap-2 @lg:grid-cols-3 @3xl:grid-cols-[repeat(3,min(18%,13rem))_minmax(0,1fr)]">
@@ -2919,6 +2976,20 @@ export default function Scripts() {
         }
         confirmLabel={t("pages.scripts.delete")}
         danger
+      />
+
+      <ConfirmDialog
+        open={disableManagerTarget !== null}
+        onClose={() => {
+          if (!setPackageManagerEnabled.isPending) setDisableManagerTarget(null);
+        }}
+        onConfirm={() => {
+          if (disableManagerTarget) saveManagerEnabled(disableManagerTarget, false);
+        }}
+        title={t("pages.scripts.disableManagerTitle", { name: disableManagerTarget?.label ?? "" })}
+        message={t("pages.scripts.disableManagerMessage")}
+        confirmLabel={t("pages.scripts.disableManager")}
+        loading={setPackageManagerEnabled.isPending}
       />
 
       <ConfirmDialog

@@ -3,6 +3,7 @@ import { systems, updateCache } from "../../db/schema";
 import { getKnownPublicOrigin } from "../../request-security";
 import { parsePackageManagerConfigs } from "../../package-manager-configs";
 import { getActiveOperation } from "../active-operation-store";
+import { withoutGloballyDisabledPkgManagers } from "../active-pkg-managers";
 import { getAppUpdateStatus } from "../app-update-service";
 import { getAppName, getPublicBranding } from "../branding-service";
 import { getPkgManagerCheckedAt } from "../cache-service";
@@ -282,6 +283,7 @@ function buildSystemAttributes(
   lastCheck: LastCheckSummary | undefined,
 ): Record<string, unknown> {
   const activeOperation = getActiveOperation(system.id);
+  const { pkgManager, detectedPkgManagers } = withoutGloballyDisabledPkgManagers(system);
 
   return {
     update_count: updates.length,
@@ -315,8 +317,8 @@ function buildSystemAttributes(
             pkg_manager_configs: parsePackageManagerConfigs(system.pkgManagerConfigs),
           }
         : {}),
-      pkg_manager: system.pkgManager,
-      detected_pkg_managers: parseJsonStringArray(system.detectedPkgManagers),
+      pkg_manager: pkgManager,
+      detected_pkg_managers: parseJsonStringArray(detectedPkgManagers),
       disabled_pkg_managers: parseJsonStringArray(system.disabledPkgManagers),
       os_name: system.osName,
       os_version: system.osVersion,

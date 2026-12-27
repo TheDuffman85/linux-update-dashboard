@@ -3,7 +3,7 @@ import { queryOptions, useQueries, useQuery, useMutation, useQueryClient } from 
 import { ApiError, apiFetch, pollJob } from "./client";
 import type { PackageManagerConfigs, PackageManagerSecretRefs } from "./package-manager-configs";
 import type { HostKeyStatus } from "./host-key-status";
-import type { SystemCustomLink } from "./custom-links";
+import { CUSTOM_LINKS_QUERY_KEY, type SystemCustomLink, type SystemCustomLinkChoices } from "./custom-links";
 import type { ServiceRestartInfo, ServiceRestartScanProblem } from "../../shared/service-restart";
 import type { DashboardGroupColor } from "../../shared/dashboard-group-colors";
 import type { ContainerDetectionWarning } from "../../shared/containers";
@@ -658,6 +658,8 @@ export function useCreateSystem() {
       detectedPkgManagers?: string[];
       /** The revision the detection result came with; lets saving it clear a pending re-detection. */
       detectionRevision?: string;
+      /** Has the next update check detect the managers again. */
+      redetectPkgManagers?: boolean;
       pkgManagerConfigs?: PackageManagerConfigs | null;
       pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
       autoHideKeptBackUpdates?: boolean;
@@ -668,12 +670,16 @@ export function useCreateSystem() {
       serviceRestartNeedrestart?: boolean;
       readOnly?: boolean;
       scriptOverrides?: Record<string, string | null | undefined>;
+      /** The custom links to offer, and their order; left out, those of the system it duplicates. */
+      customLinks?: SystemCustomLinkChoices;
       sourceSystemId?: number;
       /** The dashboard group to add the system to; Ungrouped when left out. */
       dashboardGroupId?: number;
       checkForUpdates?: boolean;
     }) => apiFetch<{ id: number }>("/systems", { method: "POST", body: JSON.stringify(data) }),
     onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["credentials"] });
+      await qc.invalidateQueries({ queryKey: CUSTOM_LINKS_QUERY_KEY });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
@@ -697,8 +703,11 @@ export function useUpdateSystem() {
       detectedPkgManagers?: string[];
       /** The revision the detection result came with; lets saving it clear a pending re-detection. */
       detectionRevision?: string;
+      /** Has the next update check detect the managers again. */
+      redetectPkgManagers?: boolean;
       pkgManagerConfigs?: PackageManagerConfigs | null;
       pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
+      removedPkgManagers?: string[];
       autoHideKeptBackUpdates?: boolean;
       excludeFromUpgradeAll?: boolean;
       hidden?: boolean;
@@ -706,9 +715,15 @@ export function useUpdateSystem() {
       serviceRestartEnabled?: boolean;
       serviceRestartNeedrestart?: boolean;
       readOnly?: boolean;
-      scriptOverrides?: Record<string, string | null | undefined>;
+      /** The script overrides to change, with null for one to remove; the others stay. */
+      scriptOverrideChanges?: Record<string, string | null>;
+      /** The custom links to offer, and their order; left out, they stay. */
+      customLinks?: SystemCustomLinkChoices;
     }) => apiFetch(`/systems/${id}`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {
+      // They list which systems use them, also as a secret or registry login.
+      await qc.invalidateQueries({ queryKey: ["credentials"] });
+      await qc.invalidateQueries({ queryKey: CUSTOM_LINKS_QUERY_KEY });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
       await qc.invalidateQueries({ queryKey: ["system", vars.id] });
@@ -721,7 +736,10 @@ export function useUpdateSystem() {
   });
 }
 
-/** Saves which package managers a system uses and their settings; a field left out stays. */
+/**
+ * Saves which package managers a system uses and their settings, and changes to its scripts
+ * and custom links. A field left out stays.
+ */
 export function useUpdateSystemPackageManagers() {
   const qc = useQueryClient();
   return useMutation({
@@ -731,49 +749,25 @@ export function useUpdateSystemPackageManagers() {
       detectedPkgManagers?: string[];
       /** The revision the detection result came with; lets saving it clear a pending re-detection. */
       detectionRevision?: string;
+      /** Has the next update check detect the managers again. */
+      redetectPkgManagers?: boolean;
       pkgManagerConfigs?: PackageManagerConfigs | null;
       pkgManagerSecretRefs?: PackageManagerSecretRefs | null;
       /** Managers whose settings, secret assignments, disabled mark and script overrides are dropped. */
       removedPkgManagers?: string[];
+      /** The script overrides to change, with null for one to remove; the others stay. */
+      scriptOverrideChanges?: Record<string, string | null>;
+      /** The custom links to offer, and their order; left out, they stay. */
+      customLinks?: SystemCustomLinkChoices;
     }) => apiFetch(`/systems/${id}/package-managers`, { method: "PUT", body: JSON.stringify(data) }),
     onSuccess: async (_data, vars) => {
       await qc.invalidateQueries({ queryKey: ["credentials"] });
+      await qc.invalidateQueries({ queryKey: CUSTOM_LINKS_QUERY_KEY });
       await qc.invalidateQueries({ queryKey: ["systems"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
       await qc.invalidateQueries({ queryKey: ["system", vars.id] });
       // The repository sources and package details shown follow the active managers.
       await qc.invalidateQueries({ queryKey: ["repository-sources", vars.id] });
-      qc.removeQueries({ queryKey: ["package-info"] });
-    },
-  });
-}
-
-/** Detects a system's package managers again. Nothing is saved until the result is sent back. */
-export function useDetectSystemPackageManagers() {
-  return useMutation({
-    mutationFn: ({ id, pkgManagerConfigs }: { id: number; pkgManagerConfigs: PackageManagerConfigs }) =>
-      apiFetch<{ detected: string[]; detectionRevision: string; detectionWarnings?: ContainerDetectionWarning[] }>(
-        `/systems/${id}/detect-package-managers`,
-        { method: "POST", body: JSON.stringify({ pkgManagerConfigs }) },
-      ),
-  });
-}
-
-/** Sets a system's script overrides: an empty or null value removes one, others stay. */
-export function useUpdateSystemScriptOverrides() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, scriptOverrides }: {
-      id: number;
-      scriptOverrides: Record<string, string | null>;
-    }) => apiFetch<{ scriptOverrides: Record<string, string> }>(`/systems/${id}/script-overrides`, {
-      method: "PUT",
-      body: JSON.stringify({ scriptOverrides }),
-    }),
-    onSuccess: async (_data, vars) => {
-      await qc.invalidateQueries({ queryKey: ["systems"] });
-      await qc.invalidateQueries({ queryKey: ["dashboard"] });
-      await qc.invalidateQueries({ queryKey: ["system", vars.id] });
       qc.removeQueries({ queryKey: ["package-info"] });
     },
   });
@@ -1256,10 +1250,14 @@ export function useTestConnection() {
       credentialId: number;
       proxyJumpSystemId?: number | null;
       hostKeyVerificationEnabled?: boolean;
+      /** From an earlier test of the same connection: a host key approved there is not asked for again. */
+      validatedConfigToken?: string;
       trustChallengeToken?: string;
       approvedHostKeys?: ApprovedHostKeyApproval[];
       systemId?: number;
       sourceSystemId?: number;
+      /** Unsaved settings to detect the package managers with. */
+      pkgManagerConfigs?: PackageManagerConfigs;
     }) =>
       apiFetch<{
         success: boolean;
@@ -1270,6 +1268,11 @@ export function useTestConnection() {
         detectionWarnings?: ContainerDetectionWarning[];
         detectionRevision?: string;
         validatedConfigToken?: string;
+        /**
+         * What became of the system's approved host key: stored, or waiting in the token to be
+         * saved with the system. Missing if an approval was lost, as when the login failed.
+         */
+        hostKeyApproval?: "stored" | "pending";
         trustChallengeToken?: string;
         hostKeyChallenges?: Array<{
           systemId?: number;

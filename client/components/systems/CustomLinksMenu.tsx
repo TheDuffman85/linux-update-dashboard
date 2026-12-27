@@ -28,8 +28,8 @@ const ITEM_CLASS =
 
 /**
  * A menu of the custom links a system offers, each opened in a new tab. Left out
- * when the system offers none; administrators choose a system's links from the
- * edit button's menu.
+ * when the system offers none; administrators choose a system's links in its
+ * edit form.
  */
 export function CustomLinksMenu({
   system,

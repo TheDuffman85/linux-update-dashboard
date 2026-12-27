@@ -8,7 +8,9 @@ import { closeDatabase, getDb, initDatabase } from "../../server/db";
 import { credentials, customScripts, dashboardGroups, systems, updateCache, updateHistory, upgradeBatchItems, upgradeBatches } from "../../server/db/schema";
 import { getEncryptor, initEncryptor } from "../../server/security";
 import { EXIT_CANCELLED, EXIT_FILES_GONE, EXIT_MONITORING_LOST, initSSHManager } from "../../server/ssh/connection";
-import { createSystem, getSystem } from "../../server/services/system-service";
+import {
+  createSystem, getSystem, setPackageManagerEnabled, updateSystemPackageManagers,
+} from "../../server/services/system-service";
 import { createScript, setSystemOverrides } from "../../server/services/script-service";
 import * as outputStream from "../../server/services/output-stream";
 import {
@@ -41,6 +43,8 @@ interface RestartState {
   item: BatchItem;
   history: HistoryRow;
   pendingAt: string | null;
+  /** The known updates, which the check after the upgrade clears. */
+  updates?: Array<typeof updateCache.$inferSelect>;
 }
 
 interface Harness {
@@ -848,6 +852,7 @@ describe("pre- and post-upgrade scripts", () => {
         item,
         history: getDb().select().from(updateHistory).where(eq(updateHistory.id, item.historyId!)).get()!,
         pendingAt: getSystem(systemId)?.postUpgradePendingAt ?? null,
+        updates: getDb().select().from(updateCache).where(eq(updateCache.systemId, systemId)).all(),
       };
     }
 
@@ -858,6 +863,7 @@ describe("pre- and post-upgrade scripts", () => {
       db.update(upgradeBatchItems).set(state.item).where(eq(upgradeBatchItems.id, state.item.id)).run();
       db.update(updateHistory).set(state.history).where(eq(updateHistory.id, state.history.id)).run();
       db.update(systems).set({ postUpgradePendingAt: state.pendingAt }).where(eq(systems.id, state.systemId)).run();
+      if (state.updates?.length) db.insert(updateCache).values(state.updates).onConflictDoNothing().run();
       closeDatabase();
       initDatabase(join(tempDir, "dashboard.db"));
       for (const list of Object.values(harness.commands)) list.length = 0;
@@ -1134,6 +1140,70 @@ describe("pre- and post-upgrade scripts", () => {
       expect(harness.commands.post).toEqual([]);
       expect(batchItems(batchId)[0].status).toBe("failed");
       expect(isPending(systemId)).toBe(false);
+    });
+
+    describe("with nothing left to upgrade after it", () => {
+      /** Two nodes with priorities 1 and 2. The first one's pre script was interrupted, and its manager is off since. */
+      function interruptPreScript(progress: { stepIndex: number; persistentInfo: typeof PERSISTENT_INFO | null }) {
+        const harness = installSsh();
+        const nodeIds = [seedSystem(), seedSystem()];
+        const db = getDb();
+        const groupId = db.insert(dashboardGroups).values({ name: "db" }).returning({ id: dashboardGroups.id }).get().id;
+        nodeIds.forEach((id, index) => {
+          db.update(systems).set({ dashboardGroupId: groupId, updatePriority: index + 1 }).where(eq(systems.id, id)).run();
+        });
+        const { batchId } = createUpgradeBatch(nodeIds.map((systemId) => ({ systemId })), { autoRun: false });
+        db.update(upgradeBatches).set({ status: "running" }).where(eq(upgradeBatches.id, batchId)).run();
+        db.update(systems).set({ postUpgradePendingAt: "2026-01-01 00:00:00" }).where(eq(systems.id, nodeIds[0])).run();
+        db.update(upgradeBatchItems).set({
+          status: "running",
+          hookProgress: JSON.stringify({
+            phase: "pre_upgrade", steps: [{ label: "Run", command: PRE_MARK }], wasPostPending: false, ...progress,
+          }),
+        }).where(and(eq(upgradeBatchItems.batchId, batchId), eq(upgradeBatchItems.systemId, nodeIds[0]))).run();
+        updateSystemPackageManagers(nodeIds[0], { disabledPkgManagers: ["apt"] });
+        return { harness, nodeIds, batchId };
+      }
+
+      const SECOND_NODE = ["pre", "upgrade:apt", "post", "recheck"];
+
+      test.each([
+        ["finished", { stepIndex: 1, persistentInfo: null }],
+        ["is still running", { stepIndex: 0, persistentInfo: PERSISTENT_INFO }],
+      ])("a pre script that %s is undone by the post script before the next priority", async (_name, progress) => {
+        const { harness, nodeIds, batchId } = interruptPreScript(progress);
+
+        await resumeBatch();
+
+        expect(harness.events).toEqual(["post", ...SECOND_NODE]);
+        expect(isPending(nodeIds[0])).toBe(false);
+        expect(batchItems(batchId)).toMatchObject([
+          { status: "failed", error: "Not upgraded, as apt was turned off", hookFailed: 0 },
+          { status: "success" },
+        ]);
+        expect(historyStatus(nodeIds[0], "upgrade_all")).toEqual(["failed"]);
+      });
+
+      test("the next priority is held back while the post script fails", async () => {
+        const { harness, nodeIds, batchId } = interruptPreScript({ stepIndex: 1, persistentInfo: null });
+        harness.respond.post = () => ({ stdout: "", stderr: "", exitCode: 1 });
+
+        await resumeBatch();
+
+        expect(harness.events).toEqual(["post"]);
+        expect(isPending(nodeIds[0])).toBe(true);
+        expect(batchItems(batchId)).toMatchObject([{ status: "failed", hookFailed: 1 }, { status: "cancelled" }]);
+      });
+
+      test("a pre script that had not started is not run, and nothing stays pending", async () => {
+        const { harness, nodeIds, batchId } = interruptPreScript({ stepIndex: 0, persistentInfo: null });
+
+        await resumeBatch();
+
+        expect(harness.events).toEqual(SECOND_NODE);
+        expect(isPending(nodeIds[0])).toBe(false);
+        expect(batchItems(batchId).map((item) => item.status)).toEqual(["failed", "success"]);
+      });
     });
 
     test("a pre script that finished before the restart does not run again when the upgrade starts", async () => {
@@ -1577,6 +1647,51 @@ describe("group scripts", () => {
     expect(harness.commands.pre[0]).toContain(
       "LUDASH_GROUP_NAME='x'\\''; touch /tmp/pwned; echo '\\'''; export LUDASH_GROUP_NAME",
     );
+  });
+
+  describe("when the group's only package manager is turned off", () => {
+    const turnOff = () => { setPackageManagerEnabled("apt", false); };
+    async function runGroup(prepare: (harness: Harness) => void) {
+      const harness = installSsh();
+      const { managerId, nodeIds, groupId } = seedGroup("db");
+      const { batchId } = createUpgradeBatch(nodeIds.map((systemId) => ({ systemId })), { autoRun: false });
+      prepare(harness);
+      await runUpgradeBatches();
+      const items = batchItems(batchId);
+      return {
+        harness, managerId,
+        pending: getDb().select().from(dashboardGroups).where(eq(dashboardGroups.id, groupId)).get()!.postUpgradePendingAt,
+        scripts: items.filter((item) => item.kind !== "upgrade").map((item) => item.status),
+        upgrades: items.filter((item) => item.kind === "upgrade").map((item) => [item.status, item.error]),
+      };
+    }
+    const FAILED = ["failed", "Not upgraded, as apt was turned off"];
+
+    test.each([
+      ["before the batch runs", turnOff],
+      ["while the pre script connects", (harness: Harness) => { harness.connect = turnOff; }],
+    ])("%s, its scripts do not run", async (_name, prepare) => {
+      const { harness, scripts, upgrades, pending } = await runGroup(prepare);
+
+      expect(harness.events).toEqual([]);
+      expect(scripts).toEqual(["cancelled", "cancelled"]);
+      expect(upgrades).toEqual([FAILED, FAILED]);
+      expect(pending).toBeNull();
+    });
+
+    test("while the pre script runs, the post script still brings the group back", async () => {
+      const { harness, scripts, upgrades } = await runGroup((ssh) => {
+        ssh.respond.pre = () => {
+          turnOff();
+          return { stdout: "", stderr: "", exitCode: 0 };
+        };
+      });
+
+      expect(harness.events).toEqual(["pre", "post"]);
+      expect(harness.commands.post[0]).toContain("LUDASH_UPGRADE_RESULT=failed");
+      expect(scripts).toEqual(["success", "success"]);
+      expect(upgrades).toEqual([FAILED, FAILED]);
+    });
   });
 
   test("does not start on a system that became read-only after the batch was queued", async () => {

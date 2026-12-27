@@ -45,6 +45,8 @@ export function Modal({
   children,
   dismissible = true,
   returnFocusTo = null,
+  alignTop = false,
+  wide = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -56,6 +58,10 @@ export function Modal({
    * opened the dialog was disabled while its data loaded, which drops the focus.
    */
   returnFocusTo?: HTMLElement | null;
+  /** Keeps the top in place when the content changes its height, as with tabs. */
+  alignTop?: boolean;
+  /** Takes more room on desktop, for a form with several tabs. */
+  wide?: boolean;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -65,6 +71,7 @@ export function Modal({
   latest.current = { onClose, dismissible };
   const overlayRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   // Remember what had the focus when the dialog opened, to give it back on close. This
   // has to happen while rendering: by the time any effect runs, a field inside with
@@ -86,7 +93,8 @@ export function Modal({
     openModals.push(overlay);
     // Unless a field inside already took it (autoFocus), move the focus into the dialog:
     // but only when it is drawn on top, so one opening underneath never interrupts typing.
-    if (topModal() === overlay && !panel.contains(document.activeElement)) panel.focus();
+    // It goes to the body, which is what scrolls, so the arrow keys work right away.
+    if (topModal() === overlay && !panel.contains(document.activeElement)) bodyRef.current?.focus();
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (topModal() !== overlay) return;
@@ -99,13 +107,19 @@ export function Modal({
       const focusable = focusableIn(panel);
       if (focusable.length === 0) {
         e.preventDefault();
-        panel.focus();
+        bodyRef.current?.focus();
         return;
       }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const active = document.activeElement;
-      if (!panel.contains(active) || (e.shiftKey ? active === first || active === panel : active === last)) {
+      const body = bodyRef.current;
+      // Nothing comes before the panel, nor before the body when the header has no button.
+      const atStart = active === first || active === panel || (active === body && !!body?.contains(first));
+      // The body comes after the last control when only the header has one.
+      const atEnd = active === last
+        || (!!active && !!(last.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (!panel.contains(active) || (e.shiftKey ? atStart : atEnd)) {
         e.preventDefault();
         (e.shiftKey ? last : first).focus();
       }
@@ -125,7 +139,7 @@ export function Modal({
       // A dialog still open underneath gets the focus, unless the opener is inside it.
       const next = topModal();
       if (next && !(opener?.isConnected && next.contains(opener))) {
-        next.querySelector<HTMLElement>('[role="dialog"]')?.focus();
+        next.querySelector<HTMLElement>(".modal-body")?.focus();
       } else if (opener?.isConnected) {
         opener.focus();
       }
@@ -137,7 +151,7 @@ export function Modal({
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
+      className={`fixed inset-0 z-50 flex ${alignTop ? "items-start" : "items-center"} justify-center bg-slate-950/55 p-4`}
       onClick={(e) => e.target === e.currentTarget && dismissible && onClose()}
     >
       <div
@@ -146,9 +160,9 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="bg-white dark:bg-slate-800 rounded-xl border border-border shadow-xl w-full max-w-lg md:max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto outline-none"
+        className={`bg-white dark:bg-slate-800 rounded-xl border border-border shadow-xl w-full max-w-lg md:max-w-2xl ${wide ? "lg:max-w-3xl" : ""} max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden outline-none`}
       >
-        <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-6 border-b border-border">
+        <div className="shrink-0 flex items-center justify-between gap-4 px-4 py-4 sm:px-6 border-b border-border">
           <h2 id={titleId} className="min-w-0 truncate font-semibold tracking-tight text-lg">{title}</h2>
           {dismissible ? (
             <button
@@ -163,7 +177,9 @@ export function Modal({
             </button>
           ) : null}
         </div>
-        <div className="p-4 sm:p-6">{children}</div>
+        <div ref={bodyRef} tabIndex={-1} className="modal-body min-h-0 overflow-y-auto outline-none">
+          {children}
+        </div>
       </div>
     </div>
   );

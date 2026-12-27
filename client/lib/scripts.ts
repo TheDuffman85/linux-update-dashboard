@@ -99,6 +99,8 @@ export interface CustomPackageManagerDefinition {
   label: string;
   parserConfig: CustomParserConfig | null;
   configEntries: CustomPackageManagerConfigEntry[];
+  /** False when it is turned off for all systems. */
+  enabled?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -293,6 +295,26 @@ export function useUpdatePackageManager() {
         },
       ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["scripts"] }),
+  });
+}
+
+/** Turns a package manager on or off for all systems. */
+export function useSetPackageManagerEnabled() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
+      apiFetch<{ manager: CustomPackageManagerDefinition }>(
+        `/scripts/package-managers/${encodeURIComponent(name)}/enabled`,
+        { method: "PUT", body: JSON.stringify({ enabled }) },
+      ),
+    onSuccess: async () => {
+      // The updates, repository sources and package details shown follow the active managers.
+      qc.removeQueries({ queryKey: ["package-info"] });
+      await Promise.all(
+        ["scripts", "systems", "system", "dashboard", "repository-sources"]
+          .map((key) => qc.invalidateQueries({ queryKey: [key] })),
+      );
+    },
   });
 }
 

@@ -1,20 +1,15 @@
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Modal } from "../Modal";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { SystemForm } from "./SystemForm";
+import { SystemForm, type SystemSettingsData } from "./SystemForm";
 import { SudoersSetupPanel } from "./SudoersSetupPanel";
 import { RepositorySourcesPanel } from "./RepositorySourcesPanel";
-import { SystemCustomLinksChooser } from "./SystemCustomLinksChooser";
-import { SystemPackageManagersForm, type SystemPackageManagersData } from "./SystemPackageManagersForm";
-import { SystemScriptsForm } from "./SystemScriptsForm";
-import { useCustomLinksEnabled } from "../../lib/custom-links";
 import {
   useCreateSystem,
   useDeleteSystem,
   useSudoersPreview,
   useUpdateSystem,
   useUpdateSystemPackageManagers,
-  useUpdateSystemScriptOverrides,
   type DashboardGroup,
   type System,
 } from "../../lib/systems";
@@ -39,6 +34,7 @@ export function getSystemFormInitial(system: System): SystemFormInitial {
     approvedHostKey: system.approvedHostKey,
     trustedHostKeyFingerprintSha256: system.trustedHostKeyFingerprintSha256,
     detectedPkgManagers: system.detectedPkgManagers ?? undefined,
+    pkgManagersDetectionStale: system.pkgManagersDetectionStale,
     disabledPkgManagers: system.disabledPkgManagers ?? undefined,
     pkgManagerConfigs: system.pkgManagerConfigs ?? undefined,
     pkgManagerSecretRefs: system.pkgManagerSecretRefs ?? null,
@@ -65,19 +61,14 @@ export function getDuplicateSystemFormInitial(system: System, name: string): Sys
 
 export type SystemActionKind =
   | "edit"
-  | "packageManagers"
-  | "scripts"
   | "duplicate"
   | "sudoers"
   | "repositorySources"
-  | "customLinks"
   | "delete";
 
 /** Actions whose dialogs need the full system, which dashboard systems lack. */
 export const FULL_SYSTEM_ACTIONS: ReadonlySet<SystemActionKind> = new Set([
   "edit",
-  "packageManagers",
-  "scripts",
   "duplicate",
 ]);
 
@@ -93,17 +84,13 @@ export type SystemAction =
 const MANAGING_ACTIONS: ReadonlySet<SystemAction["kind"]> = new Set([
   "add",
   "edit",
-  "packageManagers",
-  "scripts",
   "duplicate",
-  "customLinks",
   "delete",
 ]);
 
 /**
  * The dialogs for adding, editing, duplicating and deleting a system, and for its
- * package managers, scripts, sudoers setup, repository sources and custom links. The
- * caller holds which one is open.
+ * sudoers setup and repository sources. The caller holds which one is open.
  */
 export function SystemActionModals({
   action,
@@ -127,8 +114,7 @@ export function SystemActionModals({
   const { data: settings } = useSettings();
   const createSystem = useCreateSystem();
   const updateSystem = useUpdateSystem();
-  const updatePackageManagers = useUpdateSystemPackageManagers();
-  const updateScriptOverrides = useUpdateSystemScriptOverrides();
+  const updateSettings = useUpdateSystemPackageManagers();
   const deleteSystem = useDeleteSystem();
   const [editingRepositorySource, setEditingRepositorySource] = useState(false);
 
@@ -186,38 +172,16 @@ export function SystemActionModals({
     );
   };
 
-  const handlePackageManagersUpdate = (data: SystemPackageManagersData) => {
+  const handleSettingsUpdate = (data: SystemSettingsData) => {
     if (!system) return;
     const sentFrom = action;
-    updatePackageManagers.mutate(
-      { id: system.id, ...data },
-      {
-        onSuccess: () => {
-          closeIfStillShowing(sentFrom);
-          addToast(t("components.systemPackageManagers.saved"), "success");
-        },
-        onError: (err) => addToast(err.message, "danger"),
+    updateSettings.mutate({ id: system.id, ...data }, {
+      onSuccess: () => {
+        closeIfStillShowing(sentFrom);
+        addToast(t("pages.systemsList.systemUpdatedSuccessfully"), "success");
       },
-    );
-  };
-
-  const handleScriptsUpdate = (scriptOverrides: Record<string, string | null>) => {
-    if (!system) return;
-    const sentFrom = action;
-    if (Object.keys(scriptOverrides).length === 0) {
-      close();
-      return;
-    }
-    updateScriptOverrides.mutate(
-      { id: system.id, scriptOverrides },
-      {
-        onSuccess: () => {
-          closeIfStillShowing(sentFrom);
-          addToast(t("components.systemScripts.saved"), "success");
-        },
-        onError: (err) => addToast(err.message, "danger"),
-      },
-    );
+      onError: (err) => addToast(err.message, "danger"),
+    });
   };
 
   const handleDelete = () => {
@@ -245,6 +209,8 @@ export function SystemActionModals({
             ? t("pages.dashboard.addSystemToName", { name: targetGroup.name })
             : t("pages.systemsList.addSystem")}
         dismissible={!createSystem.isPending}
+        alignTop
+        wide
         returnFocusTo={returnFocusTo}
       >
         <SystemForm
@@ -265,8 +231,12 @@ export function SystemActionModals({
       <Modal
         open={kind === "edit"}
         onClose={close}
-        title={t("pages.systemsList.editSystem2")}
-        dismissible={!updateSystem.isPending}
+        title={system
+          ? t("pages.systemsList.editSystemForName", { name: system.name })
+          : t("pages.systemsList.editSystem2")}
+        dismissible={!updateSystem.isPending && !updateSettings.isPending}
+        alignTop
+        wide
         returnFocusTo={returnFocusTo}
       >
         {kind === "edit" && system && (
@@ -275,48 +245,9 @@ export function SystemActionModals({
             initial={getSystemFormInitial(system)}
             systemId={system.id}
             onSubmit={handleUpdate}
+            onSubmitWithoutConnection={handleSettingsUpdate}
             onCancel={close}
-            loading={updateSystem.isPending}
-          />
-        )}
-      </Modal>
-
-      <Modal
-        open={kind === "packageManagers"}
-        onClose={close}
-        title={system
-          ? t("components.systemPackageManagers.titleForName", { name: system.name })
-          : t("components.systemPackageManagers.title")}
-        dismissible={!updatePackageManagers.isPending}
-        returnFocusTo={returnFocusTo}
-      >
-        {kind === "packageManagers" && system && (
-          <SystemPackageManagersForm
-            key={system.id}
-            system={system}
-            onSubmit={handlePackageManagersUpdate}
-            onCancel={close}
-            loading={updatePackageManagers.isPending}
-          />
-        )}
-      </Modal>
-
-      <Modal
-        open={kind === "scripts"}
-        onClose={close}
-        title={system
-          ? t("components.systemScripts.titleForName", { name: system.name })
-          : t("components.systemScripts.title")}
-        dismissible={!updateScriptOverrides.isPending}
-        returnFocusTo={returnFocusTo}
-      >
-        {kind === "scripts" && system && (
-          <SystemScriptsForm
-            key={system.id}
-            system={system}
-            onSubmit={handleScriptsUpdate}
-            onCancel={close}
-            loading={updateScriptOverrides.isPending}
+            loading={updateSystem.isPending || updateSettings.isPending}
           />
         )}
       </Modal>
@@ -364,18 +295,6 @@ export function SystemActionModals({
         ) : null}
       </Modal>
 
-      <Modal
-        open={kind === "customLinks"}
-        onClose={close}
-        title={system
-          ? t("components.customLinksMenu.linksForName", { name: system.name })
-          : t("components.customLinksMenu.customLinks")}
-      >
-        {kind === "customLinks" && system ? (
-          <SystemCustomLinksChooser key={system.id} systemId={system.id} onDone={close} />
-        ) : null}
-      </Modal>
-
       <ConfirmDialog
         open={kind === "delete"}
         onClose={close}
@@ -395,12 +314,9 @@ export function SystemActionModals({
 
 const ICONS = {
   edit: "M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z",
-  packageManagers: "M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4",
-  scripts: "M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4",
   duplicate: "M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z",
   sudoers: "M8 9l3 3-3 3m5 0h3M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z",
   repositorySources: "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z",
-  customLinks: "M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1",
   delete: "M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16",
 } satisfies Record<SystemActionKind, string>;
 
@@ -452,7 +368,6 @@ export function SystemActionsMenu({
     ? t("pages.dashboard.moreSystemActionsForName", { name: system.name })
     : t("pages.systemDetail.moreSystemActions");
   const { isReadOnly } = useAuth();
-  const customLinksEnabled = useCustomLinksEnabled();
   const {
     open,
     setOpen,
@@ -547,11 +462,8 @@ export function SystemActionsMenu({
           onKeyDown={handleMenuKeyDown}
           className={`absolute ${align === "left" ? "left-0" : "right-0"} mt-1 w-56 bg-white dark:bg-slate-800 border border-border rounded-lg shadow-lg z-10 overflow-hidden`}
         >
-          {!isReadOnly && menuItem("packageManagers", t("components.systemPackageManagers.menuItem"))}
-          {!isReadOnly && menuItem("scripts", t("components.systemScripts.menuItem"))}
           {menuItem("sudoers", t("pages.systemsList.sudoersSetup"))}
           {menuItem("repositorySources", t("components.repositorySources.title"))}
-          {!isReadOnly && customLinksEnabled && menuItem("customLinks", t("components.customLinksMenu.customLinks"))}
           {!isReadOnly && (
             <div className="border-t border-border">
               {menuItem("duplicate", t("pages.systemsList.duplicateSystem"))}

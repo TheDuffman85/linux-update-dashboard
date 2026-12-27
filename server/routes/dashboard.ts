@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import * as systemService from "../services/system-service";
+import { withoutGloballyDisabledPkgManagers } from "../services/active-pkg-managers";
 import * as cacheService from "../services/cache-service";
 import * as updateService from "../services/update-service";
 import * as upgradeBatchService from "../services/upgrade-batch-service";
@@ -168,7 +169,7 @@ dashboard.get("/systems", (c) => {
     : new Map<number, never[]>();
 
   const systemsWithMeta = allSystems.map((s) => withLifecycle({
-    ...pickDashboardSystemFields(s),
+    ...pickDashboardSystemFields(withoutGloballyDisabledPkgManagers(s)),
     pkgManagerConfigs: dashboardPackageManagerConfigs(s.pkgManagerConfigs),
     serviceRestartInfo: parseServiceRestartInfo(s.serviceRestartInfo),
     // The same status, jump host and issue count as GET /api/systems, for the cards and the search.

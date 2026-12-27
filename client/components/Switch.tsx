@@ -3,6 +3,7 @@ export function Switch({
   checked,
   onChange,
   label,
+  title,
   text,
   disabled = false,
 }: {
@@ -10,6 +11,8 @@ export function Switch({
   onChange: () => void;
   /** What it turns on, for screen readers. */
   label: string;
+  /** A tooltip, where nothing next to it says what it does. */
+  title?: string;
   text?: string;
   disabled?: boolean;
 }) {
@@ -19,6 +22,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      title={title}
       disabled={disabled}
       onClick={onChange}
       className="inline-flex shrink-0 items-center gap-2 text-xs font-medium disabled:opacity-60"

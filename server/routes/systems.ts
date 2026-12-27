@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import * as systemService from "../services/system-service";
+import { withoutGloballyDisabledPkgManagers } from "../services/active-pkg-managers";
 import * as groupScriptService from "../services/group-script-service";
 import * as cacheService from "../services/cache-service";
 import { buildCommandReference } from "../services/command-reference";
@@ -93,7 +94,11 @@ function isApiTokenRequest(c: Context<SystemsEnv>): boolean {
 // editing its connection, so tokens with those permissions still cannot set them.
 const FIELDS_CLOSED_TO_API_TOKENS = [
   "scriptOverrides",
+  "scriptOverrideChanges",
+  // Tokens set these through PUT /:id/custom-links.
+  "customLinks",
   "pkgManagerConfigs",
+  "removedPkgManagers",
   "repositorySourceEditingEnabled",
 ];
 
@@ -222,6 +227,9 @@ function validatePackageManagerInput(body: Record<string, unknown>): string | nu
   if (body.detectionRevision !== undefined && typeof body.detectionRevision !== "string") {
     return "detectionRevision must be a string";
   }
+  if (body.redetectPkgManagers !== undefined && typeof body.redetectPkgManagers !== "boolean") {
+    return "redetectPkgManagers must be a boolean";
+  }
   const definitions = scriptService.listPackageManagerDefinitions();
   const pkgManagerConfigError = validatePackageManagerConfigsInput(body.pkgManagerConfigs, definitions);
   if (pkgManagerConfigError) {
@@ -229,6 +237,69 @@ function validatePackageManagerInput(body: Record<string, unknown>): string | nu
   }
   return validatePackageManagerSecretRefsInput(body.pkgManagerSecretRefs, definitions)
     ?? validateSecretRefCredentials(normalizePackageManagerSecretRefs(body.pkgManagerSecretRefs, definitions));
+}
+
+type ScriptOverrides = Record<string, string | null | undefined>;
+
+interface CustomLinkChoices {
+  linkIds: number[];
+  /** The system's own order of the links, null to clear it, or undefined to keep the one it has. */
+  order?: number[] | null;
+}
+
+function isLinkIdList(value: unknown): value is number[] {
+  return Array.isArray(value) &&
+    value.every((linkId) => typeof linkId === "number" && Number.isSafeInteger(linkId) && linkId > 0);
+}
+
+/** Checks which custom links a system is to offer, and in which order. */
+function validateCustomLinkChoices(body: Record<string, unknown> | null): string | null {
+  if (!isLinkIdList(body?.linkIds)) return "linkIds must be a list of custom link IDs";
+  const { linkIds, order } = body;
+  if (order !== undefined && order !== null && !isLinkIdList(order)) {
+    return "order must be a list of custom link IDs, or null";
+  }
+  return customLinkService.getSystemCustomLinksError(linkIds, order);
+}
+
+/**
+ * Checks the script and custom link changes that can be sent along with a system or its
+ * package managers. This runs before anything of the request is stored, so one that is
+ * refused changes nothing.
+ */
+function validateScriptAndLinkChanges(body: Record<string, unknown>): string | null {
+  if (body.scriptOverrideChanges !== undefined) {
+    const changes = asObject(body.scriptOverrideChanges);
+    if (!changes) return "scriptOverrideChanges must be an object";
+    const error = scriptService.getSystemOverridesError(changes);
+    if (error) return error;
+  }
+  return body.customLinks === undefined ? null : validateCustomLinkChoices(asObject(body.customLinks));
+}
+
+/**
+ * Stores what `validateScriptAndLinkChanges` accepted. `managersWithoutOverrides` were
+ * removed or turned off by the same request, which dropped their script overrides.
+ */
+function applyScriptAndLinkChanges(
+  systemId: number,
+  body: Record<string, unknown>,
+  managersWithoutOverrides: readonly string[] = [],
+): void {
+  if (body.scriptOverrideChanges !== undefined) {
+    scriptService.setSystemOverrides(
+      systemId,
+      withoutManagers(body.scriptOverrideChanges as ScriptOverrides, managersWithoutOverrides),
+    );
+  }
+  if (body.customLinks !== undefined) {
+    const { linkIds, order } = body.customLinks as CustomLinkChoices;
+    customLinkService.setSystemCustomLinks(systemId, linkIds, order);
+  }
+}
+
+function withoutManagers(overrides: ScriptOverrides, managers: readonly string[]): ScriptOverrides {
+  return Object.fromEntries(Object.entries(overrides).filter(([key]) => !managers.includes(key.split("/")[0])));
 }
 
 function validateSystemInput(body: Record<string, unknown>): string | null {
@@ -331,7 +402,7 @@ function validateSystemInput(body: Record<string, unknown>): string | null {
     );
     if (overridesError) return overridesError;
   }
-  return null;
+  return validateScriptAndLinkChanges(body);
 }
 
 function parseJsonArrayField(value: string | null): string[] | null {
@@ -469,13 +540,15 @@ function getSystemWriteErrorResponse(error: unknown): Response | null {
   return null;
 }
 
-function serializeSystem(s: Record<string, unknown>) {
+function serializeSystem(system: Record<string, unknown>) {
+  const s: Record<string, unknown> = withoutGloballyDisabledPkgManagers(system);
   const pkgManagerConfigs = mergeLegacyAutoHideKeptBackUpdates(
     parsePackageManagerConfigs(
       s.pkgManagerConfigs as string | null,
       scriptService.listPackageManagerDefinitions(),
     ),
     s.autoHideKeptBackUpdates as number | null | undefined,
+    scriptService.listPackageManagerDefinitions(),
   );
   const {
     encryptedPassword,
@@ -485,6 +558,7 @@ function serializeSystem(s: Record<string, unknown>) {
     trustedHostKey,
     pkgManagersDetectionVersion,
     pkgManagersFromOldTarget,
+    pkgManagerTurnOffs,
     pkgManagerChecks,
     ...safe
   } = s;
@@ -557,10 +631,11 @@ function parseConnectionConfig(
     body.proxyJumpSystemId === undefined || body.proxyJumpSystemId === null
       ? null
       : parseId(String(body.proxyJumpSystemId));
-  const hostKeyVerificationEnabled =
-    body.hostKeyVerificationEnabled === undefined
-      ? true
-      : body.hostKeyVerificationEnabled === true;
+  // Anything else must not turn it off by mistake: the login would go to an unverified host.
+  if (body.hostKeyVerificationEnabled !== undefined && typeof body.hostKeyVerificationEnabled !== "boolean") {
+    return { error: "hostKeyVerificationEnabled must be a boolean" };
+  }
+  const hostKeyVerificationEnabled = body.hostKeyVerificationEnabled ?? true;
 
   if (!hostname || !VALID_HOSTNAME.test(hostname)) {
     return { error: "hostname is required and must be a valid hostname or IP" };
@@ -590,6 +665,13 @@ function parseConnectionConfig(
       hostKeyVerificationEnabled,
     },
   };
+}
+
+/** Whether a connection leads to the address a system is saved with, the same way. */
+function isStoredTarget(system: SystemRow, config: SystemConnectionConfig): boolean {
+  return system.hostname === config.hostname
+    && system.port === config.port
+    && (system.proxyJumpSystemId ?? null) === (config.proxyJumpSystemId ?? null);
 }
 
 function describeProxyJumpRoute(proxyJumpSystemId: number | null | undefined): string | undefined {
@@ -1220,6 +1302,7 @@ systems.post("/", async (c) => {
       pkgManagerConfigs = mergeLegacyAutoHideKeptBackUpdates(
         pkgManagerConfigs,
         autoHideKeptBackUpdates,
+        scriptService.listPackageManagerDefinitions(),
       );
     }
     const effectiveAutoHideKeptBackUpdates =
@@ -1246,6 +1329,7 @@ systems.post("/", async (c) => {
       disabledPkgManagers,
       detectedPkgManagers,
       detectionRevision: typeof body.detectionRevision === "string" ? body.detectionRevision : undefined,
+      redetectPkgManagers: body.redetectPkgManagers === true,
       pkgManagerConfigs,
       pkgManagerSecretRefs,
       autoHideKeptBackUpdates: effectiveAutoHideKeptBackUpdates,
@@ -1260,11 +1344,9 @@ systems.post("/", async (c) => {
       trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
     });
     if (body.scriptOverrides !== undefined) {
-      scriptService.replaceSystemOverrides(
-        systemId,
-        body.scriptOverrides as Record<string, string | null | undefined>,
-      );
+      scriptService.replaceSystemOverrides(systemId, body.scriptOverrides as ScriptOverrides);
     }
+    applyScriptAndLinkChanges(systemId, body);
   } catch (error) {
     const response = getSystemWriteErrorResponse(error);
     if (response) return response;
@@ -1432,17 +1514,31 @@ systems.put("/:id", async (c) => {
       pkgManagerSecretRefs = merged;
     }
     const existing = systemService.getSystem(id);
+    const approvedTargetHostKey = existing && isStoredTarget(existing, parsedConfig.config)
+      ? undefined
+      : validatedConfig?.approvedTargetHostKey;
     const credentialDenial = existing && getApiTokenCredentialDenial(c, listCredentialIdsForUpdate(
-      existing, parsedConfig.config, pkgManagerSecretRefs, !!validatedConfig?.approvedTargetHostKey,
+      existing, parsedConfig.config, pkgManagerSecretRefs, !!approvedTargetHostKey,
     ));
     if (credentialDenial) return c.json({ error: credentialDenial }, 403);
     const autoHideKeptBackUpdates =
       typeof body.autoHideKeptBackUpdates === "boolean" ? body.autoHideKeptBackUpdates : undefined;
-    if (autoHideKeptBackUpdates !== undefined) {
+    if (autoHideKeptBackUpdates !== undefined && pkgManagerConfigs !== undefined) {
       pkgManagerConfigs = mergeLegacyAutoHideKeptBackUpdates(
         pkgManagerConfigs,
         autoHideKeptBackUpdates,
+        scriptService.listPackageManagerDefinitions(),
       );
+    } else if (autoHideKeptBackUpdates !== undefined && existing) {
+      // Sent on its own, it changes that one setting and leaves the others as they are.
+      const stored = mergeLegacyAutoHideKeptBackUpdates(
+        parsePackageManagerConfigs(existing.pkgManagerConfigs, scriptService.listPackageManagerDefinitions()),
+        existing.autoHideKeptBackUpdates,
+        scriptService.listPackageManagerDefinitions(),
+      );
+      if ((getAptAutoHideKeptBackUpdates(stored) ?? false) !== autoHideKeptBackUpdates) {
+        pkgManagerConfigs = { ...stored, apt: { ...stored?.apt, autoHideKeptBackUpdates } };
+      }
     }
     // The legacy column is read when APT's setting is missing, so configs sent
     // without it turn it off rather than leaving an older value in force.
@@ -1461,7 +1557,7 @@ systems.put("/:id", async (c) => {
       typeof body.serviceRestartNeedrestart === "boolean" ? body.serviceRestartNeedrestart : undefined;
     const readOnly = typeof body.readOnly === "boolean" ? body.readOnly : undefined;
 
-    systemService.updateSystem(id, {
+    const managersWithoutOverrides = systemService.updateSystem(id, {
       name,
       hostname: parsedConfig.config.hostname,
       port: parsedConfig.config.port,
@@ -1472,8 +1568,11 @@ systems.put("/:id", async (c) => {
       disabledPkgManagers,
       detectedPkgManagers,
       detectionRevision: typeof body.detectionRevision === "string" ? body.detectionRevision : undefined,
+      redetectPkgManagers: body.redetectPkgManagers === true,
       pkgManagerConfigs,
       pkgManagerSecretRefs,
+      removedPkgManagers: body.removedPkgManagers as string[] | undefined,
+      keepScriptOverrides: isApiTokenRequest(c),
       autoHideKeptBackUpdates: effectiveAutoHideKeptBackUpdates,
       excludeFromUpgradeAll,
       hidden,
@@ -1481,17 +1580,20 @@ systems.put("/:id", async (c) => {
       serviceRestartEnabled,
       serviceRestartNeedrestart,
       readOnly,
-      trustedHostKeyData: validatedConfig?.approvedTargetHostKey,
+      trustedHostKeyData: approvedTargetHostKey,
     });
     // The host, credential, or jump host may have changed, for this system or for
     // systems that connect through it, so no cached package details can be trusted.
     clearPackageInfoCache();
     if (body.scriptOverrides !== undefined) {
+      // Those of managers removed or turned off by this request were just dropped, so
+      // sending them along does not bring them back.
       scriptService.replaceSystemOverrides(
         id,
-        body.scriptOverrides as Record<string, string | null | undefined>,
+        withoutManagers(body.scriptOverrides as ScriptOverrides, managersWithoutOverrides),
       );
     }
+    applyScriptAndLinkChanges(id, body, managersWithoutOverrides);
   } catch (error) {
     const response = getSystemWriteErrorResponse(error);
     if (response) return response;
@@ -1628,7 +1730,8 @@ systems.put("/:id/script-overrides", async (c) => {
   }
 });
 
-// Which package managers a system uses, and their settings. A field left out stays as it is.
+// Which package managers a system uses, and their settings, with changes to its scripts and
+// custom links if there are any. A field left out stays as it is.
 systems.put("/:id/package-managers", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
@@ -1638,14 +1741,15 @@ systems.put("/:id/package-managers", async (c) => {
   if (!systemService.getSystem(id)) return c.json({ error: "System not found" }, 404);
   const body = asObject(await c.req.json().catch(() => null));
   if (!body) return c.json({ error: "Invalid request body" }, 400);
-  const validationError = validatePackageManagerInput(body);
+  const validationError = validatePackageManagerInput(body) ?? validateScriptAndLinkChanges(body);
   if (validationError) return c.json({ error: validationError }, 400);
 
   const definitions = scriptService.listPackageManagerDefinitions();
-  systemService.updateSystemPackageManagers(id, {
+  const managersWithoutOverrides = systemService.updateSystemPackageManagers(id, {
     disabledPkgManagers: body.disabledPkgManagers as string[] | undefined,
     detectedPkgManagers: body.detectedPkgManagers as string[] | undefined,
     detectionRevision: body.detectionRevision as string | undefined,
+    redetectPkgManagers: body.redetectPkgManagers === true,
     pkgManagerConfigs: body.pkgManagerConfigs !== undefined
       ? normalizePackageManagerConfigs(body.pkgManagerConfigs, definitions)
       : undefined,
@@ -1654,6 +1758,7 @@ systems.put("/:id/package-managers", async (c) => {
       : undefined,
     removedPkgManagers: body.removedPkgManagers as string[] | undefined,
   });
+  applyScriptAndLinkChanges(id, body, managersWithoutOverrides);
   hiddenUpdateService.reconcileCachedKeptBackAutoHide(id);
   // Secrets reach the lookup on stdin, outside the cache key, so a changed
   // assignment or setting must not serve details read with the old ones.
@@ -1663,7 +1768,7 @@ systems.put("/:id/package-managers", async (c) => {
 });
 
 // Detects the system's package managers again, so ones added or changed since show up.
-// Nothing is saved: the package managers dialog shows the result, and saving it stores it.
+// Nothing is saved: the caller sends the result back to keep it.
 systems.post("/:id/detect-package-managers", async (c) => {
   const id = parseId(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid system ID" }, 400);
@@ -1690,7 +1795,7 @@ systems.post("/:id/detect-package-managers", async (c) => {
       configs = serializePackageManagerConfigs(draft.pkgManagerConfigs as PackageManagerConfigs, definitions);
     }
   }
-  const detectionRevision = scriptService.currentDetectionRevision(system, configs);
+  const detectionRevision = systemService.getDetectionRevision(system, configs, system);
 
   const sshManager = getSSHManager();
   let conn: Awaited<ReturnType<typeof sshManager.connect>> | null = null;
@@ -1739,33 +1844,10 @@ systems.put("/:id/custom-links", async (c) => {
   const system = systemService.getSystem(id);
   if (!system) return c.json({ error: "System not found" }, 404);
   const body = asObject(await c.req.json().catch(() => null));
-  const linkIds = body?.linkIds;
-  if (
-    !Array.isArray(linkIds) ||
-    !linkIds.every((linkId) => typeof linkId === "number" && Number.isSafeInteger(linkId) && linkId > 0)
-  ) {
-    return c.json({ error: "linkIds must be a list of custom link IDs" }, 400);
-  }
-  const order = body?.order;
-  if (
-    order !== undefined &&
-    order !== null &&
-    (!Array.isArray(order) ||
-      !order.every((linkId) => typeof linkId === "number" && Number.isSafeInteger(linkId) && linkId > 0))
-  ) {
-    return c.json({ error: "order must be a list of custom link IDs, or null" }, 400);
-  }
-  try {
-    customLinkService.setSystemCustomLinks(id, linkIds as number[], order as number[] | null | undefined);
-  } catch (error) {
-    if (
-      error instanceof customLinkService.CustomLinkNotFoundError ||
-      error instanceof customLinkService.CustomLinkOrderListError
-    ) {
-      return c.json({ error: error.message }, 400);
-    }
-    throw error;
-  }
+  const validationError = validateCustomLinkChoices(body);
+  if (validationError) return c.json({ error: validationError }, 400);
+  const { linkIds, order } = body as unknown as CustomLinkChoices;
+  customLinkService.setSystemCustomLinks(id, linkIds, order);
   // The choices are kept while the feature is off, but no link is handed out.
   return c.json({
     customLinks: isCustomLinksEnabled() ? customLinkService.listSystemCustomLinks(system) : [],
@@ -1866,6 +1948,15 @@ systems.post("/test-connection", async (c) => {
   if (body.sourceSystemId !== undefined && body.sourceSystemId !== null && !sourceSystemId) {
     return c.json({ error: "sourceSystemId must be a positive integer" }, 400);
   }
+  // Unsaved settings to detect the package managers with.
+  let draftConfigs: string | null | undefined;
+  if (body.pkgManagerConfigs !== undefined) {
+    if (isApiTokenRequest(c)) return c.json({ error: "API tokens cannot set pkgManagerConfigs" }, 403);
+    const definitions = scriptService.listPackageManagerDefinitions();
+    const configError = validatePackageManagerConfigsInput(body.pkgManagerConfigs, definitions);
+    if (configError) return c.json({ error: configError }, 400);
+    draftConfigs = serializePackageManagerConfigs(body.pkgManagerConfigs as PackageManagerConfigs, definitions);
+  }
   const parsedConfig = parseConnectionConfig(body, systemId ?? undefined);
   if (!parsedConfig.config) {
     return c.json({ error: parsedConfig.error || "Invalid connection config" }, 400);
@@ -1912,6 +2003,19 @@ systems.post("/test-connection", async (c) => {
   ]);
   if (credentialDenial) return c.json({ error: credentialDenial }, 403);
 
+  // A key approved for a system that is not saved yet is only in the token of the test
+  // it was approved in. Testing again with that token does not ask for it again.
+  if (body.validatedConfigToken !== undefined && typeof body.validatedConfigToken !== "string") {
+    return c.json({ error: "validatedConfigToken must be a string" }, 400);
+  }
+  // A saved system's own address is only trusted by the key stored for it, which can have
+  // been revoked or replaced since.
+  const savedSystem = systemId ? systemService.getSystem(systemId) : undefined;
+  const testsStoredTarget = !!savedSystem && isStoredTarget(savedSystem, parsedConfig.config);
+  const alreadyApprovedKey = body.validatedConfigToken && !testsStoredTarget
+    ? getValidatedConfig(body.validatedConfigToken, parsedConfig.config, getValidationSubject(c))?.approvedTargetHostKey
+    : undefined;
+
   const system: Record<string, unknown> = {
     hostname: parsedConfig.config.hostname,
     port: parsedConfig.config.port,
@@ -1920,12 +2024,13 @@ systems.post("/test-connection", async (c) => {
     hostKeyVerificationEnabled: parsedConfig.config.hostKeyVerificationEnabled,
     username: credential.username,
     authType: credential.authType,
-    trustedHostKey:
+    trustedHostKey: alreadyApprovedKey?.rawKey ?? (
       existingSystem &&
       existingSystem.hostname === parsedConfig.config.hostname &&
       existingSystem.port === parsedConfig.config.port
         ? existingSystem.trustedHostKey
-        : null,
+        : null
+    ),
   };
 
   if (body.trustChallengeToken !== undefined && typeof body.trustChallengeToken !== "string") {
@@ -1945,7 +2050,9 @@ systems.post("/test-connection", async (c) => {
       return c.json({ error: "Host-key approvals do not match the requested trust challenge." }, 400);
     }
     for (const approval of approvedHostKeys) {
-      if (approval.systemId) {
+      // One for an address that is not saved yet waits in the token below: the system may
+      // never be saved with it.
+      if (approval.systemId && (approval.role === "jump" || testsStoredTarget)) {
         systemService.persistTrustedHostKey(approval.systemId, approval);
       }
     }
@@ -1965,7 +2072,12 @@ systems.post("/test-connection", async (c) => {
       if (describeProxyJumpRoute(proxyJumpSystemId) !== proxyJumpRoute) throw new ConnectionSettingsChangedError();
     },
   };
-  const result = await sshManager.testConnection(system, context);
+  const approvedTarget = approvedHostKeys.find((approval) => approval.role === "target");
+  const unsavedHostKey = testsStoredTarget ? undefined : approvedTarget ?? alreadyApprovedKey;
+  const result = {
+    ...await sshManager.testConnection(system, context),
+    ...(approvedTarget && testsStoredTarget ? { hostKeyApproval: "stored" as const } : {}),
+  };
 
   if (result.hostKeyChallenges?.length) {
     return c.json({
@@ -1983,13 +2095,15 @@ systems.post("/test-connection", async (c) => {
     const validatedConfigToken = issueValidatedConfigToken(
       parsedConfig.config,
       getValidationSubject(c),
-      approvedHostKeys.find((approval) => approval.role === "target")
+      unsavedHostKey,
     );
+    const tested = { ...result, ...(unsavedHostKey ? { hostKeyApproval: "pending" as const } : {}), validatedConfigToken };
     try {
       const conn = await sshManager.connect(system, context);
       try {
         const detectionSystem = systemId ? systemService.getSystem(systemId) : undefined;
-        const detectionRevision = scriptService.currentDetectionRevision(detectionSystem);
+        const configs = draftConfigs !== undefined ? draftConfigs : detectionSystem?.pkgManagerConfigs ?? null;
+        const detectionRevision = systemService.getDetectionRevision(detectionSystem, configs, parsedConfig.config);
         // Managers known from this same machine count as found before. After a change of
         // address, login, or host key they may belong to another one.
         const sameTarget = detectionSystem
@@ -2003,7 +2117,7 @@ systems.post("/test-connection", async (c) => {
           });
         const previous = sameTarget ? systemService.previouslyDetectedManagers(detectionSystem) : [];
         const { detected, unanswered, detectionWarnings } = await scriptService.detectPackageManagersWithScripts(
-          systemId ?? 0, sshManager, conn, previous, detectionSystem?.pkgManagerConfigs ?? null,
+          systemId ?? 0, sshManager, conn, previous, configs,
         );
         // An incomplete detection is left out like a failed one, so saving the form
         // cannot replace the managers a system has with a partial list.
@@ -2012,16 +2126,16 @@ systems.post("/test-connection", async (c) => {
             systemId,
             unanswered,
           });
-          return c.json({ ...result, validatedConfigToken, detectionWarnings });
+          return c.json({ ...tested, detectionWarnings });
         }
-        return c.json({ ...result, detectedManagers: detected, detectionRevision, detectionWarnings, validatedConfigToken });
+        return c.json({ ...tested, detectedManagers: detected, detectionRevision, detectionWarnings });
       } finally {
         sshManager.disconnect(conn);
       }
     } catch {
       // Detection failed but connection test succeeded. Leaving the managers out tells
       // this apart from a detection that found none, so the form keeps the ones it has.
-      return c.json({ ...result, validatedConfigToken });
+      return c.json(tested);
     }
   }
 

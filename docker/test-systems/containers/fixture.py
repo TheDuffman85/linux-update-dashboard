@@ -10,9 +10,9 @@ from pathlib import Path
 
 HOME = Path("/home/testuser")
 # The first two names also test literal dots in Watchtower's regex filters.
-PENDING = ("web.1", "web-1")
-RUNNING = (*PENDING, "cache")
+RUNNING = ("web.1", "web-1", "cache")
 STOPPED = "archived"
+PENDING = ("web.1", "web-1", STOPPED)
 CONTAINERS = (*RUNNING, STOPPED)
 SOURCE = "https://example.com/fixture"
 # Version and source labels before and after an update. Only web.1 names its own version:
@@ -54,9 +54,9 @@ def inspect_images(ids):
     return status
 
 
-def report(apply, patterns):
+def report(apply, patterns, names):
     rows = []
-    for name in RUNNING:
+    for name in names:
         if patterns and not any(re.fullmatch(pattern, name) for pattern in patterns):
             continue
         stale = name in PENDING and not marker(name).exists()
@@ -119,9 +119,16 @@ def main(engine, args):
         if flags[:3] != ["--run-once", "--porcelain", "json"]:
             sys.exit("Expected one-shot JSON output")
         targets = flags[3:]
+        names = RUNNING
+        if targets[:1] == ["--include-stopped"]:
+            names = CONTAINERS
+            targets = targets[1:]
+        if targets and targets[0].startswith("--disable-containers="):
+            excluded = targets.pop(0).split("=", 1)[1].split(",")
+            names = [name for name in names if name not in excluded]
         monitor = targets[:1] == ["--monitor-only"]
         # Watchtower indents its report, and the upgrade command relies on that.
-        print(json.dumps(report(not monitor, targets[1:] if monitor else targets), indent=2))
+        print(json.dumps(report(not monitor, targets[1:] if monitor else targets, names), indent=2))
     else:
         sys.exit("Unsupported fixture command")
 
