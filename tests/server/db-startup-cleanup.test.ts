@@ -21,6 +21,7 @@ import {
   getUngroupedDashboardGroupUpdatePriority,
   listSystems,
 } from "../../server/services/system-service";
+import { updateCustomPackageManager } from "../../server/services/script-service";
 import { getPkgManagerChecks } from "../../server/services/cache-service";
 import { BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
 
@@ -814,5 +815,25 @@ describe("database startup cleanup", () => {
     expect(columns.some((column) => column.name === "upgrade_group_id")).toBe(false);
     expect(columns.some((column) => column.name === "upgrade_order")).toBe(false);
     expect(legacyTables).toHaveLength(0);
+  });
+
+  test("keeps APT's custom entries when it moves the older auto-hide setting into the settings", () => {
+    updateCustomPackageManager("apt", { configEntries: [{ key: "mirror", description: "", defaultValue: "a" }] });
+    const insert = (hostname: string, pkgManagerConfigs: object) => getDb().insert(systems).values({
+      name: hostname, hostname, port: 22, authType: "password", username: "root",
+      autoHideKeptBackUpdates: 1, pkgManagerConfigs: JSON.stringify(pkgManagerConfigs),
+    }).run();
+    insert("b-moved.local", { apt: { mirror: "b" }, docker: { watchtowerEnabled: true } });
+    insert("a-decided.local", { apt: { autoHideKeptBackUpdates: false, mirror: "b" } });
+    closeDatabase();
+
+    initDatabase(dbPath);
+    expect(listSystems().map((system) => JSON.parse(system.pkgManagerConfigs!))).toEqual([
+      { apt: { autoHideKeptBackUpdates: false, mirror: "b" } },
+      expect.objectContaining({
+        apt: { autoHideKeptBackUpdates: true, mirror: "b" },
+        docker: expect.objectContaining({ watchtowerEnabled: true }),
+      }),
+    ]);
   });
 });

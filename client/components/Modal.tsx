@@ -45,6 +45,8 @@ export function Modal({
   children,
   dismissible = true,
   returnFocusTo = null,
+  alignTop = false,
+  wide = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -56,6 +58,10 @@ export function Modal({
    * opened the dialog was disabled while its data loaded, which drops the focus.
    */
   returnFocusTo?: HTMLElement | null;
+  /** Keeps the top in place when the content changes its height, as with tabs. */
+  alignTop?: boolean;
+  /** Takes more room on desktop, for a form with several tabs. */
+  wide?: boolean;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -137,7 +143,7 @@ export function Modal({
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
+      className={`fixed inset-0 z-50 flex ${alignTop ? "items-start" : "items-center"} justify-center bg-slate-950/55 p-4`}
       onClick={(e) => e.target === e.currentTarget && dismissible && onClose()}
     >
       <div
@@ -146,7 +152,7 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="bg-white dark:bg-slate-800 rounded-xl border border-border shadow-xl w-full max-w-lg md:max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto outline-none"
+        className={`bg-white dark:bg-slate-800 rounded-xl border border-border shadow-xl w-full max-w-lg md:max-w-2xl ${wide ? "lg:max-w-3xl" : ""} max-h-[calc(100dvh-2rem)] overflow-y-auto outline-none`}
       >
         <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-6 border-b border-border">
           <h2 id={titleId} className="min-w-0 truncate font-semibold tracking-tight text-lg">{title}</h2>

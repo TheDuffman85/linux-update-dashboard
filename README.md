@@ -342,15 +342,15 @@ ssh://{{username}}@{{hostname}}:{{port}}
 Values are URL-encoded, so a system's name cannot add to or change the URL around it. An IPv6 hostname in the host part of the URL is put in brackets, as in `https://[fd00::1]/`. The URL must start with a scheme such as `https://` or `ssh://`; `javascript:`, `data:`, `vbscript:`, `file:`, and `blob:` links are refused.
 
 - To offer a link **on every system**, star it on the **Custom links** page. This includes systems you add later.
-- To choose links **for one system**, click the arrow beside the edit button and choose **Custom links**. You can do this on the system page or on its dashboard row or card in **Edit mode**. Starred links always apply to every system.
+- To choose links **for one system**, edit the system and tick them in the **Custom links** tab. You can also do this while adding a system. Starred links always apply to every system.
 
 Open a system's links with the links button next to **Edit** on the system page or next to the activity shortcut on the dashboard. The button appears only when the system has links. Each link opens in a new tab.
 
-Drag links on the **Custom links** page to change their order for all systems. To give one system its own order, drag them in its **Custom links** dialog instead. New links go at the end. Choose **Use default order** to follow the page order again.
+Drag links on the **Custom links** page to change their order for all systems. To give one system its own order, drag them in its **Custom links** tab instead. New links go at the end. Choose **Use default order** to follow the page order again.
 
 Read-only users can open links but cannot change them. A duplicate inherits the original system's links. API tokens with the `systems:edit` permission can choose a system's links but cannot manage the links themselves.
 
-Custom links are on by default. To turn them off, clear **Custom links** under **Settings > General > Features**. This hides the links buttons, the **Custom links** menu item, and the **Custom links** page. Your links and each system's choices are kept, and they come back when you turn the feature on again.
+Custom links are on by default. To turn them off, clear **Custom links** under **Settings > General > Features**. This hides the links buttons, the **Custom links** tab, and the **Custom links** page. Your links and each system's choices are kept, and they come back when you turn the feature on again.
 
 ### Users and Profile
 
@@ -430,13 +430,13 @@ Either way, the database is first copied to a `before-restore-<time>` folder nex
 | Docker, Podman | Container inventory with optional [Watchtower updates](#docker-and-podman) |
 | Custom | User-defined scripts and parser rules |
 
-The connection test and first update check detect package managers over SSH. Open **Package managers** on a system to enable or disable managers, change upgrade modes, or choose **Detect again** and **Save**. Changes to detector scripts, manager defaults, or the SSH target (address, login, host key, or jump host), and dashboard updates that add a built-in manager, trigger detection at the next check. After installing a new package manager on a host, detect again yourself.
+The connection test and first update check detect package managers over SSH. When you add or edit a system, the **Package managers** tab lists what was found: use the switches to choose which ones the dashboard uses there, **Settings** to change how they behave, and **Detect again** to look for new ones. Changes to detector scripts, manager defaults, or the SSH target (address, login, host key, or jump host), and dashboard updates that add a built-in manager, trigger detection at the next check. After installing a new package manager on a host, detect again yourself.
 
 Per-system options include APT `upgrade` or `full-upgrade`, DNF `upgrade` or `distro-sync`, metadata refresh settings, and optional handling of DNF/YUM GPG key and EULA prompts.
 
 To stop using a manager everywhere, for example Docker, turn it off under **Package managers** on the **Scripts** page. No system then detects, checks, or upgrades it, and updates found with it are discarded. Its scripts and the systems' settings are kept. An upgrade or check that is already running finishes its current command and skips the rest of that manager, even if you turn it on again meanwhile. Queued upgrades only upgrade the managers they were queued for, so one with no updates left fails without changing the system. After you turn it on again, each system looks for it at its next update check.
 
-A missing configured manager stays visible as **Not detected**. Removing it here deletes its settings, secret assignments, and script choices. Removing it under **Scripts** resets only its script choices.
+A missing configured manager stays visible as **Not detected**. Removing it here deletes its settings, secret assignments, and script choices. Removing it in the **Scripts** tab resets only its script choices.
 
 Held or pinned updates are marked as kept back. Auto-hide excludes them from pending counts until the hold is lifted. They cannot be upgraded individually. If a lookup fails, check the warning in the activity log. Previously detected pins remain in effect until a successful check.
 
@@ -505,7 +505,7 @@ The dashboard opens in **List view** so you can compare systems by column. Use t
 
 Use **Add System** to place a new system at the end of **Ungrouped**. To organize systems, clear the search field and select **Edit mode**. There, the plus button in a group's header adds a new system to the end of that group. Create groups, drag groups into place, or move systems within and between groups. The system pickers in schedules and notifications use the same display order. Upgrade priorities control execution order separately.
 
-In **Edit mode**, use the pencil on a row or card to edit the system. The arrow beside it opens the same menu as on the system page, including **Package managers**, **Scripts**, **Sudoers setup**, **Repository sources**, **Custom links**, **Duplicate system**, and **Delete system**. A duplicate appears immediately after the original in the same group with the same upgrade priority.
+In **Edit mode**, use the pencil on a row or card to edit the system, including its package managers, scripts, and custom links. The arrow beside it opens the same menu as on the system page, with **Sudoers setup**, **Repository sources**, **Duplicate system**, and **Delete system**. A duplicate appears immediately after the original in the same group with the same upgrade priority.
 
 Set **Upgrade priority** from `0` to `99` (default `1`) for each group, including **Ungrouped**, and for each system within its group. Lower numbers run first. Equal priorities run in parallel. Each group advances through its own system priorities independently. The next group priority waits for all groups at the current priority to finish.
 
@@ -688,7 +688,7 @@ Webhook delivery defaults to a 10-second timeout, 2 retries, and a 30-second ret
 
 ## Script Customization and Sudoers
 
-Open **Scripts** to inspect SSH commands. Expand a row in List view or use Grid view to see every step. Search includes commands in collapsed rows. Copy a built-in script to edit it, then set it as the default or assign it under a system's **Scripts** menu.
+Open **Scripts** to inspect SSH commands. Expand a row in List view or use Grid view to see every step. Search includes commands in collapsed rows. Copy a built-in script to edit it, then set it as the default or assign it in the **Scripts** tab when you edit a system.
 
 Use a dedicated SSH account and review **Sudoers setup** for each system. Replace unresolved paths in **template only** previews. Enable only the exact commands you need. Package installation can run code as root. See the [sudoers guide](SCRIPTS.md#sudoers-setup) and [example package managers](examples/).
 

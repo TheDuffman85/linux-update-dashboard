@@ -2876,10 +2876,11 @@ export function replaceSystemOverrides(systemId: number, overrides: Record<strin
 
 /** Drops a system's overrides of the given package managers' scripts. */
 export function removeSystemOverridesForPackageManagers(systemId: number, managers: readonly string[]): void {
-  const prefixes = managers.filter((manager) => manager && manager !== "system").map((manager) => `${manager}/`);
-  if (prefixes.length === 0) return;
+  // Compared as a whole: "system/custom_action" is no manager, but the start of other keys.
+  const names = new Set(managers.filter((manager) => manager !== "system"));
+  if (names.size === 0) return;
   const changes = Object.keys(getSystemOverrides(systemId))
-    .filter((key) => prefixes.some((prefix) => key.startsWith(prefix)))
+    .filter((key) => names.has(key.split("/")[0]))
     .map((key) => [key, null] as const);
   if (changes.length) setSystemOverrides(systemId, Object.fromEntries(changes));
 }

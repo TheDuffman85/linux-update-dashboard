@@ -12,7 +12,6 @@ import { OIDC_ISSUER_ENV_VAR } from "../auth/oidc-settings";
 import * as schema from "./schema";
 import {
   getAptAutoHideKeptBackUpdates,
-  mergeLegacyAutoHideKeptBackUpdates,
   normalizeCustomPackageManagerConfigEntriesForManager,
   parsePackageManagerConfigs,
   serializePackageManagerConfigs,
@@ -1589,15 +1588,22 @@ function migrateLegacyAptAutoHideIntoPackageManagerConfigs(): void {
     .all();
 
   for (const row of rows) {
-    const merged = mergeLegacyAutoHideKeptBackUpdates(
-      parsePackageManagerConfigs(row.pkgManagerConfigs),
-      row.autoHideKeptBackUpdates,
-    );
-    const serialized = serializePackageManagerConfigs(merged);
-    if (!serialized || serialized === row.pkgManagerConfigs) continue;
+    // Everything else is kept as it is stored: the definitions that tell which custom
+    // entries a manager has are not at hand here.
+    let configs: Record<string, unknown> = {};
+    try {
+      const stored: unknown = JSON.parse(row.pkgManagerConfigs ?? "{}");
+      if (stored && typeof stored === "object" && !Array.isArray(stored)) configs = stored as Record<string, unknown>;
+    } catch {
+      // Unreadable settings are not in use either.
+    }
+    const apt = configs.apt && typeof configs.apt === "object" && !Array.isArray(configs.apt)
+      ? configs.apt as Record<string, unknown>
+      : {};
+    if (typeof apt.autoHideKeptBackUpdates === "boolean") continue;
     _db
       .update(schema.systems)
-      .set({ pkgManagerConfigs: serialized })
+      .set({ pkgManagerConfigs: JSON.stringify({ ...configs, apt: { ...apt, autoHideKeptBackUpdates: true } }) })
       .where(eq(schema.systems.id, row.id))
       .run();
   }

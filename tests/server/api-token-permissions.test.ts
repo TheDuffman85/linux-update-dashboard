@@ -17,6 +17,7 @@ import { authMiddleware, MANAGEMENT_PREFIXES } from "../../server/middleware/aut
 import { hashToken } from "../../server/auth/api-token";
 import { TOKEN_WRITE_RULES, findTokenWriteRule } from "../../server/auth/api-token-access";
 import { getEncryptor, initEncryptor } from "../../server/security";
+import { getSystemOverrides, setSystemOverrides } from "../../server/services/script-service";
 import { initSSHManager } from "../../server/ssh/connection";
 import { logger } from "../../server/logger";
 import { API_TOKEN_PERMISSIONS, parseApiTokenPermissions } from "../../shared/api-token-permissions";
@@ -391,7 +392,10 @@ describe("API token permissions", () => {
 
     test.each([
       ["scriptOverrides", {}],
+      ["scriptOverrideChanges", {}],
+      ["customLinks", { linkIds: [] }],
       ["pkgManagerConfigs", {}],
+      ["removedPkgManagers", ["snap"]],
       ["repositorySourceEditingEnabled", true],
     ])("rejects %s", async (field, value) => {
       const credentialId = createCredential();
@@ -502,15 +506,51 @@ describe("API token permissions", () => {
       expect(info).toHaveBeenCalledWith("API token: system updated", expect.objectContaining({ systemId }));
     });
 
-    test("rejects script-affecting fields", async () => {
+    test.each([
+      ["pkgManagerConfigs", {}],
+      ["removedPkgManagers", ["apt"]],
+      ["scriptOverrides", {}],
+      ["scriptOverrideChanges", {}],
+      ["customLinks", { linkIds: [] }],
+    ])("rejects %s", async (field, value) => {
       const credentialId = createCredential();
       const systemId = createSystem(credentialId);
+      const overrides = { "apt/check_updates": "builtin:apt:check_updates" };
+      setSystemOverrides(systemId, overrides);
+      const stored = () => getDb().select().from(systems).where(eq(systems.id, systemId)).get();
+      const before = stored();
       const token = await withPermissions("systems:edit");
       const res = await send(token, "PUT", `/api/systems/${systemId}`, {
-        name: "Moved", hostname: "moved.local", credentialId, pkgManagerConfigs: {},
+        name: "Moved", hostname: "moved.local", credentialId, [field]: value,
       });
       expect(res.status).toBe(403);
-      expect(getDb().select().from(systems).where(eq(systems.id, systemId)).get()?.hostname).toBe("existing.local");
+      expect(await res.json()).toEqual({ error: `API tokens cannot set ${field}` });
+      expect(stored()).toEqual(before);
+      expect(getSystemOverrides(systemId)).toEqual(overrides);
+    });
+
+    test("keeps the script overrides of a package manager it turns off", async () => {
+      const credentialId = createCredential();
+      const systemId = createSystem(credentialId);
+      const overrides = { "apt/check_updates": "builtin:apt:check_updates" };
+      setSystemOverrides(systemId, overrides);
+      const token = await withPermissions("systems:edit");
+      const res = await send(token, "PUT", `/api/systems/${systemId}`, {
+        name: "Moved", hostname: "existing.local", credentialId, disabledPkgManagers: ["apt"],
+      });
+      expect(res.status).toBe(200);
+      // Without them, turning it on again would run other scripts than before.
+      expect(getSystemOverrides(systemId)).toEqual(overrides);
+    });
+
+    test("cannot test a connection with other package manager settings", async () => {
+      const credentialId = createCredential();
+      const token = await withPermissions("systems:edit");
+      const res = await send(token, "POST", "/api/systems/test-connection", {
+        hostname: "new.local", port: 22, credentialId, pkgManagerConfigs: {},
+      });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: "API tokens cannot set pkgManagerConfigs" });
     });
 
     test("keeps registry logins, which a token cannot send back", async () => {

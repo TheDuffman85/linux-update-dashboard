@@ -30,6 +30,12 @@ export function withRegistryLogins(refs: Record<string, number> = {}, rows: Regi
   return next;
 }
 
+/** Whether the host of a row cannot be saved: it is not a host, or an earlier row has it. */
+export function isInvalidRegistryRow(rows: RegistryLogin[], index: number): boolean {
+  const { host } = rows[index];
+  return host !== "" && (!isRegistryHost(host) || rows.findIndex((row) => row.host === host) < index);
+}
+
 export function RegistryCredentials({ rows, credentials, onChange, onCreate }: {
   rows: RegistryLogin[];
   credentials: CredentialSummary[];
@@ -56,6 +62,9 @@ export function RegistryCredentials({ rows, credentials, onChange, onCreate }: {
             placeholder="ghcr.io"
             className={inputClass}
             value={host}
+            // Makes the browser point at the field on save, which also unfolds what it is in.
+            ref={(input) => input?.setCustomValidity(
+              isInvalidRegistryRow(rows, index) ? t("components.systemForm.invalidRegistry") : "")}
             onChange={event => update(index, { host: event.target.value.trim().toLowerCase() })}
             required
           />

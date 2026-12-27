@@ -14,7 +14,6 @@ import systemsRoutes from "../../server/routes/systems";
 import {
   createCustomPackageManager,
   createScript,
-  currentDetectionRevision,
   detectPackageManagersWithScripts,
   markPackageManagerDetectionStale,
   setSystemOverrides,
@@ -28,8 +27,10 @@ import {
   clearTrustedHostKey,
   detectAndStorePkgManager,
   needsPkgManagerDetection,
+  getDetectionRevision,
   persistTrustedHostKey,
   updateSystem,
+  updateSystemPackageManagers,
 } from "../../server/services/system-service";
 
 function createSystem(name: string, detected: string[] = ["apt"]): number {
@@ -219,6 +220,47 @@ describe("detecting package managers again after detection changed", () => {
     await detectAndStorePkgManager(id, ssh, {} as never);
     await json("PUT", path + "/package-managers", draft);
     expect(stale(id)).toBe(true);
+  });
+
+  test("a connection test detects with unsaved settings, which saving the form with them settles", async () => {
+    createCustomPackageManager({ name: "compose", label: "Compose", configEntries: [
+      { key: "projectPath", description: "", defaultValue: "/default" },
+    ] });
+    createScript(detectScript("compose", "command -v {{config.projectPath}} && echo found"));
+    const credentialId = getDb().insert(credentials).values({
+      name: "Ops", kind: "usernamePassword", payload: JSON.stringify({ username: "ops", password: "encrypted" }),
+    }).returning({ id: credentials.id }).get().id;
+    (fakeHost(["apt", "/draft"]) as any).testConnection = async () => ({ success: true, message: "ok" });
+    const connection = { hostname: "form.local", port: 22, credentialId, hostKeyVerificationEnabled: false };
+    const draft = { pkgManagerConfigs: { compose: { projectPath: "/draft" } } };
+    const testConnection = async (extra: object) =>
+      (await json("POST", "/api/systems/test-connection", { ...connection, ...extra })).json();
+    const detection = (result: { detectedManagers: string[]; detectionRevision: string }) =>
+      ({ detectedPkgManagers: result.detectedManagers, detectionRevision: result.detectionRevision });
+
+    expect((await testConnection({})).detectedManagers).toEqual(["apt"]);
+    const added = await testConnection(draft);
+    expect(added.detectedManagers).toEqual(["apt", "compose"]);
+    const created = await json("POST", "/api/systems", {
+      ...connection, ...draft, ...detection(added), name: "form", checkForUpdates: false,
+    });
+    expect(created.status).toBe(201);
+    const { id } = await created.json();
+    expect(stale(id)).toBe(false);
+
+    // Editing: the saved settings unless others are sent.
+    expect((await testConnection({ systemId: id })).detectedManagers).toEqual(["apt", "compose"]);
+    const other = { pkgManagerConfigs: { compose: { projectPath: "/other" } } };
+    const edited = await testConnection({ systemId: id, ...other });
+    expect(edited.detectedManagers).toEqual(["apt"]);
+    await json("PUT", `/api/systems/${id}`, { ...connection, ...other, ...detection(edited), name: "form" });
+    expect(stale(id)).toBe(false);
+    expect(JSON.parse(stored(id).detectedPkgManagers!)).toEqual(["apt"]);
+
+    const invalid = await json("POST", "/api/systems/test-connection", {
+      ...connection, pkgManagerConfigs: { docker: { watchtowerMinImageAgeHours: -1 } },
+    });
+    expect(invalid.status).toBe(400);
   });
 
   test("a changed manager default is used at the next check", async () => {
@@ -428,8 +470,10 @@ describe("detecting package managers again after detection changed", () => {
       detectionRevision,
     });
 
-    expect(stale(create("current.local", currentDetectionRevision()))).toBe(false);
-    const older = currentDetectionRevision();
+    const revision = (hostname: string) =>
+      getDetectionRevision(null, null, { hostname, port: 22, credentialId, hostKeyVerificationEnabled: false });
+    expect(stale(create("current.local", revision("current.local")))).toBe(false);
+    const older = revision("older.local");
     markPackageManagerDetectionStale();
     expect(stale(create("older.local", older))).toBe(true);
     expect(stale(create("unknown.local"))).toBe(true);
@@ -519,7 +563,7 @@ describe("detecting package managers again after detection changed", () => {
       jumpCredentialId = credential("jumper");
       jump = createSystemRecord(jumpTarget());
       id = createSystemRecord({
-        ...target(), detectedPkgManagers: ["apt", "docker"], detectionRevision: currentDetectionRevision(),
+        ...target(), detectedPkgManagers: ["apt", "docker"], detectionRevision: getDetectionRevision(null, null, target()),
       });
       persistTrustedHostKey(id, hostKey("old"));
       // Settled on the machine as it is now.
@@ -570,7 +614,7 @@ describe("detecting package managers again after detection changed", () => {
       // A list the form found on the new machine counts as well.
       updateSystem(id, {
         ...target(), hostname: "newer.local", detectedPkgManagers: ["apt", "docker"],
-        detectionRevision: currentDetectionRevision(stored(id)),
+        detectionRevision: getDetectionRevision(stored(id), null, { ...target(), hostname: "newer.local" }),
       });
       expect(await check()).toEqual({ detections: 0, managers: ["apt", "docker"] });
       markPackageManagerDetectionStale(id);
@@ -604,6 +648,7 @@ describe("detecting package managers again after detection changed", () => {
       kind: "usernamePassword",
       payload: JSON.stringify({ username: "ops", password: "encrypted-password" }),
     }).returning({ id: credentials.id }).get().id;
+    const connection = (hostname: string) => ({ hostname, port: 22, credentialId, hostKeyVerificationEnabled: false });
     const id = createSystemRecord({
       name: "moved",
       hostname: "debian.local",
@@ -611,7 +656,7 @@ describe("detecting package managers again after detection changed", () => {
       credentialId,
       hostKeyVerificationEnabled: false,
       detectedPkgManagers: ["apt"],
-      detectionRevision: currentDetectionRevision(),
+      detectionRevision: getDetectionRevision(null, null, connection("debian.local")),
     });
     expect(stale(id)).toBe(false);
     const update = (hostname: string, extra: Partial<Parameters<typeof updateSystem>[1]> = {}) =>
@@ -624,8 +669,36 @@ describe("detecting package managers again after detection changed", () => {
     expect(stale(id)).toBe(true);
     expect(JSON.parse(stored(id).detectedPkgManagers!)).toEqual(["apt"]);
 
-    update("arch.local", { detectedPkgManagers: ["pacman"], detectionRevision: currentDetectionRevision(stored(id)) });
+    const found = (hostname: string, managers: string[]) => ({
+      detectedPkgManagers: managers, detectionRevision: getDetectionRevision(stored(id), null, connection(hostname)),
+    });
+    update("arch.local", found("arch.local", ["pacman"]));
     expect(stale(id)).toBe(false);
+
+    // Pointed elsewhere while a form was open: what that found is not of this machine.
+    for (const save of [
+      () => update("arch.local", found("debian.local", ["apt"])),
+      () => updateSystemPackageManagers(id, found("debian.local", ["apt"])),
+      () => updateSystemPackageManagers(id, {
+        ...found("arch.local", ["apt"]),
+        detectionRevision: getDetectionRevision(stored(id), null, { ...connection("arch.local"), hostKeyVerificationEnabled: true }),
+      }),
+    ]) {
+      update("arch.local", found("arch.local", ["pacman"]));
+      expect(stale(id)).toBe(false);
+      save();
+      expect(JSON.parse(stored(id).detectedPkgManagers!)).toEqual(["pacman"]);
+      expect(stale(id)).toBe(true);
+    }
+
+    // Asked for explicitly, with a list that is current or without one.
+    update("arch.local", found("arch.local", ["pacman"]));
+    updateSystemPackageManagers(id, { redetectPkgManagers: true });
+    expect(JSON.parse(stored(id).detectedPkgManagers!)).toEqual(["pacman"]);
+    expect(stale(id)).toBe(true);
+    update("arch.local", { ...found("arch.local", ["pacman", "flatpak"]), redetectPkgManagers: true });
+    expect(JSON.parse(stored(id).detectedPkgManagers!)).toEqual(["pacman", "flatpak"]);
+    expect(stale(id)).toBe(true);
   });
 
   test("saving unchanged settings of an older system does not detect again", async () => {

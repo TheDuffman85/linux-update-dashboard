@@ -796,8 +796,10 @@ export function getPinnedAutoHideKeptBackUpdates(
 export function mergeLegacyAutoHideKeptBackUpdates(
   configs: PackageManagerConfigs | null | undefined,
   legacyValue: boolean | number | null | undefined,
+  /** Without them, the custom entries of built-in managers are dropped. */
+  customManagers: CustomPackageManagerConfigDefinition[],
 ): PackageManagerConfigs | null {
-  const normalized = normalizePackageManagerConfigs(configs) ?? {};
+  const normalized = normalizePackageManagerConfigs(configs, customManagers) ?? {};
   if (normalized.apt?.autoHideKeptBackUpdates !== undefined) {
     return Object.keys(normalized).length > 0 ? normalized : null;
   }

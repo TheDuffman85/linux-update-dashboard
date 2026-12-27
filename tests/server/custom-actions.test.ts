@@ -23,6 +23,7 @@ import {
   getSystemOverrides,
   listScriptUsages,
   listSystemCustomActions,
+  removeSystemOverridesForPackageManagers,
   replaceSystemOverrides,
   resolveScript,
   setSystemOverrides,
@@ -141,6 +142,15 @@ describe("custom actions", () => {
       expect(() => setSystemOverrides(alpha, { [buildCustomActionKey(postUpgrade)!]: postUpgrade })).toThrow(/not compatible/);
       expect(() => setSystemOverrides(alpha, { "system/custom_action/abc": recreate })).toThrow(/Invalid operation key/);
       expect(getSystemOverrides(alpha)).toEqual({});
+    });
+
+    test("are not dropped with package managers that only look like the start of their key", () => {
+      const alpha = insertSystem("Alpha");
+      assign(alpha, createAction("Recreate Nextcloud"));
+      const before = getSystemOverrides(alpha);
+      expect(Object.keys(before)).toHaveLength(1);
+      removeSystemOverridesForPackageManagers(alpha, ["system/custom_action", "system", ""]);
+      expect(getSystemOverrides(alpha)).toEqual(before);
     });
 
     test("blocks deleting an action that systems offer and removes opt-outs once it is deleted", () => {

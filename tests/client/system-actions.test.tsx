@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MemoryRouter } from "react-router";
 
 const {
   mockUseCreateSystem,
@@ -12,6 +11,7 @@ const {
   mockUseAuth,
   menuState,
   formState,
+  mockUpdatePackageManagers,
 } = vi.hoisted(() => ({
   mockUseCreateSystem: vi.fn(),
   mockUseUpdateSystem: vi.fn(),
@@ -21,13 +21,21 @@ const {
   mockUseToast: vi.fn(),
   mockUseAuth: vi.fn(),
   menuState: { open: false },
-  formState: { onSubmit: undefined as ((data: unknown) => void) | undefined },
+  formState: {
+    onSubmit: undefined as ((data: unknown) => void) | undefined,
+    onSubmitWithoutConnection: undefined as ((data: unknown) => void) | undefined,
+  },
+  mockUpdatePackageManagers: vi.fn(),
 }));
 
 // Static markup cannot be submitted either: keep the form's handler to call it.
 vi.mock("../../client/components/systems/SystemForm", () => ({
-  SystemForm: ({ onSubmit }: { onSubmit: (data: unknown) => void }) => {
+  SystemForm: ({ onSubmit, onSubmitWithoutConnection }: {
+    onSubmit: (data: unknown) => void;
+    onSubmitWithoutConnection?: (data: unknown) => void;
+  }) => {
     formState.onSubmit = onSubmit;
+    formState.onSubmitWithoutConnection = onSubmitWithoutConnection;
     return null;
   },
 }));
@@ -35,8 +43,7 @@ vi.mock("../../client/components/systems/SystemForm", () => ({
 vi.mock("../../client/lib/systems", () => ({
   useCreateSystem: mockUseCreateSystem,
   useUpdateSystem: mockUseUpdateSystem,
-  useUpdateSystemPackageManagers: () => ({ mutate: vi.fn(), isPending: false }),
-  useUpdateSystemScriptOverrides: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateSystemPackageManagers: () => ({ mutate: mockUpdatePackageManagers, isPending: false }),
   useDeleteSystem: mockUseDeleteSystem,
   useSudoersPreview: mockUseSudoersPreview,
 }));
@@ -60,13 +67,6 @@ vi.mock("../../client/hooks/useMenuButton", async (importOriginal) => {
     useMenuButton: () => ({ ...actual.useMenuButton(), open: menuState.open }),
   };
 });
-
-vi.mock("../../client/lib/custom-links", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../client/lib/custom-links")>(),
-  useCustomLinks: () => ({ data: [], isLoading: false }),
-  useSetSystemCustomLinks: () => ({ mutate: vi.fn(), isPending: false }),
-  useSystemCustomLinkOrder: () => ({ data: { linkIds: [], ownOrder: false }, isLoading: false }),
-}));
 
 import type { System } from "../../client/lib/systems";
 import {
@@ -160,35 +160,15 @@ describe("SystemActionsMenu", () => {
     expect(html).toContain('aria-label="More system actions"');
   });
 
-  test("lets admins edit the system's custom links from the menu, but not read-only users", () => {
+  test("keeps what the edit form has tabs for out of the menu", () => {
     menuState.open = true;
-    mockUseAuth.mockReturnValue({ isReadOnly: false });
-    expect(renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />))
-      .toContain("Custom links");
-    mockUseAuth.mockReturnValue({ isReadOnly: true });
-    expect(renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />))
-      .not.toContain("Custom links");
-  });
-
-  test("lets admins edit package managers and scripts from the menu, but not read-only users", () => {
-    menuState.open = true;
-    mockUseAuth.mockReturnValue({ isReadOnly: false });
-    const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
-    expect(html).toContain("Package managers");
-    expect(html).toContain("Scripts");
-    mockUseAuth.mockReturnValue({ isReadOnly: true });
-    const readOnlyHtml = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
-    expect(readOnlyHtml).not.toContain("Package managers");
-    expect(readOnlyHtml).not.toContain("Scripts");
-  });
-
-  test("leaves custom links out of the menu while the feature is turned off", () => {
-    menuState.open = true;
-    mockUseAuth.mockReturnValue({ isReadOnly: false });
-    mockUseSettings.mockReturnValue({ data: { custom_links_enabled: "false" } });
-    const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
-    expect(html).not.toContain("Custom links");
-    expect(html).toContain("Duplicate system");
+    const items = (isReadOnly: boolean) => {
+      mockUseAuth.mockReturnValue({ isReadOnly });
+      const html = renderToStaticMarkup(<SystemActionsMenu system={system} onSelect={vi.fn()} />);
+      return [...html.matchAll(/role="menuitem".*?<span[^>]*>(.*?)<\/span>/g)].map((match) => match[1]);
+    };
+    expect(items(false)).toEqual(["Sudoers setup", "Repository sources", "Duplicate system", "Delete system"]);
+    expect(items(true)).toEqual(["Sudoers setup", "Repository sources"]);
   });
 });
 
@@ -230,6 +210,15 @@ describe("SystemActionModals", () => {
     expect(submit({ kind: "duplicate", system }).dashboardGroupId).toBeUndefined();
   });
 
+  test("saves what is sent without the connection on its own", () => {
+    const updateSystem = vi.fn();
+    mockUseUpdateSystem.mockReturnValue({ mutate: updateSystem, isPending: false });
+    renderToStaticMarkup(<SystemActionModals action={{ kind: "edit", system }} onActionChange={vi.fn()} />);
+    formState.onSubmitWithoutConnection?.({ disabledPkgManagers: ["apt"], customLinks: { linkIds: [2] } });
+    expect(mockUpdatePackageManagers.mock.lastCall?.[0]).toEqual({ id: 7, disabledPkgManagers: ["apt"], customLinks: { linkIds: [2] } });
+    expect(updateSystem).not.toHaveBeenCalled();
+  });
+
   test("asks before deleting a system", () => {
     const html = renderToStaticMarkup(
       <SystemActionModals action={{ kind: "delete", system }} onActionChange={vi.fn()} />,
@@ -240,22 +229,12 @@ describe("SystemActionModals", () => {
 
   test("never opens a managing dialog for read-only users", () => {
     mockUseAuth.mockReturnValue({ isReadOnly: true });
-    for (const kind of ["delete", "edit", "duplicate", "customLinks"] as const) {
+    for (const kind of ["delete", "edit", "duplicate"] as const) {
       const html = renderToStaticMarkup(
         <SystemActionModals action={{ kind, system }} onActionChange={vi.fn()} />,
       );
       expect(html, kind).toBe("");
     }
-  });
-
-  test("opens the system's custom links to choose from", () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <SystemActionModals action={{ kind: "customLinks", system }} onActionChange={vi.fn()} />
-      </MemoryRouter>,
-    );
-    expect(html).toContain("Custom links for Alpha");
-    expect(html).toContain("No custom links yet.");
   });
 
   test("loads the sudoers setup only for the system it is opened for", () => {
