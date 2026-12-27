@@ -116,7 +116,10 @@ export function Modal({
       const body = bodyRef.current;
       // Nothing comes before the panel, nor before the body when the header has no button.
       const atStart = active === first || active === panel || (active === body && !!body?.contains(first));
-      if (!panel.contains(active) || (e.shiftKey ? atStart : active === last)) {
+      // The body comes after the last control when only the header has one.
+      const atEnd = active === last
+        || (!!active && !!(last.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (!panel.contains(active) || (e.shiftKey ? atStart : atEnd)) {
         e.preventDefault();
         (e.shiftKey ? last : first).focus();
       }
