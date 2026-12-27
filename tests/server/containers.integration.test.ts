@@ -62,7 +62,7 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         expect(inventory.map(pkg => pkg.packageName)).toEqual(["archived", "cache", "web-1", "web.1"]);
         expect(inventory[0]).toMatchObject({ pkgManager: engine, summary: "Exited (0)", repository: "fixture/archived:latest" });
         expect(inventory.map(pkg => pkg.currentVersion)).toEqual([
-          "sha256:bbbbbbbbbbbb", "sha256:bbbbbbbbbbbb", "sha256:aaaaaaaaaaaa", "1.0.0",
+          "sha256:aaaaaaaaaaaa", "sha256:bbbbbbbbbbbb", "sha256:aaaaaaaaaaaa", "1.0.0",
         ]);
         expect(JSON.stringify(getDb().select().from(updateHistory).all())).not.toContain("watchtower");
 
@@ -87,6 +87,13 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
         expect(getInstalledPackages(id).find(pkg => pkg.packageName === "web.1")?.currentVersion).toBe("1.1.0");
         const all = await applyUpgradeAll(id);
         expect(all.success, all.output).toBe(true);
+        expect(await checkUpdates(id)).toEqual([]);
+        updateSystemPackageManagers(id, {
+          pkgManagerConfigs: { [engine]: { watchtowerEnabled: true, watchtowerIncludeStopped: true } },
+        });
+        expect((await checkUpdates(id)).map(update => update.packageName)).toEqual(["archived"]);
+        const stopped = await applyUpgradePackages(id, ["archived"]);
+        expect(stopped.success, stopped.output).toBe(true);
         expect(await checkUpdates(id)).toEqual([]);
         const history = JSON.stringify(getDb().select().from(updateHistory).all());
         expect(history).toContain("--run-once");

@@ -230,6 +230,8 @@
   "components.systemForm.watchtowerRequired": "Требуется для поиска и установки обновлений контейнеров.",
   "components.systemForm.watchtowerOff": "Без Watchtower поиск и установка обновлений для этих контейнеров не работают. Панель только показывает запущенные и остановленные контейнеры.",
   "components.systemForm.watchtowerPull": "Панель временно запускает Watchtower для каждой проверки и каждого обновления. Если этого образа ещё нет в системе, он загружается из своего реестра.",
+  "components.systemForm.watchtowerIncludeStopped": "Включать остановленные контейнеры",
+  "components.systemForm.watchtowerIncludeStoppedDescription": "Проверять и обновлять также контейнеры, которые не запущены. Они пересоздаются с новым образом, но не запускаются.",
   "components.systemForm.watchtowerMinImageAge": "Минимальный возраст образа (часы)",
   "components.systemForm.watchtowerMinImageAgeDescription": "Обновления откладываются, пока новый образ не достигнет этого возраста, считая с даты сборки. Исправления безопасности тоже задерживаются. Оставьте пустым, чтобы не задавать минимум.",
   "components.systemForm.registryCredentials": "Учётные данные реестров",

@@ -7,6 +7,8 @@ export interface ContainerDetectionWarning {
 
 export interface ContainerConfig {
   watchtowerEnabled?: boolean;
+  /** Also check and upgrade created and exited containers. They stay stopped. */
+  watchtowerIncludeStopped?: boolean;
   /** Hours since an image was built before its update is offered. Unset for no minimum. */
   watchtowerMinImageAgeHours?: number;
 }
@@ -44,7 +46,7 @@ export function registryNeedsUsername(host: string): boolean {
 }
 
 export function containerConfig(value: unknown): ContainerConfig {
-  const { watchtowerEnabled, watchtowerMinImageAgeHours, watchtowerMinImageAgeDays } =
+  const { watchtowerEnabled, watchtowerIncludeStopped, watchtowerMinImageAgeHours, watchtowerMinImageAgeDays } =
     (value ?? {}) as ContainerConfig & { watchtowerMinImageAgeDays?: unknown };
   // The first dev builds with this setting stored whole days.
   const minAge = watchtowerMinImageAgeHours === undefined && Number.isInteger(watchtowerMinImageAgeDays)
@@ -52,6 +54,7 @@ export function containerConfig(value: unknown): ContainerConfig {
     : watchtowerMinImageAgeHours;
   return {
     ...(typeof watchtowerEnabled === "boolean" ? { watchtowerEnabled } : {}),
+    ...(typeof watchtowerIncludeStopped === "boolean" ? { watchtowerIncludeStopped } : {}),
     ...(isImageAgeHours(minAge) && minAge > 0 ? { watchtowerMinImageAgeHours: minAge } : {}),
   };
 }

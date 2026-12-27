@@ -84,6 +84,27 @@ export function PackageManagerSettingsFields({
             )}
           </div>
           {usesWatchtower && (
+            <label className="ms-6 flex items-start gap-3 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pkgManagerConfigs[manager]?.watchtowerIncludeStopped === true}
+                onChange={event => setManagerConfig(manager, {
+                  ...pkgManagerConfigs[manager],
+                  watchtowerIncludeStopped: event.target.checked,
+                })}
+                className="rounded mt-0.5"
+              />
+              <span className="min-w-0">
+                <span className="block text-slate-700 dark:text-slate-200">
+                  {t("components.systemForm.watchtowerIncludeStopped")}
+                </span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t("components.systemForm.watchtowerIncludeStoppedDescription")}
+                </span>
+              </span>
+            </label>
+          )}
+          {usesWatchtower && (
             <label className="ms-6 block">
               <span className="block text-sm text-slate-700 dark:text-slate-200">
                 {t("components.systemForm.watchtowerMinImageAge")}

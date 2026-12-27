@@ -128,8 +128,10 @@ export function watchtowerCommand(
   // Unlike -v, --mount fails if the engine cannot see the file, for example because
   // it has a private /tmp. -v would mount an empty directory and ignore the logins.
   const names = selected ? patterns.map(name => ` '${name}'`).join("") : "";
-  const run = (flags: string, name = helper) => `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${flags}${names}`;
-  const minAge = containerConfig(config).watchtowerMinImageAgeHours;
+  const { watchtowerIncludeStopped, watchtowerMinImageAgeHours: minAge } = containerConfig(config);
+  // Watchtower recreates a stopped container without starting it, as --revive-stopped is not set.
+  const stopped = watchtowerIncludeStopped ? " --include-stopped" : "";
+  const run = (flags: string, name = helper) => `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${stopped}${flags}${names}`;
   if (check) {
     return [
       ...lines,

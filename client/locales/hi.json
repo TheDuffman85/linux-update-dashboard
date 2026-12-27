@@ -230,6 +230,8 @@
   "components.systemForm.watchtowerRequired": "कंटेनर अपडेट खोजने और इंस्टॉल करने के लिए ज़रूरी है।",
   "components.systemForm.watchtowerOff": "Watchtower के बिना इन कंटेनरों के अपडेट खोजना और इंस्टॉल करना काम नहीं करता। डैशबोर्ड केवल चालू और बंद कंटेनरों की सूची दिखाता है।",
   "components.systemForm.watchtowerPull": "डैशबोर्ड हर जाँच और अपडेट के लिए Watchtower को अस्थायी रूप से चलाता है। अगर यह इमेज सिस्टम पर अभी नहीं है, तो इसे इसकी रजिस्ट्री से डाउनलोड किया जाता है।",
+  "components.systemForm.watchtowerIncludeStopped": "बंद कंटेनर शामिल करें",
+  "components.systemForm.watchtowerIncludeStoppedDescription": "जो कंटेनर चालू नहीं हैं, उनकी भी जाँच करें और उन्हें अपडेट करें। वे नई इमेज के साथ फिर से बनाए जाते हैं, लेकिन चालू नहीं किए जाते।",
   "components.systemForm.watchtowerMinImageAge": "इमेज की न्यूनतम आयु (घंटे)",
   "components.systemForm.watchtowerMinImageAgeDescription": "नई इमेज के बिल्ड के समय से इतने घंटे पूरे होने तक अपडेट रुके रहते हैं। इससे सुरक्षा सुधारों में भी देरी होती है। न्यूनतम सीमा न रखने के लिए खाली छोड़ें।",
   "components.systemForm.registryCredentials": "रजिस्ट्री क्रेडेंशियल",

@@ -206,6 +206,7 @@ describe("system form", () => {
     expect(disabled).toContain("registry.example.com/watchtower:1.2.3");
     expect(disabled).not.toContain("engine socket");
     expect(disabled).not.toContain("Minimum image age");
+    expect(disabled).not.toContain("Include stopped containers");
     expect(disabled).not.toContain("Add registry");
     const enabled = form({ watchtowerEnabled: true });
     expect(enabled).toContain("Add registry");
@@ -217,6 +218,8 @@ describe("system form", () => {
     expect(enabled).not.toContain("update checks and upgrades don’t work");
     const checked = (html: string) => html.match(/<input[^>]*type="checkbox"[^>]*checked=""/g)?.length ?? 0;
     expect(checked(enabled)).toBe(checked(disabled) + 1);
+    expect(enabled).toContain("Include stopped containers");
+    expect(checked(form({ watchtowerEnabled: true, watchtowerIncludeStopped: true }))).toBe(checked(enabled) + 1);
   });
 
   test("edits registry assignments separately from custom secrets", () => {

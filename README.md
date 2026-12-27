@@ -463,6 +463,7 @@ Update checks and upgrades need [Watchtower](https://github.com/nicholas-fedor/w
 
 - **Engine access:** Watchtower gets control of the local engine through `/var/run/docker.sock`. Podman needs its Docker-compatible socket at `/run/podman/podman.sock` for root or `$XDG_RUNTIME_DIR/podman/podman.sock` for other users.
 - **Checks** may pull images. By default, only running containers are monitored.
+- **Include stopped containers** also covers containers that were created but never started or have exited, including one-off and forgotten ones. Upgrades recreate them with the new image and leave them stopped. To exclude one, set its label `com.centurylinklabs.watchtower.enable` to `false`.
 - **Upgrades** can recreate containers and their dependents. **Upgrade all**, including scheduled runs, covers every container Watchtower monitors. Review the [Podman recreation limits](https://watchtower.nickfedor.com/configuration/docker-connection/#recreating-containers-on-podman) first.
 - **Minimum image age (hours)** holds back newer images, including security fixes. The age counts from the build date, and images without one are held back. Checks still pull held-back images, so running `docker compose up` yourself can start them early. Watchtower's `cooldown-delay` container label cannot shorten the minimum.
 

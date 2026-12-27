@@ -55,6 +55,7 @@ These fixtures bind SSH to the host's loopback interface only. Use a dashboard r
 2. With Watchtower disabled, check for updates. **Installed packages** lists three running containers (`web.1`, `web-1` and `cache`) and one stopped container (`archived`). `web.1` shows version `1.0.0`, the others show a digest. No container updates appear.
 3. Under **Package managers**, select **Use Watchtower** for the detected engine and save.
 4. Check again. Both web containers have updates, `web.1` from `1.0.0` to `1.1.0` and `web-1` between two digests. Upgrade `web.1` and verify that `web-1` still has an update. **Upgrade all** clears the remaining update.
+5. Select **Include stopped containers** and check again. `archived` now has an update, too. Upgrade it and verify that it is still listed as exited.
 
 The integration tests reset each fixture before and after each test. To restore pending updates manually, run the matching command and check again.
 

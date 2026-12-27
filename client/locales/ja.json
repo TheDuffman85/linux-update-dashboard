@@ -230,6 +230,8 @@
   "components.systemForm.watchtowerRequired": "コンテナの更新の確認と適用に必要です。",
   "components.systemForm.watchtowerOff": "Watchtower を使用しない場合、これらのコンテナの更新の確認と適用は機能しません。ダッシュボードは稼働中と停止中のコンテナを一覧表示するだけです。",
   "components.systemForm.watchtowerPull": "ダッシュボードは確認と更新のたびに Watchtower を一時的に起動します。このイメージがシステムにまだない場合は、レジストリから取得されます。",
+  "components.systemForm.watchtowerIncludeStopped": "停止中のコンテナを含める",
+  "components.systemForm.watchtowerIncludeStoppedDescription": "稼働していないコンテナも確認して更新します。新しいイメージで再作成されますが、起動はされません。",
   "components.systemForm.watchtowerMinImageAge": "イメージの最小経過時間（時間）",
   "components.systemForm.watchtowerMinImageAgeDescription": "新しいイメージのビルド日時からこの時間が経過するまで更新を保留します。セキュリティ修正も遅れます。空欄の場合は制限しません。",
   "components.systemForm.registryCredentials": "レジストリの認証情報",

@@ -63,6 +63,30 @@ describe.each(["docker", "podman"])("%s", engine => {
     expect(parser.getUpgradePackagesCommand(["web.1", "db"], enabled)).toContain("'web[.]1' 'db'");
   });
 
+  test("includes stopped containers in every run only when asked to, and never starts them", () => {
+    const config = { [engine]: { ...enabled, watchtowerIncludeStopped: true } };
+    expect(validatePackageManagerConfigsInput(config)).toBeNull();
+    expect(normalizePackageManagerConfigs(config)).toEqual(config);
+    expect(normalizeClient(config)).toEqual(config);
+    for (const invalid of ["true", 1, null]) {
+      expect(validatePackageManagerConfigsInput({ [engine]: { watchtowerIncludeStopped: invalid } }), String(invalid)).toBeTruthy();
+      expect(normalizePackageManagerConfigs({ [engine]: { ...enabled, watchtowerIncludeStopped: invalid } })).toEqual({ [engine]: enabled });
+    }
+    const commands = (options: object) => [
+      parser.getCheckCommands({ ...enabled, ...options })[0],
+      parser.getUpgradeAllCommand({ ...enabled, ...options }),
+      parser.getUpgradePackagesCommand(["web"], { ...enabled, ...options }),
+    ];
+    for (const command of [...commands({}), ...commands({ watchtowerIncludeStopped: false })]) {
+      expect(command).not.toContain("--include-stopped");
+    }
+    // A minimum image age adds a run that looks for the updates to hold back.
+    for (const command of [...commands({ watchtowerIncludeStopped: true }), ...commands({ watchtowerIncludeStopped: true, watchtowerMinImageAgeHours: 72 })]) {
+      expect(command.match(/ --include-stopped\b/g)).toHaveLength(command.match(/ --run-once\b/g)!.length);
+      expect(command).not.toContain("--revive-stopped");
+    }
+  });
+
   test("accepts a minimum image age in whole hours, with 0 meaning none", () => {
     const config = { [engine]: { ...enabled, watchtowerMinImageAgeHours: 72 } };
     expect(validatePackageManagerConfigsInput(config)).toBeNull();

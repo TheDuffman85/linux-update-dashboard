@@ -230,6 +230,8 @@
   "components.systemForm.watchtowerRequired": "Erforderlich, um Container-Updates zu suchen und zu installieren.",
   "components.systemForm.watchtowerOff": "Ohne Watchtower funktionieren Update-Prüfungen und Updates für diese Container nicht. Das Dashboard listet nur laufende und gestoppte Container auf.",
   "components.systemForm.watchtowerPull": "Das Dashboard startet Watchtower vorübergehend für jede Prüfung und jedes Update. Ist dieses Image noch nicht auf dem System vorhanden, wird es aus seiner Registry heruntergeladen.",
+  "components.systemForm.watchtowerIncludeStopped": "Gestoppte Container einbeziehen",
+  "components.systemForm.watchtowerIncludeStoppedDescription": "Auch Container prüfen und aktualisieren, die nicht laufen. Sie werden mit dem neuen Image neu erstellt, aber nicht gestartet.",
   "components.systemForm.watchtowerMinImageAge": "Mindestalter des Images (Stunden)",
   "components.systemForm.watchtowerMinImageAgeDescription": "Updates warten, bis das neue Image so alt ist, gerechnet ab seinem Build-Datum. Das verzögert auch Sicherheitskorrekturen. Leer lassen für kein Mindestalter.",
   "components.systemForm.registryCredentials": "Registry-Zugangsdaten",

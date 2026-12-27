@@ -154,8 +154,8 @@ const BUILTIN_CONFIG_KEYS: Record<string, string[]> = {
   pacman: ["refreshDatabasesOnCheck", "autoHideKeptBackUpdates"],
   pkg: ["autoHideKeptBackUpdates", "allowPfSenseFirmwareUpgrade", "pfSenseUpgradeAction"],
   apk: ["refreshIndexesOnCheck", "autoHideKeptBackUpdates"],
-  docker: ["watchtowerEnabled", "watchtowerMinImageAgeHours", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
-  podman: ["watchtowerEnabled", "watchtowerMinImageAgeHours", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
+  docker: ["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
+  podman: ["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
   flatpak: ["refreshAppstreamOnCheck", "autoHideKeptBackUpdates"],
   snap: ["autoHideKeptBackUpdates"],
   "deb-get": ["githubToken", "autoHideKeptBackUpdates"],
@@ -518,14 +518,16 @@ export function validatePackageManagerConfigsInput(
       return `pkgManagerConfigs.${manager}.${secretKey} is a secret entry; assign a secret credential instead`;
     }
     if (isContainerEngine(manager)) {
-      if ("watchtowerEnabled" in rawConfig && typeof rawConfig.watchtowerEnabled !== "boolean") {
-        return `pkgManagerConfigs.${manager}.watchtowerEnabled must be a boolean`;
+      for (const key of ["watchtowerEnabled", "watchtowerIncludeStopped"]) {
+        if (key in rawConfig && typeof rawConfig[key] !== "boolean") {
+          return `pkgManagerConfigs.${manager}.${key} must be a boolean`;
+        }
       }
       if ("watchtowerMinImageAgeHours" in rawConfig && !isImageAgeHours(rawConfig.watchtowerMinImageAgeHours)) {
         return `pkgManagerConfigs.${manager}.watchtowerMinImageAgeHours must be a whole number from 0 to ${MAX_IMAGE_AGE_HOURS}`;
       }
       for (const key of keys) {
-        if (key === "watchtowerEnabled" || key === "watchtowerMinImageAgeHours") continue;
+        if (["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours"].includes(key)) continue;
         if (!customConfigKeys.has(key) || typeof rawConfig[key] !== "string") {
           return `pkgManagerConfigs.${manager}.${key} is not supported`;
         }

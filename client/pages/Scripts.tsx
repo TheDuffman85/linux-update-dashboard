@@ -317,6 +317,7 @@ const PACKAGE_MANAGER_OPERATIONS: ScriptOperation[] = [
 const SYSTEM_OPERATIONS: ScriptOperation[] = ["system_info", "service_restart_scan", "needrestart_scan", "reboot", "restart_services", "pre_upgrade", "post_upgrade", "custom_action"];
 const WATCHTOWER_KEYS = [
   { key: "watchtowerEnabled", descriptionKey: "components.systemForm.useWatchtower", description: "Use Watchtower" },
+  { key: "watchtowerIncludeStopped", descriptionKey: "components.systemForm.watchtowerIncludeStopped", description: "Include stopped containers" },
   { key: "watchtowerMinImageAgeHours", descriptionKey: "components.systemForm.watchtowerMinImageAge", description: "Minimum image age (hours)" },
   { key: "watchtowerCheck", descriptionKey: "pages.scripts.operation.checkUpdates", description: "Check updates" },
   { key: "watchtowerAll", descriptionKey: "pages.scripts.operation.upgradeAll", description: "Upgrade all" },
