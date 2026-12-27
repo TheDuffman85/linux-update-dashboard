@@ -71,12 +71,66 @@ body {
   @apply bg-slate-50 text-slate-900 dark:bg-slate-900 dark:text-slate-100;
 }
 
-/* Scrollbar styling */
+/* Scrollbar styling. The colors are variables because the dark: variant does not match on
+   scrollbar pseudo-elements, while they do inherit variables. */
+:root {
+  --scrollbar-thumb: var(--color-slate-300);
+  --scrollbar-thumb-hover: var(--color-slate-400);
+}
+[data-theme="dark"] {
+  --scrollbar-thumb: var(--color-slate-600);
+  --scrollbar-thumb-hover: var(--color-slate-500);
+}
 ::-webkit-scrollbar {
   width: 6px;
 }
 ::-webkit-scrollbar-thumb {
-  @apply bg-slate-300 dark:bg-slate-600 rounded-full;
+  @apply rounded-full;
+  background-color: var(--scrollbar-thumb);
+}
+
+/* The scrolling part of a dialog, below its fixed header. */
+.modal-body {
+  --modal-padding: 1rem;
+  padding: var(--modal-padding);
+
+  @variant sm {
+    --modal-padding: 1.5rem;
+  }
+}
+
+/* An 8px thumb set in from the edge by a transparent border, which can be grabbed too. */
+.modal-body::-webkit-scrollbar {
+  width: 14px;
+}
+.modal-body::-webkit-scrollbar-track {
+  background: transparent;
+  margin-block: 4px;
+}
+.modal-body::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+.modal-body::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+/* Reserve the scrollbar's room out of the padding, so the content keeps its width when
+   the scrollbar comes and goes, as between tabs. Touch devices draw it over the content. */
+@supports selector(::-webkit-scrollbar) {
+  @media (hover: hover) and (pointer: fine) {
+    .modal-body {
+      scrollbar-gutter: stable;
+      padding-inline-end: calc(var(--modal-padding) - 14px);
+    }
+  }
+}
+
+/* Firefox has no ::-webkit-scrollbar. Setting these elsewhere would turn that styling off. */
+@supports not selector(::-webkit-scrollbar) {
+  .modal-body {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 /* Toast slide-in animation */
