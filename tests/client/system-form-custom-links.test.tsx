@@ -69,9 +69,9 @@ describe("custom links in the system form", () => {
   });
 
   test("starts a new system with only the links on all systems", () => {
-    const ticked = (html: string) => html.match(/<input[^>]*checked=""/g)?.length ?? 0;
-    expect(ticked(render(7))).toBe(2);
-    expect(ticked(render())).toBe(1);
+    const turnedOn = (html: string) => html.match(/aria-checked="true"/g)?.length ?? 0;
+    expect(turnedOn(render(7))).toBe(2);
+    expect(turnedOn(render())).toBe(1);
     expect(mockUseSystemCustomLinkOrder).toHaveBeenLastCalledWith(0, { enabled: false });
   });
 
