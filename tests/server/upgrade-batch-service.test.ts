@@ -1475,6 +1475,28 @@ describe("upgrade batch service", () => {
         expect(itemsOf(batchId).every((item) => item.status === "success")).toBe(true);
       });
 
+      test.each([
+        ["all", "all", [0, 0]],
+        ["all", "manager", [0, -1]],
+        // Run once, the pre script took both systems out of service.
+        ["manager", "all", [-1, 0, 1]],
+        [false, "all", [0]],
+      ] as const)("a system without updates left is spared (pre: %s, post: %s)", async (pre, post, hosts) => {
+        const { managerId, nodeIds } = seedEachSystemCluster({ pre, post });
+        const { events, scriptCalls } = mockRuns();
+        const { batchId } = createUpgradeBatch(nodeIds.map((systemId) => ({ systemId })), { autoRun: false });
+        getDb().delete(updateCache).where(eq(updateCache.systemId, nodeIds[1])).run();
+
+        await runUpgradeBatches();
+
+        expect(scriptCalls.map((call) => call.systemId)).toEqual(hosts.map((index) => index < 0 ? managerId : nodeIds[index]));
+        expect(events.filter((event) => event.startsWith("upgrade"))).toEqual([`upgrade:${nodeIds[0]}`]);
+        expect(itemsOf(batchId).filter((item) => item.kind === "upgrade")).toMatchObject([
+          { status: "success" },
+          { status: "failed", error: "No apt updates are left to upgrade" },
+        ]);
+      });
+
       test("a pre run that fails on one system skips the upgrades and that system's post run only", async () => {
         const { groupId, nodeIds } = seedEachSystemCluster();
         const { scriptCalls } = mockRuns({ script: failOn(nodeIds[0], "group_pre_upgrade") });

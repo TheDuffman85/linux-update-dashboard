@@ -11,7 +11,8 @@ import { forgetSystemSecrets, rememberSystemSecret } from "./secret-registry";
 import { MIN_REDACTED_SECRET_LENGTH } from "../ssh/secret-input";
 import { sanitizeAndMask } from "../utils/sanitize";
 import { OperationCancelledError } from "./active-operation-store";
-import { getActivePkgManagers } from "./active-pkg-managers";
+import { getActivePkgManagers, recordPkgManagerTurnOffs } from "./active-pkg-managers";
+import { resolvePackageManagerIssuesForManager } from "./package-manager-issue-service";
 import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import * as installedPackageService from "./installed-package-service";
@@ -33,11 +34,14 @@ import {
   detectionState,
   currentDetectionRevision,
   listPackageManagerDefinitions,
+  markPackageManagerDetectionStale,
   parseSystemInfoWithScript,
   removeSystemOverridesForPackageManagers,
   activityTimestamp,
   resolveRuntimeSteps,
   resolveScript,
+  storePackageManagerEnabled,
+  type CustomPackageManagerDefinition,
   type ReportedStep,
   type StepReporter,
 } from "./script-service";
@@ -1305,8 +1309,9 @@ export function updateSystem(
       .set(values as Partial<typeof systems.$inferInsert>)
       .where(eq(systems.id, systemId))
       .run();
+    recordPkgManagerTurnOffs(listNewlyDisabled(existing, data.disabledPkgManagers), systemId);
     if (targetChanged) discardResultsOfOldTarget(systemId);
-    if (disabledPkgManagersChanged || detectedPkgManagersChanged) discardResultsOfInactiveManagers(systemId, existing);
+    if (disabledPkgManagersChanged || detectedPkgManagersChanged) discardResultsOfInactiveManagers(systemId, getActivePkgManagers(existing));
     if (data.pkgManagerConfigs !== undefined) {
       clearDisabledWatchtowerUpdates(systemId, existing.pkgManagerConfigs, data.pkgManagerConfigs);
     }
@@ -1327,17 +1332,49 @@ function clearDisabledWatchtowerUpdates(systemId: number, previous: string | nul
   }
 }
 
+/** The package managers that `disabled` turns off on a system where they were on. */
+function listNewlyDisabled(existing: { disabledPkgManagers: string | null }, disabled: readonly string[] = []): string[] {
+  const before = new Set(normalizeStringList(existing.disabledPkgManagers));
+  return disabled.filter((manager) => !before.has(manager));
+}
+
 /**
- * Discards what was found with package managers that a system no longer uses. `before` is the
- * system before its package managers changed. The results of the others still apply, except
+ * Discards what was found with package managers that a system no longer uses. `activeBefore`
+ * are those it used before its package managers changed. The results of the others still apply, except
  * where they left out packages that one of those owned.
  */
-function discardResultsOfInactiveManagers(systemId: number, before: Parameters<typeof getActivePkgManagers>[0]): void {
+function discardResultsOfInactiveManagers(systemId: number, activeBefore: readonly string[]): void {
   const system = getSystem(systemId);
   if (!system) return;
   const active = getActivePkgManagers(system);
-  const claimed = getManagersClaimedFrom(getActivePkgManagers(before).filter((name) => !active.includes(name)));
+  const claimed = getManagersClaimedFrom(activeBefore.filter((name) => !active.includes(name)));
   cacheService.invalidateCache(systemId, (name) => active.includes(name) && !claimed.includes(name));
+}
+
+/**
+ * Turns a package manager on or off for all systems. Off, what was found with it is
+ * discarded, while its scripts and the systems' settings for it stay. On again, every
+ * system looks for it at its next check, as detection left it out in the meantime.
+ */
+export function setPackageManagerEnabled(name: string, enabled: boolean): CustomPackageManagerDefinition {
+  return getDb().transaction(() => {
+    const activeBefore = getDb().select().from(systems).all()
+      .map((system) => ({ systemId: system.id, active: getActivePkgManagers(system) }));
+    const { manager, changed } = storePackageManagerEnabled(name, enabled);
+    if (!changed) return manager;
+    if (enabled) {
+      markPackageManagerDetectionStale();
+      return manager;
+    }
+    recordPkgManagerTurnOffs([manager.name]);
+    for (const { systemId, active } of activeBefore) {
+      // Also where it was off or no longer found already: a problem can be left from before,
+      // and no check would find out that it is gone.
+      resolvePackageManagerIssuesForManager(systemId, manager.name);
+      if (active.includes(manager.name)) discardResultsOfInactiveManagers(systemId, active);
+    }
+    return manager;
+  });
 }
 
 /**
@@ -1399,12 +1436,11 @@ export function updateSystemPackageManagers(
     .set(values as Partial<typeof systems.$inferInsert>)
     .where(eq(systems.id, systemId))
     .run();
-  if (disabledPkgManagersChanged && data.disabledPkgManagers) {
-    const previouslyDisabled = new Set(normalizeStringList(existing.disabledPkgManagers));
-    removeSystemOverridesForPackageManagers(systemId, data.disabledPkgManagers.filter((manager) => !previouslyDisabled.has(manager)));
-  }
+  const newlyDisabled = listNewlyDisabled(existing, data.disabledPkgManagers);
+  recordPkgManagerTurnOffs(newlyDisabled, systemId);
+  if (newlyDisabled.length > 0) removeSystemOverridesForPackageManagers(systemId, newlyDisabled);
   if (removed.length > 0) removeSystemOverridesForPackageManagers(systemId, removed);
-  if (disabledPkgManagersChanged || detectedPkgManagersChanged) discardResultsOfInactiveManagers(systemId, existing);
+  if (disabledPkgManagersChanged || detectedPkgManagersChanged) discardResultsOfInactiveManagers(systemId, getActivePkgManagers(existing));
   if (data.pkgManagerConfigs !== undefined) {
     clearDisabledWatchtowerUpdates(systemId, existing.pkgManagerConfigs, data.pkgManagerConfigs);
   }
@@ -2480,7 +2516,7 @@ export async function detectAndStorePkgManager(
     });
   }
   if (JSON.stringify(normalizeStringList(detected)) !== JSON.stringify(normalizeStringList(listedBefore))) {
-    if (system) discardResultsOfInactiveManagers(systemId, system);
+    if (system) discardResultsOfInactiveManagers(systemId, getActivePkgManagers(system));
   }
 
   return detected;

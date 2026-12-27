@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "crypto";
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
+import { listGloballyDisabledPkgManagers } from "./active-pkg-managers";
 import {
   customPackageManagers,
   customScripts,
@@ -171,6 +172,8 @@ export interface CustomPackageManagerDefinition {
   label: string;
   parserConfig: CustomParserConfig | null;
   configEntries: CustomPackageManagerConfigEntry[];
+  /** False when it is turned off for all systems. */
+  enabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1697,6 +1700,7 @@ function serializeCustomPackageManager(row: typeof customPackageManagers.$inferS
       ...(builtin ? getBuiltinConfigEntries(row.name) : []),
       ...normalizeCustomPackageManagerConfigEntriesForManager(row.name, parseJson<unknown>(row.configEntries, [])),
     ],
+    enabled: row.enabled,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -1734,6 +1738,7 @@ export function listPackageManagerDefinitions(): CustomPackageManagerDefinition[
     label: MANAGER_LABELS[name] ?? name,
     parserConfig: null,
     configEntries: getBuiltinConfigEntries(name),
+    enabled: true,
     createdAt: now,
     updatedAt: now,
   });
@@ -2012,7 +2017,8 @@ function isManagerActiveForSystem(system: {
   pkgManager?: string | null;
   detectedPkgManagers: string | null;
   disabledPkgManagers: string | null;
-}, manager: string): boolean {
+}, manager: string, globallyDisabled: readonly string[]): boolean {
+  if (globallyDisabled.includes(manager)) return false;
   const disabled = parseJson<string[]>(system.disabledPkgManagers, []);
   if (disabled.includes(manager)) return false;
   const detected = parseJson<string[]>(system.detectedPkgManagers, []);
@@ -2022,6 +2028,7 @@ function isManagerActiveForSystem(system: {
 }
 
 function listSystemsUsingPackageManager(manager: string): ScriptUsage[] {
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   return getDb()
     .select({
       systemId: systems.id,
@@ -2033,7 +2040,7 @@ function listSystemsUsingPackageManager(manager: string): ScriptUsage[] {
     .from(systems)
     .orderBy(asc(systems.name), asc(systems.id))
     .all()
-    .filter((system) => isManagerActiveForSystem(system, manager))
+    .filter((system) => isManagerActiveForSystem(system, manager, globallyDisabled))
     .map((system) => ({
       systemId: system.systemId,
       systemName: system.systemName,
@@ -2168,6 +2175,7 @@ function getEffectiveDefaultScriptId(script: ScriptDefinition): string | null {
 }
 
 function listSystemsUsingDefault(script: ScriptDefinition, operationKey: string): ScriptUsage[] {
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   const rows = getDb()
     .select({
       systemId: systems.id,
@@ -2181,7 +2189,7 @@ function listSystemsUsingDefault(script: ScriptDefinition, operationKey: string)
     .all();
 
   return rows
-    .filter((system) => !script.pkgManager || isManagerActiveForSystem(system, script.pkgManager))
+    .filter((system) => !script.pkgManager || isManagerActiveForSystem(system, script.pkgManager, globallyDisabled))
     .filter((system) => {
       const override = getDb()
         .select({ id: systemScriptOverrides.id })
@@ -2204,6 +2212,7 @@ export function listScriptUsages(scriptId: string): ScriptUsage[] {
   const script = getScriptById(scriptId);
   if (!script) return [];
   const operationKey = scriptAssignmentKey(script);
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   const usageMap = new Map<string, ScriptUsage>();
   const addUsage = (usage: ScriptUsage) => {
     usageMap.set(`${usage.systemId}:${usage.operationKey}`, usage);
@@ -2225,7 +2234,7 @@ export function listScriptUsages(scriptId: string): ScriptUsage[] {
     .all()
     .forEach((usage) => {
       const [manager] = usage.operationKey.split("/");
-      if (manager && manager !== "system" && !isManagerActiveForSystem(usage, manager)) return;
+      if (manager && manager !== "system" && !isManagerActiveForSystem(usage, manager, globallyDisabled)) return;
       addUsage({
         systemId: usage.systemId,
         systemName: usage.systemName,
@@ -2256,6 +2265,7 @@ export function listSystemsKeepingOwnChoice(scriptId: string): Array<{ systemId:
   const script = getScriptById(scriptId);
   if (!script || script.operation === "custom_action") return [];
   const operationKey = buildOperationKey(script.operation, script.pkgManager);
+  const globallyDisabled = listGloballyDisabledPkgManagers();
   return getDb()
     .select({
       systemId: systems.id,
@@ -2271,7 +2281,7 @@ export function listSystemsKeepingOwnChoice(scriptId: string): Array<{ systemId:
     .orderBy(asc(systems.name), asc(systems.id))
     .all()
     .filter((row) => row.scriptId !== scriptId)
-    .filter((row) => script.operation === "detect" || !script.pkgManager || isManagerActiveForSystem(row, script.pkgManager))
+    .filter((row) => script.operation === "detect" || !script.pkgManager || isManagerActiveForSystem(row, script.pkgManager, globallyDisabled))
     .map((row) => ({ systemId: row.systemId, systemName: row.systemName }));
 }
 
@@ -2500,6 +2510,29 @@ export function updateCustomPackageManager(name: string, input: {
   pruneSystemSecretRefs();
   if ((existing?.configEntries ?? null) !== values.configEntries) markPackageManagerDetectionStale();
   return serializeCustomPackageManager(row);
+}
+
+/**
+ * Saves whether systems may use a package manager, and tells if that changed. What the
+ * systems hold for it is up to `setPackageManagerEnabled` in the system service.
+ */
+export function storePackageManagerEnabled(
+  name: string,
+  enabled: boolean,
+): { manager: CustomPackageManagerDefinition; changed: boolean } {
+  const normalizedName = name.trim().toLowerCase();
+  const existing = listPackageManagerDefinitions().find((manager) => manager.name === normalizedName);
+  if (!existing) throw new Error("Package manager not found");
+  if (existing.enabled === enabled) return { manager: existing, changed: false };
+  const updatedAt = new Date().toISOString().replace("T", " ").slice(0, 19);
+  // A built-in manager only has a row once something about it was changed.
+  const row = getDb()
+    .insert(customPackageManagers)
+    .values({ name: normalizedName, label: existing.label, enabled, updatedAt })
+    .onConflictDoUpdate({ target: customPackageManagers.name, set: { enabled, updatedAt } })
+    .returning()
+    .get();
+  return { manager: serializeCustomPackageManager(row), changed: true };
 }
 
 export function deleteCustomPackageManager(name: string, options: { deleteScripts?: boolean } = {}): void {
@@ -3214,6 +3247,23 @@ export interface PackageManagerDetection {
   unanswered: string[];
 }
 
+/** The package managers a detection looks for: those not turned off for all systems. */
+export function listPackageManagersToDetect(): string[] {
+  return listPackageManagerDefinitions().filter((manager) => manager.enabled).map((manager) => manager.name);
+}
+
+/**
+ * YUM is often DNF under its old name, and detection normally prefers DNF. With DNF turned
+ * off for all systems, this built-in command tells such a host from one with the real YUM,
+ * so that it does not come back as a YUM system. No script assigned to DNF runs for it.
+ */
+export function getYumAliasProbe(): ScriptStep | null {
+  const enabled = listPackageManagersToDetect();
+  if (enabled.includes("dnf") || !enabled.includes("yum")) return null;
+  const command = getPackageManagerDetectionCommands().find((entry) => entry.name === "dnf")!.command;
+  return { label: "Check whether YUM is DNF", command };
+}
+
 /**
  * Runs each package manager's detection on the host. A manager whose detection could
  * not run or finish (the connection dropped, or it timed out) keeps its answer from
@@ -3241,27 +3291,14 @@ export async function detectPackageManagersWithScripts(
     ? getDb().select({ configs: systems.pkgManagerConfigs }).from(systems).where(eq(systems.id, systemId)).get()?.configs
     : serializedConfigs;
   const configs = parsePackageManagerConfigs(savedConfigs, definitions);
-  const candidates = [...BUILTIN_MANAGER_ORDER, ...listCustomPackageManagers().map((manager) => manager.name)];
-  for (const name of candidates) {
+  const runDetection = async (pkgManager: string, { label, command }: ScriptStep) => {
     if (signal?.aborted) throw new OperationCancelledError();
-    const steps = resolveRuntimeSteps({
-      systemId,
-      operation: "detect",
-      pkgManager: name,
-      pkgManagerConfig: getManagerConfig(configs, name),
-    });
-    if (!steps.length) continue;
-    const started = {
-      label: steps[0].label || `Detect ${MANAGER_LABELS[name] ?? name}`,
-      command: steps[0].command,
-      pkgManager: name,
-      startedAt: activityTimestamp(),
-    };
+    const started = { label, command, pkgManager, startedAt: activityTimestamp() };
     reporter?.started?.(started);
-    let result;
     try {
-      result = await sshManager.runCommand(conn, started.command, 10, undefined, undefined, signal);
+      const result = await sshManager.runCommand(conn, command, 10, undefined, undefined, signal);
       if (signal?.aborted) throw new OperationCancelledError();
+      return { started, result };
     } catch (error) {
       const failure = signal?.aborted ? new OperationCancelledError() : error;
       reporter?.finished({
@@ -3273,6 +3310,22 @@ export async function detectPackageManagersWithScripts(
       });
       throw failure;
     }
+  };
+  for (const name of listPackageManagersToDetect()) {
+    if (signal?.aborted) throw new OperationCancelledError();
+    // Asked each time, as one can be turned off while the managers before it are looked for.
+    if (listGloballyDisabledPkgManagers().includes(name)) continue;
+    const steps = resolveRuntimeSteps({
+      systemId,
+      operation: "detect",
+      pkgManager: name,
+      pkgManagerConfig: getManagerConfig(configs, name),
+    });
+    if (!steps.length) continue;
+    const { started, result } = await runDetection(name, {
+      label: steps[0].label || `Detect ${MANAGER_LABELS[name] ?? name}`,
+      command: steps[0].command,
+    });
     const { stdout, exitCode } = result;
     const found = exitCode === 0 && stdout.includes("found");
     const warning = containerDetectionWarning(name, result);
@@ -3296,7 +3349,30 @@ export async function detectPackageManagersWithScripts(
   if (detected.includes("dnf") && detected.includes("yum")) {
     detected.splice(detected.indexOf("yum"), 1);
   }
-  return { detected, unanswered, detectionWarnings: detectionWarnings.length ? detectionWarnings : undefined };
+  const yumAliasProbe = getYumAliasProbe();
+  if (yumAliasProbe && detected.includes("yum")) {
+    const { started, result } = await runDetection("yum", yumAliasProbe);
+    const unknown = result.exitCode === -1;
+    const isDnf = result.exitCode === 0 && result.stdout.includes("found");
+    if (unknown && !unanswered.includes("yum")) unanswered.push("yum");
+    if (isDnf || (unknown && !previous.includes("yum"))) detected.splice(detected.indexOf("yum"), 1);
+    reporter?.finished({
+      ...started,
+      output: unknown ? null : isDnf ? "YUM is DNF, which is turned off for all systems" : "YUM is not DNF",
+      error: unknown ? "Detection could not run or finish; it is repeated at the next check." : null,
+      status: unknown ? "warning" : "success",
+      completedAt: activityTimestamp(),
+    });
+  }
+  // One that was turned off during its own detection is not missed if that had no answer.
+  const globallyDisabled = listGloballyDisabledPkgManagers();
+  const isEnabled = (name: string) => !globallyDisabled.includes(name);
+  const warnings = detectionWarnings.filter((warning) => isEnabled(warning.engine));
+  return {
+    detected: detected.filter(isEnabled),
+    unanswered: unanswered.filter(isEnabled),
+    detectionWarnings: warnings.length ? warnings : undefined,
+  };
 }
 
 export function isCustomPackageManager(name: string): boolean {

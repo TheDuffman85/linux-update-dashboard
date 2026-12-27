@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useToast } from "../../context/ToastContext";
 import { CredentialForm } from "../credentials/CredentialForm";
+import { Badge } from "../Badge";
 import { Modal } from "../Modal";
+import { PackageManagerStatusBadge } from "./PackageManagerStatusBadge";
 import { ScriptDefinitionsLoadError } from "./ScriptDefinitionsLoadError";
 import { ContainerDetectionWarnings } from "./ContainerDetectionWarnings";
 import { RegistryCredentials, registryCredentialKinds, registryLogins, withRegistryLogins, type RegistryLogin } from "./RegistryCredentials";
@@ -169,6 +171,8 @@ export function SystemPackageManagersForm({
     definitions: customPackageManagers,
   });
 
+  const globallyDisabled = customPackageManagers.filter((manager) => manager.enabled === false);
+
   const removeManager = (manager: string) => {
     setManagersToRemove((prev) => new Set(prev).add(manager));
     setDisabledManagers((prev) => {
@@ -313,6 +317,8 @@ export function SystemPackageManagersForm({
 
   const inputClass =
     "w-full px-3 py-2 rounded-lg border border-border bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm";
+  const managerFieldsClass =
+    "min-w-0 disabled:opacity-50 disabled:[&_label]:cursor-not-allowed disabled:[&_button]:pointer-events-none";
   const labelClass =
     "block text-xs font-medium uppercase tracking-wide text-slate-500 mb-1";
 
@@ -336,6 +342,14 @@ export function SystemPackageManagersForm({
               : t("components.systemPackageManagers.detectAgain")}
           </button>
         </div>
+
+        {globallyDisabled.length > 0 && (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t("components.systemPackageManagers.globallyDisabledHint", {
+              managers: globallyDisabled.map((manager) => label(manager.name)).join(", "),
+            })}
+          </p>
+        )}
 
         {redetected && !preview && (
           <p role="status" className="text-xs text-slate-500 dark:text-slate-400">
@@ -401,6 +415,8 @@ export function SystemPackageManagersForm({
           const enabled = isManagerEnabled(manager);
           const title = label(manager);
           const customManager = customPackageManagers.find((entry) => entry.name === manager);
+          // Off on the Scripts page, so nothing here has an effect. The settings are kept.
+          const offForAllSystems = customManager?.enabled === false;
           const customConfigEntries = customManager?.configEntries ?? [];
           const hasExtraSettings =
             (SUPPORTED_PACKAGE_MANAGER_CONFIGS as readonly string[]).includes(manager) ||
@@ -414,30 +430,18 @@ export function SystemPackageManagersForm({
           return (
             <div key={manager} className="rounded-lg border border-border p-3 space-y-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
-                  {title}
-                  {addedManagers.includes(manager) && (
-                    <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/50 dark:text-blue-200">
-                      {t("components.systemPackageManagers.newBadge")}
-                    </span>
-                  )}
-                </div>
-                <label className="mt-2 inline-flex items-center gap-2 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={enabled}
-                    onChange={() => toggleManager(manager)}
-                    className="rounded"
-                  />
-                  <span className={enabled ? "text-slate-700 dark:text-slate-200" : "text-slate-400"}>
-                    {detectedManagers.includes(manager) ? t("common.enabled") : t("components.systemPackageManagers.enableWhenDetected")}
-                  </span>
-                </label>
-                {!detectedManagers.includes(manager) && (
-                  <div className="mt-2 flex items-center justify-between gap-3">
-                    <p className="text-xs text-slate-400">
-                      {t("components.systemPackageManagers.notDetected")}
-                    </p>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+                    {title}
+                    {addedManagers.includes(manager) && (
+                      <Badge variant="info" small>{t("components.systemPackageManagers.newBadge")}</Badge>
+                    )}
+                    <PackageManagerStatusBadge
+                      detected={detectedManagers.includes(manager)}
+                      offForAllSystems={offForAllSystems}
+                    />
+                  </div>
+                  {!detectedManagers.includes(manager) && (
                     <button
                       type="button"
                       onClick={() => removeManager(manager)}
@@ -447,448 +451,463 @@ export function SystemPackageManagersForm({
                     >
                       {t("components.systemPackageManagers.remove")}
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
+                <fieldset disabled={offForAllSystems} className={managerFieldsClass}>
+                  <label className="mt-2 inline-flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={() => toggleManager(manager)}
+                      className="rounded"
+                    />
+                    <span className={enabled ? "text-slate-700 dark:text-slate-200" : "text-slate-400"}>
+                      {t("common.enabled")}
+                    </span>
+                  </label>
+                </fieldset>
               </div>
 
-              {isContainerEngine(manager) && (
-                <div className="space-y-2">
-                  <label className="flex items-start gap-3 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={usesWatchtower}
-                      onChange={event => setManagerConfig(manager, {
-                        ...pkgManagerConfigs[manager],
-                        watchtowerEnabled: event.target.checked,
-                      })}
-                      className="rounded mt-0.5"
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-slate-700 dark:text-slate-200">
-                        {t("components.systemForm.useWatchtower")}
-                      </span>
-                      <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {t("components.systemForm.watchtowerRequired")}
-                      </span>
-                    </span>
-                  </label>
-                  {!usesWatchtower && (
-                    <p className="ms-6 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                      {t("components.systemForm.watchtowerOff")}
-                    </p>
-                  )}
-                  <div className="ms-6 text-xs text-slate-500 dark:text-slate-400">
-                    <p>{t("components.systemForm.watchtowerPull")}</p>
-                    {watchtowerImage && (
-                      <code dir="ltr" className="mt-1 inline-block break-all rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-900">
-                        {watchtowerImage}
-                      </code>
-                    )}
-                  </div>
-                  {usesWatchtower && (
-                    <label className="ms-6 block">
-                      <span className="block text-sm text-slate-700 dark:text-slate-200">
-                        {t("components.systemForm.watchtowerMinImageAge")}
-                      </span>
+              <fieldset disabled={offForAllSystems} className={`space-y-3 ${managerFieldsClass}`}>
+                {isContainerEngine(manager) && (
+                  <div className="space-y-2">
+                    <label className="flex items-start gap-3 text-sm cursor-pointer">
                       <input
-                        type="number"
-                        min={0}
-                        max={MAX_IMAGE_AGE_HOURS}
-                        step={1}
-                        placeholder="0"
-                        value={pkgManagerConfigs[manager]?.watchtowerMinImageAgeHours ?? ""}
+                        type="checkbox"
+                        checked={usesWatchtower}
                         onChange={event => setManagerConfig(manager, {
                           ...pkgManagerConfigs[manager],
-                          watchtowerMinImageAgeHours: event.target.value === "" ? undefined : Number(event.target.value),
+                          watchtowerEnabled: event.target.checked,
                         })}
-                        className={`${inputClass} mt-1 max-w-32`}
+                        className="rounded mt-0.5"
                       />
-                      <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">
-                        {t("components.systemForm.watchtowerMinImageAgeDescription")}
+                      <span className="min-w-0">
+                        <span className="block text-slate-700 dark:text-slate-200">
+                          {t("components.systemForm.useWatchtower")}
+                        </span>
+                        <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {t("components.systemForm.watchtowerRequired")}
+                        </span>
                       </span>
                     </label>
-                  )}
-                  {(usesWatchtower || registries.length > 0) && (
-                    <RegistryCredentials
-                      rows={registries}
-                      credentials={allCredentials ?? []}
-                      onChange={rows => setRegistryEdits(prev => ({ ...prev, [manager]: rows }))}
-                      onCreate={registryIndex => {
-                        setRegistryEdits(prev => ({ ...prev, [manager]: registries }));
-                        setCreateSecretTarget({ manager, registryIndex });
-                      }}
-                    />
-                  )}
-                  {usesWatchtower && (
-                    <p className="ms-6 text-xs text-amber-700 dark:text-amber-400">
-                      {t("components.systemForm.watchtowerWarning")}
-                    </p>
-                  )}
-                </div>
-              )}
+                    {!usesWatchtower && (
+                      <p className="ms-6 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                        {t("components.systemForm.watchtowerOff")}
+                      </p>
+                    )}
+                    <div className="ms-6 text-xs text-slate-500 dark:text-slate-400">
+                      <p>{t("components.systemForm.watchtowerPull")}</p>
+                      {watchtowerImage && (
+                        <code dir="ltr" className="mt-1 inline-block break-all rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-900">
+                          {watchtowerImage}
+                        </code>
+                      )}
+                    </div>
+                    {usesWatchtower && (
+                      <label className="ms-6 block">
+                        <span className="block text-sm text-slate-700 dark:text-slate-200">
+                          {t("components.systemForm.watchtowerMinImageAge")}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={MAX_IMAGE_AGE_HOURS}
+                          step={1}
+                          placeholder="0"
+                          value={pkgManagerConfigs[manager]?.watchtowerMinImageAgeHours ?? ""}
+                          onChange={event => setManagerConfig(manager, {
+                            ...pkgManagerConfigs[manager],
+                            watchtowerMinImageAgeHours: event.target.value === "" ? undefined : Number(event.target.value),
+                          })}
+                          className={`${inputClass} mt-1 max-w-32`}
+                        />
+                        <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+                          {t("components.systemForm.watchtowerMinImageAgeDescription")}
+                        </span>
+                      </label>
+                    )}
+                    {(usesWatchtower || registries.length > 0) && (
+                      <RegistryCredentials
+                        rows={registries}
+                        credentials={allCredentials ?? []}
+                        onChange={rows => setRegistryEdits(prev => ({ ...prev, [manager]: rows }))}
+                        onCreate={registryIndex => {
+                          setRegistryEdits(prev => ({ ...prev, [manager]: registries }));
+                          setCreateSecretTarget({ manager, registryIndex });
+                        }}
+                      />
+                    )}
+                    {usesWatchtower && (
+                      <p className="ms-6 text-xs text-amber-700 dark:text-amber-400">
+                        {t("components.systemForm.watchtowerWarning")}
+                      </p>
+                    )}
+                  </div>
+                )}
 
-              {manager === "apt" && (
-                <>
+                {manager === "apt" && (
+                  <>
+                    <label className="flex items-start gap-3 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pkgManagerConfigs.apt?.autoHideKeptBackUpdates === true}
+                        onChange={(e) =>
+                          setManagerConfig("apt", {
+                            ...pkgManagerConfigs.apt,
+                            autoHideKeptBackUpdates: e.target.checked,
+                          })
+                        }
+                        className="rounded mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-slate-700 dark:text-slate-200">
+                          {t("components.systemForm.autoHideKeptBackPackages")}
+                        </span>
+                        <span className="block text-xs text-slate-400 mt-0.5">
+                          {t("components.systemForm.autoHideKeptBackPackagesDescription")}
+                        </span>
+                      </span>
+                    </label>
+                  </>
+                )}
+
+                {manager === "dnf" && (
+                  <>
+                    <label className="flex items-start gap-3 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pkgManagerConfigs.dnf?.refreshMetadataOnCheck === true}
+                        onChange={(e) =>
+                          setManagerConfig("dnf", {
+                            ...pkgManagerConfigs.dnf,
+                            refreshMetadataOnCheck: e.target.checked,
+                          })
+                        }
+                        className="rounded mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-slate-700 dark:text-slate-200">
+                          {t("components.systemForm.refreshMetadataDuringChecks")}
+                        </span>
+                        <span className="block text-xs text-slate-400 mt-0.5">
+                          {t("components.systemForm.refreshMetadataDuringChecksDescription")}
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-3 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pkgManagerConfigs.dnf?.autoAcceptNewSigningKeysOnCheck === true}
+                        onChange={(e) =>
+                          setManagerConfig("dnf", {
+                            ...pkgManagerConfigs.dnf,
+                            autoAcceptNewSigningKeysOnCheck: e.target.checked,
+                          })
+                        }
+                        className="rounded mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-slate-700 dark:text-slate-200">
+                          Allow automatic acceptance of new repository signing keys during update checks
+                        </span>
+                        <span className="block text-xs text-slate-400 mt-0.5">
+                          Disabled by default. Enable only if you trust the configured repositories and want unattended checks to import newly presented signing keys.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-3 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pkgManagerConfigs.dnf?.autoAcceptEulaOnUpgrade === true}
+                        onChange={(e) =>
+                          setManagerConfig("dnf", {
+                            ...pkgManagerConfigs.dnf,
+                            autoAcceptEulaOnUpgrade: e.target.checked,
+                          })
+                        }
+                        className="rounded mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-slate-700 dark:text-slate-200">
+                          Allow automatic EULA acceptance during upgrades
+                        </span>
+                        <span className="block text-xs text-slate-400 mt-0.5">
+                          Prepends `ACCEPT_EULA=Y` to DNF upgrade commands for packages that require unattended license acceptance, such as `msodbcsql18`.
+                        </span>
+                      </span>
+                    </label>
+                  </>
+                )}
+
+                {manager === "yum" && (
+                  <>
+                    <label className="flex items-start gap-3 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pkgManagerConfigs.yum?.autoAcceptNewSigningKeysOnCheck === true}
+                        onChange={(e) =>
+                          setManagerConfig("yum", {
+                            ...pkgManagerConfigs.yum,
+                            autoAcceptNewSigningKeysOnCheck: e.target.checked,
+                          })
+                        }
+                        className="rounded mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-slate-700 dark:text-slate-200">
+                          Allow automatic acceptance of new repository signing keys during update checks
+                        </span>
+                        <span className="block text-xs text-slate-400 mt-0.5">
+                          Disabled by default. Enable only if you trust the configured repositories and want unattended checks to import newly presented signing keys.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-3 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pkgManagerConfigs.yum?.autoAcceptEulaOnUpgrade === true}
+                        onChange={(e) =>
+                          setManagerConfig("yum", {
+                            ...pkgManagerConfigs.yum,
+                            autoAcceptEulaOnUpgrade: e.target.checked,
+                          })
+                        }
+                        className="rounded mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-slate-700 dark:text-slate-200">
+                          Allow automatic EULA acceptance during upgrades
+                        </span>
+                        <span className="block text-xs text-slate-400 mt-0.5">
+                          Prepends `ACCEPT_EULA=Y` to YUM upgrade commands for packages that require unattended license acceptance, such as `msodbcsql18`.
+                        </span>
+                      </span>
+                    </label>
+                  </>
+                )}
+
+                {manager === "pacman" && (
                   <label className="flex items-start gap-3 text-sm cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={pkgManagerConfigs.apt?.autoHideKeptBackUpdates === true}
+                      checked={pkgManagerConfigs.pacman?.refreshDatabasesOnCheck !== false}
                       onChange={(e) =>
-                        setManagerConfig("apt", {
-                          ...pkgManagerConfigs.apt,
-                          autoHideKeptBackUpdates: e.target.checked,
+                        setManagerConfig("pacman", {
+                          ...pkgManagerConfigs.pacman,
+                          refreshDatabasesOnCheck: e.target.checked,
                         })
                       }
                       className="rounded mt-0.5"
                     />
                     <span className="min-w-0">
                       <span className="block text-slate-700 dark:text-slate-200">
-                        {t("components.systemForm.autoHideKeptBackPackages")}
+                        {t("components.systemForm.refreshPackageDatabasesDuringChecks")}
                       </span>
                       <span className="block text-xs text-slate-400 mt-0.5">
-                        {t("components.systemForm.autoHideKeptBackPackagesDescription")}
+                        {t("components.systemForm.refreshPackageDatabasesDuringChecksDescription")}
                       </span>
                     </span>
                   </label>
-                </>
-              )}
+                )}
 
-              {manager === "dnf" && (
-                <>
+                {manager === "pkg" && (
                   <label className="flex items-start gap-3 text-sm cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={pkgManagerConfigs.dnf?.refreshMetadataOnCheck === true}
+                      checked={pkgManagerConfigs.pkg?.allowPfSenseFirmwareUpgrade === true}
                       onChange={(e) =>
-                        setManagerConfig("dnf", {
-                          ...pkgManagerConfigs.dnf,
-                          refreshMetadataOnCheck: e.target.checked,
+                        setManagerConfig("pkg", {
+                          ...pkgManagerConfigs.pkg,
+                          allowPfSenseFirmwareUpgrade: e.target.checked,
                         })
                       }
                       className="rounded mt-0.5"
                     />
                     <span className="min-w-0">
                       <span className="block text-slate-700 dark:text-slate-200">
-                        {t("components.systemForm.refreshMetadataDuringChecks")}
+                        {t("components.systemForm.allowPfSenseFirmwareUpgrade")}
                       </span>
-                      <span className="block text-xs text-slate-400 mt-0.5">
-                        {t("components.systemForm.refreshMetadataDuringChecksDescription")}
+                      <span className="block text-xs text-amber-700 dark:text-amber-400 mt-0.5">
+                        {t("components.systemForm.pfSenseFirmwareWarning")}
                       </span>
                     </span>
                   </label>
+                )}
+
+                {manager === "apk" && (
                   <label className="flex items-start gap-3 text-sm cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={pkgManagerConfigs.dnf?.autoAcceptNewSigningKeysOnCheck === true}
+                      checked={pkgManagerConfigs.apk?.refreshIndexesOnCheck !== false}
                       onChange={(e) =>
-                        setManagerConfig("dnf", {
-                          ...pkgManagerConfigs.dnf,
-                          autoAcceptNewSigningKeysOnCheck: e.target.checked,
+                        setManagerConfig("apk", {
+                          ...pkgManagerConfigs.apk,
+                          refreshIndexesOnCheck: e.target.checked,
                         })
                       }
                       className="rounded mt-0.5"
                     />
                     <span className="min-w-0">
                       <span className="block text-slate-700 dark:text-slate-200">
-                        Allow automatic acceptance of new repository signing keys during update checks
+                        {t("components.systemForm.refreshPackageIndexesDuringChecks")}
                       </span>
                       <span className="block text-xs text-slate-400 mt-0.5">
-                        Disabled by default. Enable only if you trust the configured repositories and want unattended checks to import newly presented signing keys.
+                        {t("components.systemForm.refreshPackageIndexesDuringChecksDescription")}
                       </span>
                     </span>
                   </label>
+                )}
+
+                {manager === "flatpak" && (
                   <label className="flex items-start gap-3 text-sm cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={pkgManagerConfigs.dnf?.autoAcceptEulaOnUpgrade === true}
+                      checked={pkgManagerConfigs.flatpak?.refreshAppstreamOnCheck !== false}
                       onChange={(e) =>
-                        setManagerConfig("dnf", {
-                          ...pkgManagerConfigs.dnf,
-                          autoAcceptEulaOnUpgrade: e.target.checked,
+                        setManagerConfig("flatpak", {
+                          ...pkgManagerConfigs.flatpak,
+                          refreshAppstreamOnCheck: e.target.checked,
                         })
                       }
                       className="rounded mt-0.5"
                     />
                     <span className="min-w-0">
                       <span className="block text-slate-700 dark:text-slate-200">
-                        Allow automatic EULA acceptance during upgrades
+                        {t("components.systemForm.refreshAppstreamDataDuringChecks")}
                       </span>
                       <span className="block text-xs text-slate-400 mt-0.5">
-                        Prepends `ACCEPT_EULA=Y` to DNF upgrade commands for packages that require unattended license acceptance, such as `msodbcsql18`.
+                        {t("components.systemForm.refreshAppstreamDataDuringChecksDescription")}
                       </span>
                     </span>
                   </label>
-                </>
-              )}
+                )}
 
-              {manager === "yum" && (
-                <>
+                {usesPinnedUpdates(manager) && (
                   <label className="flex items-start gap-3 text-sm cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={pkgManagerConfigs.yum?.autoAcceptNewSigningKeysOnCheck === true}
+                      checked={(pkgManagerConfigs[manager] as { autoHideKeptBackUpdates?: unknown } | undefined)?.autoHideKeptBackUpdates !== false}
                       onChange={(e) =>
-                        setManagerConfig("yum", {
-                          ...pkgManagerConfigs.yum,
-                          autoAcceptNewSigningKeysOnCheck: e.target.checked,
-                        })
+                        setPkgManagerConfigs((prev) => ({
+                          ...prev,
+                          [manager]: {
+                            ...(prev[manager] as Record<string, unknown> | undefined),
+                            autoHideKeptBackUpdates: e.target.checked,
+                          } as PackageManagerConfigs[string],
+                        }))
                       }
                       className="rounded mt-0.5"
                     />
                     <span className="min-w-0">
                       <span className="block text-slate-700 dark:text-slate-200">
-                        Allow automatic acceptance of new repository signing keys during update checks
+                        {t("components.systemForm.autoHidePinnedPackages")}
                       </span>
                       <span className="block text-xs text-slate-400 mt-0.5">
-                        Disabled by default. Enable only if you trust the configured repositories and want unattended checks to import newly presented signing keys.
+                        {t("components.systemForm.autoHidePinnedPackagesDescription")}
                       </span>
                     </span>
                   </label>
-                  <label className="flex items-start gap-3 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={pkgManagerConfigs.yum?.autoAcceptEulaOnUpgrade === true}
-                      onChange={(e) =>
-                        setManagerConfig("yum", {
-                          ...pkgManagerConfigs.yum,
-                          autoAcceptEulaOnUpgrade: e.target.checked,
-                        })
+                )}
+
+                {customConfigEntries.length > 0 && (
+                  <div className="space-y-3">
+                    {customConfigEntries.map((entry) => {
+                      const config = pkgManagerConfigs[manager] && typeof pkgManagerConfigs[manager] === "object" && !Array.isArray(pkgManagerConfigs[manager])
+                        ? pkgManagerConfigs[manager] as CustomPackageManagerConfig
+                        : {};
+                      if (entry.secret) {
+                        const refKey = getLegacyCustomConfigKey(manager, entry.key);
+                        const selectedSecretId = pkgManagerSecretRefs[manager]?.[refKey] ?? 0;
+                        return (
+                          <div key={entry.key}>
+                            <label className={labelClass}>
+                              {entry.key}{" "}
+                              <span className="normal-case tracking-normal text-slate-400">
+                                ({t("components.systemForm.secretEntry")})
+                              </span>
+                            </label>
+                            <div className="flex items-center gap-3">
+                              <select
+                                value={selectedSecretId}
+                                onChange={(e) => setSecretRef(manager, refKey, Number(e.target.value) || null)}
+                                className={`${inputClass} flex-1`}
+                                aria-label={entry.key}
+                              >
+                                <option value={0}>{t("components.systemForm.noSecretAssigned")}</option>
+                                {secretCredentials.map((credential) => (
+                                  <option key={credential.id} value={credential.id}>
+                                    {credential.name}
+                                  </option>
+                                ))}
+                                {selectedSecretId > 0 && !secretCredentials.some((credential) => credential.id === selectedSecretId) && (
+                                  <option value={selectedSecretId}>#{selectedSecretId}</option>
+                                )}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => setCreateSecretTarget({ manager, key: refKey })}
+                                className="shrink-0 rounded-lg border border-border px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700"
+                              >
+                                {t("components.systemForm.newSecret")}
+                              </button>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-400">
+                              {entry.description ? `${entry.description} ` : ""}
+                              {t("components.systemForm.secretEntryHint", { envVar: entry.envVar ?? "" })}
+                              {entry.sudoEnvKeep ? ` ${t("components.systemForm.secretEntrySudoHint")}` : ""}
+                            </p>
+                            {secretCredentials.length === 0 && (
+                              <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                                {t("components.systemForm.noSecretCredentials")}
+                              </p>
+                            )}
+                          </div>
+                        );
                       }
-                      className="rounded mt-0.5"
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-slate-700 dark:text-slate-200">
-                        Allow automatic EULA acceptance during upgrades
-                      </span>
-                      <span className="block text-xs text-slate-400 mt-0.5">
-                        Prepends `ACCEPT_EULA=Y` to YUM upgrade commands for packages that require unattended license acceptance, such as `msodbcsql18`.
-                      </span>
-                    </span>
-                  </label>
-                </>
-              )}
-
-              {manager === "pacman" && (
-                <label className="flex items-start gap-3 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={pkgManagerConfigs.pacman?.refreshDatabasesOnCheck !== false}
-                    onChange={(e) =>
-                      setManagerConfig("pacman", {
-                        ...pkgManagerConfigs.pacman,
-                        refreshDatabasesOnCheck: e.target.checked,
-                      })
-                    }
-                    className="rounded mt-0.5"
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-slate-700 dark:text-slate-200">
-                      {t("components.systemForm.refreshPackageDatabasesDuringChecks")}
-                    </span>
-                    <span className="block text-xs text-slate-400 mt-0.5">
-                      {t("components.systemForm.refreshPackageDatabasesDuringChecksDescription")}
-                    </span>
-                  </span>
-                </label>
-              )}
-
-              {manager === "pkg" && (
-                <label className="flex items-start gap-3 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={pkgManagerConfigs.pkg?.allowPfSenseFirmwareUpgrade === true}
-                    onChange={(e) =>
-                      setManagerConfig("pkg", {
-                        ...pkgManagerConfigs.pkg,
-                        allowPfSenseFirmwareUpgrade: e.target.checked,
-                      })
-                    }
-                    className="rounded mt-0.5"
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-slate-700 dark:text-slate-200">
-                      {t("components.systemForm.allowPfSenseFirmwareUpgrade")}
-                    </span>
-                    <span className="block text-xs text-amber-700 dark:text-amber-400 mt-0.5">
-                      {t("components.systemForm.pfSenseFirmwareWarning")}
-                    </span>
-                  </span>
-                </label>
-              )}
-
-              {manager === "apk" && (
-                <label className="flex items-start gap-3 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={pkgManagerConfigs.apk?.refreshIndexesOnCheck !== false}
-                    onChange={(e) =>
-                      setManagerConfig("apk", {
-                        ...pkgManagerConfigs.apk,
-                        refreshIndexesOnCheck: e.target.checked,
-                      })
-                    }
-                    className="rounded mt-0.5"
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-slate-700 dark:text-slate-200">
-                      {t("components.systemForm.refreshPackageIndexesDuringChecks")}
-                    </span>
-                    <span className="block text-xs text-slate-400 mt-0.5">
-                      {t("components.systemForm.refreshPackageIndexesDuringChecksDescription")}
-                    </span>
-                  </span>
-                </label>
-              )}
-
-              {manager === "flatpak" && (
-                <label className="flex items-start gap-3 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={pkgManagerConfigs.flatpak?.refreshAppstreamOnCheck !== false}
-                    onChange={(e) =>
-                      setManagerConfig("flatpak", {
-                        ...pkgManagerConfigs.flatpak,
-                        refreshAppstreamOnCheck: e.target.checked,
-                      })
-                    }
-                    className="rounded mt-0.5"
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-slate-700 dark:text-slate-200">
-                      {t("components.systemForm.refreshAppstreamDataDuringChecks")}
-                    </span>
-                    <span className="block text-xs text-slate-400 mt-0.5">
-                      {t("components.systemForm.refreshAppstreamDataDuringChecksDescription")}
-                    </span>
-                  </span>
-                </label>
-              )}
-
-              {usesPinnedUpdates(manager) && (
-                <label className="flex items-start gap-3 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={(pkgManagerConfigs[manager] as { autoHideKeptBackUpdates?: unknown } | undefined)?.autoHideKeptBackUpdates !== false}
-                    onChange={(e) =>
-                      setPkgManagerConfigs((prev) => ({
-                        ...prev,
-                        [manager]: {
-                          ...(prev[manager] as Record<string, unknown> | undefined),
-                          autoHideKeptBackUpdates: e.target.checked,
-                        } as PackageManagerConfigs[string],
-                      }))
-                    }
-                    className="rounded mt-0.5"
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-slate-700 dark:text-slate-200">
-                      {t("components.systemForm.autoHidePinnedPackages")}
-                    </span>
-                    <span className="block text-xs text-slate-400 mt-0.5">
-                      {t("components.systemForm.autoHidePinnedPackagesDescription")}
-                    </span>
-                  </span>
-                </label>
-              )}
-
-              {customConfigEntries.length > 0 && (
-                <div className="space-y-3">
-                  {customConfigEntries.map((entry) => {
-                    const config = pkgManagerConfigs[manager] && typeof pkgManagerConfigs[manager] === "object" && !Array.isArray(pkgManagerConfigs[manager])
-                      ? pkgManagerConfigs[manager] as CustomPackageManagerConfig
-                      : {};
-                    if (entry.secret) {
-                      const refKey = getLegacyCustomConfigKey(manager, entry.key);
-                      const selectedSecretId = pkgManagerSecretRefs[manager]?.[refKey] ?? 0;
+                      const own = getOwnConfigValue(config, manager, entry.key);
+                      const overridesDefault = own !== undefined && own !== entry.defaultValue;
                       return (
                         <div key={entry.key}>
-                          <label className={labelClass}>
-                            {entry.key}{" "}
-                            <span className="normal-case tracking-normal text-slate-400">
-                              ({t("components.systemForm.secretEntry")})
-                            </span>
-                          </label>
-                          <div className="flex items-center gap-3">
-                            <select
-                              value={selectedSecretId}
-                              onChange={(e) => setSecretRef(manager, refKey, Number(e.target.value) || null)}
-                              className={`${inputClass} flex-1`}
-                              aria-label={entry.key}
-                            >
-                              <option value={0}>{t("components.systemForm.noSecretAssigned")}</option>
-                              {secretCredentials.map((credential) => (
-                                <option key={credential.id} value={credential.id}>
-                                  {credential.name}
-                                </option>
-                              ))}
-                              {selectedSecretId > 0 && !secretCredentials.some((credential) => credential.id === selectedSecretId) && (
-                                <option value={selectedSecretId}>#{selectedSecretId}</option>
-                              )}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => setCreateSecretTarget({ manager, key: refKey })}
-                              className="shrink-0 rounded-lg border border-border px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700"
-                            >
-                              {t("components.systemForm.newSecret")}
-                            </button>
+                          <div className="flex items-baseline justify-between gap-3">
+                            <label className={labelClass}>{entry.key}</label>
+                            {overridesDefault && (
+                              <button
+                                type="button"
+                                onClick={() => resetCustomManagerConfigValue(manager, entry.key)}
+                                className="mb-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
+                              >
+                                {t("components.systemPackageManagers.resetToDefault")}
+                              </button>
+                            )}
                           </div>
-                          <p className="mt-1 text-xs text-slate-400">
-                            {entry.description ? `${entry.description} ` : ""}
-                            {t("components.systemForm.secretEntryHint", { envVar: entry.envVar ?? "" })}
-                            {entry.sudoEnvKeep ? ` ${t("components.systemForm.secretEntrySudoHint")}` : ""}
-                          </p>
-                          {secretCredentials.length === 0 && (
-                            <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                              {t("components.systemForm.noSecretCredentials")}
+                          <input
+                            value={own ?? entry.defaultValue}
+                            onChange={(e) => setCustomManagerConfigValue(manager, entry.key, e.target.value)}
+                            className={inputClass}
+                            aria-label={entry.key}
+                          />
+                          {entry.description && (
+                            <p className="mt-1 text-xs text-slate-400">
+                              {entry.description}
                             </p>
                           )}
+                          <p className="mt-1 text-xs text-slate-400">
+                            {overridesDefault
+                              ? t("components.systemPackageManagers.ownValue", { value: entry.defaultValue || "—" })
+                              : t("components.systemPackageManagers.followsDefault")}
+                          </p>
                         </div>
                       );
-                    }
-                    const own = getOwnConfigValue(config, manager, entry.key);
-                    const overridesDefault = own !== undefined && own !== entry.defaultValue;
-                    return (
-                      <div key={entry.key}>
-                        <div className="flex items-baseline justify-between gap-3">
-                          <label className={labelClass}>{entry.key}</label>
-                          {overridesDefault && (
-                            <button
-                              type="button"
-                              onClick={() => resetCustomManagerConfigValue(manager, entry.key)}
-                              className="mb-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
-                            >
-                              {t("components.systemPackageManagers.resetToDefault")}
-                            </button>
-                          )}
-                        </div>
-                        <input
-                          value={own ?? entry.defaultValue}
-                          onChange={(e) => setCustomManagerConfigValue(manager, entry.key, e.target.value)}
-                          className={inputClass}
-                          aria-label={entry.key}
-                        />
-                        {entry.description && (
-                          <p className="mt-1 text-xs text-slate-400">
-                            {entry.description}
-                          </p>
-                        )}
-                        <p className="mt-1 text-xs text-slate-400">
-                          {overridesDefault
-                            ? t("components.systemPackageManagers.ownValue", { value: entry.defaultValue || "—" })
-                            : t("components.systemPackageManagers.followsDefault")}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                    })}
+                  </div>
+                )}
 
-              {!hasExtraSettings && (
-                <p className="text-xs text-slate-400">
-                  No additional settings for this package manager yet.
-                </p>
-              )}
+                {!hasExtraSettings && (
+                  <p className="text-xs text-slate-400">
+                    No additional settings for this package manager yet.
+                  </p>
+                )}
+              </fieldset>
             </div>
           );
         })}

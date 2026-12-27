@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import * as systemService from "../services/system-service";
+import { withoutGloballyDisabledPkgManagers } from "../services/active-pkg-managers";
 import * as groupScriptService from "../services/group-script-service";
 import * as cacheService from "../services/cache-service";
 import { buildCommandReference } from "../services/command-reference";
@@ -469,7 +470,8 @@ function getSystemWriteErrorResponse(error: unknown): Response | null {
   return null;
 }
 
-function serializeSystem(s: Record<string, unknown>) {
+function serializeSystem(system: Record<string, unknown>) {
+  const s: Record<string, unknown> = withoutGloballyDisabledPkgManagers(system);
   const pkgManagerConfigs = mergeLegacyAutoHideKeptBackUpdates(
     parsePackageManagerConfigs(
       s.pkgManagerConfigs as string | null,
@@ -485,6 +487,7 @@ function serializeSystem(s: Record<string, unknown>) {
     trustedHostKey,
     pkgManagersDetectionVersion,
     pkgManagersFromOldTarget,
+    pkgManagerTurnOffs,
     pkgManagerChecks,
     ...safe
   } = s;

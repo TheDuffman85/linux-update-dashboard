@@ -36,6 +36,7 @@ vi.mock("../../client/lib/scripts", async () => {
     useDeleteScript: mockUseDeleteScript,
     useImportPackageManagerBundle: mockUseImportPackageManagerBundle,
     useScripts: mockUseScripts,
+    useSetPackageManagerEnabled: () => ({ mutate: vi.fn(), isPending: false }),
     useSwitchSystemsToDefault: () => ({ mutate: vi.fn(), isPending: false }),
     useUpdatePackageManager: mockUseUpdatePackageManager,
     useUpdateScript: mockUseUpdateScript,
@@ -451,6 +452,36 @@ describe("Scripts page", () => {
     expect(html).toContain("aria-expanded=\"false\"");
     expect(html).not.toContain("Edit package manager");
     expect(html).not.toContain("Focus");
+  });
+
+  test("shows a switch for each package manager and marks the ones that are off", () => {
+    vi.stubGlobal("window", {
+      localStorage: { getItem: (key: string) => key === "scripts.packageManagersPanelOpen" ? "1" : null },
+    });
+    mockUseScripts.mockReturnValue({
+      data: {
+        scripts: [],
+        packageManagers: [
+          { id: 1, name: "docker", label: "Docker", parserConfig: null, configEntries: [], builtin: true, enabled: false },
+          { id: 2, name: "brewlinux", label: "Linuxbrew", parserConfig: null, configEntries: [], builtin: false, enabled: true },
+        ],
+        placeholders: [],
+      },
+      isLoading: false,
+    });
+
+    let html: string;
+    try {
+      html = renderToStaticMarkup(<Scripts />);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(html).toMatch(/aria-checked="false" aria-label="Use Docker on all systems" title="Use Docker on all systems"/);
+    expect(html).toMatch(/aria-checked="true" aria-label="Use Linuxbrew on all systems"/);
+    // One the server says nothing about is on.
+    expect(html).toMatch(/aria-checked="true" aria-label="Use APT on all systems"/);
+    expect(html.match(/>Disabled</g)).toHaveLength(1);
   });
 
   test("shows where custom scripts are assigned", () => {

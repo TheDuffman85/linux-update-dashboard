@@ -48,6 +48,7 @@ interface CreateUpgradeBatchOptions {
 // System priorities run from 0 to 99, so these sort before and after all of them.
 const GROUP_PRE_PRIORITY = -1;
 const GROUP_POST_PRIORITY = 1000;
+const GROUP_NOTHING_LEFT_REASON = "Skipped because no updates are left to upgrade";
 const GROUP_PRE_FAILED_REASON = "Skipped because the group's pre-upgrade script did not succeed";
 // While an earlier batch still works on a group, a later one waits this long between checks.
 const GROUP_BATCH_WAIT_MS = 5000;
@@ -111,6 +112,22 @@ function getItemPkgManagers(
 ): string[] | undefined {
   if (item.onlyPkgManagers) return JSON.parse(item.onlyPkgManagers) as string[];
   return item.onlyPkgManager ? [item.onlyPkgManager] : undefined;
+}
+
+/** What an upgrade was queued to do, however long it had to wait since. */
+function getItemSelection(item: BatchItemRow) {
+  return {
+    defaultUpgradeModeOverride:
+      item.defaultUpgradeModeOverride === "standard" || item.defaultUpgradeModeOverride === "aggressive"
+        ? item.defaultUpgradeModeOverride as DefaultUpgradeModeOverride
+        : undefined,
+    excludedPackages: item.excludedPackages ? JSON.parse(item.excludedPackages) as ExcludedPackage[] : undefined,
+    onlyPkgManagers: getItemPkgManagers(item),
+    // Batches queued before this was stored only name the managers they had a command for.
+    queuedPkgManagers: item.queuedPkgManagers
+      ? JSON.parse(item.queuedPkgManagers) as string[]
+      : item.pkgManager === "system" ? undefined : item.pkgManager.split(","),
+  };
 }
 
 function validateBatchItems(
@@ -304,6 +321,7 @@ export function createUpgradeBatch(items: BatchItemInput[], options?: CreateUpgr
           defaultUpgradeModeOverride: item.defaultUpgradeModeOverride ?? null,
           excludedPackages: item.excludedPackages ? JSON.stringify(item.excludedPackages) : null,
           onlyPkgManagers: item.pkgManagers ? JSON.stringify(item.pkgManagers) : null,
+          queuedPkgManagers: JSON.stringify(snapshot.pkgManagers),
           status: "queued",
           command: snapshot.command,
           pkgManager: snapshot.pkgManager,
@@ -534,6 +552,42 @@ function groupWorkStarted(item: ReturnType<typeof getNextGroupItems>[number]): b
     .get();
 }
 
+/** Why a queued upgrade would upgrade nothing now, or null if it would. */
+function explainNothingLeft(item: BatchItemRow): string | null {
+  try {
+    return updateService.explainNothingToUpgrade(item.systemId, getBatchOperation(item.batchId), getItemSelection(item));
+  } catch {
+    // Such as a script that cannot be resolved: the upgrade itself reports it.
+    return null;
+  }
+}
+
+/**
+ * Ends the queued upgrades of a group that have nothing left to upgrade, before its scripts
+ * take anything out of service for them, and returns the work that is left. A script that
+ * runs on each system is skipped on those, and all scripts are if no upgrade is left. Only
+ * for a group none of whose work has started: after that, its post-upgrade script is owed.
+ */
+function dropWorkWithoutUpdates(items: BatchItemRow[]): BatchItemRow[] {
+  const upgrades = items.filter((item) => item.kind === "upgrade");
+  const idle = new Set<number>();
+  for (const item of upgrades) {
+    const reason = explainNothingLeft(item);
+    if (!reason) continue;
+    endQueuedItems([item], "failed", reason);
+    idle.add(item.systemId);
+  }
+  if (idle.size === 0) return items;
+  // Run once for the whole group, it also takes these systems out of service.
+  const sharedPre = idle.size < upgrades.length && items.some((item) => item.kind === "group_pre" && item.allSystems !== 1);
+  const isSkipped = (item: BatchItemRow) =>
+    idle.size === upgrades.length ||
+    (item.allSystems === 1 && idle.has(item.systemId) && (item.kind === "group_pre" || !sharedPre));
+  const scripts = items.filter((item) => item.kind !== "upgrade");
+  cancelQueuedItems(scripts.filter(isSkipped), GROUP_NOTHING_LEFT_REASON);
+  return items.filter((item) => item.kind === "upgrade" ? !idle.has(item.systemId) : !isSkipped(item));
+}
+
 function describeLostWork(groupId: number): string | null {
   const lost = systemService.getDashboardGroupUpgradeUnknownSystems(groupId);
   if (lost.length === 0) return null;
@@ -564,6 +618,7 @@ async function runSystemsByPriority(
       );
       return;
     }
+    items = dropWorkWithoutUpdates(items);
   }
   const priorities = Array.from(
     new Set(items.map((item) => item.systemSortOrder)),
@@ -687,12 +742,17 @@ function cancelQueuedItems(
   items: ReturnType<typeof getNextGroupItems>,
   reason: string,
 ): void {
+  endQueuedItems(items, "cancelled", reason);
+}
+
+function endQueuedItems(items: BatchItemRow[], status: "failed" | "cancelled", reason: string): void {
   const db = getDb();
   for (const item of items) {
-    if (item.historyId) updateService.finishPendingHistoryEntry(item.historyId, "cancelled", reason);
+    if (item.historyId) updateService.finishPendingHistoryEntry(item.historyId, status, reason);
+    // One that ended since `items` was read keeps its result.
     db.update(upgradeBatchItems)
-      .set({ status: "cancelled", error: reason, completedAt: now() })
-      .where(eq(upgradeBatchItems.id, item.id))
+      .set({ status, error: reason, completedAt: now() })
+      .where(and(eq(upgradeBatchItems.id, item.id), sql`${upgradeBatchItems.status} IN ('queued', 'running')`))
       .run();
   }
 }
@@ -780,12 +840,7 @@ async function runHeldBatchItem(item: BatchItemRow): Promise<void> {
       ? updateService.applyFullUpgradeAll
       : updateService.applyUpgradeAll;
     const result = await applyUpgrade(item.systemId, {
-      defaultUpgradeModeOverride:
-        item.defaultUpgradeModeOverride === "standard" || item.defaultUpgradeModeOverride === "aggressive"
-          ? item.defaultUpgradeModeOverride
-          : undefined,
-      excludedPackages: item.excludedPackages ? JSON.parse(item.excludedPackages) : undefined,
-      onlyPkgManagers: getItemPkgManagers(item),
+      ...getItemSelection(item),
       queuedHistoryId: resume ? undefined : item.historyId ?? undefined,
       resume,
       // An upgrade that was already running means its pre-upgrade script is done.
@@ -900,6 +955,18 @@ function getGroupUpgradeItems(item: BatchItemRow) {
     .all();
 }
 
+/** The queued upgrades that a group's pre-upgrade script runs for: on each system, only its own. */
+function getUpgradesOfPreScript(item: BatchItemRow): BatchItemRow[] {
+  return getDb().select().from(upgradeBatchItems).where(and(
+    eq(upgradeBatchItems.batchId, item.batchId),
+    eq(upgradeBatchItems.kind, "upgrade"),
+    eq(upgradeBatchItems.status, "queued"),
+    item.groupId === null ? isNull(upgradeBatchItems.groupId) : eq(upgradeBatchItems.groupId, item.groupId),
+    eq(upgradeBatchItems.groupSortOrder, item.groupSortOrder),
+    item.allSystems === 1 ? eq(upgradeBatchItems.systemId, item.systemId) : undefined,
+  )).all();
+}
+
 interface GroupScriptScope {
   operation: string;
   systemNames: string[];
@@ -993,8 +1060,16 @@ async function runGroupScriptItem(item: BatchItemRow): Promise<void> {
   let status: ItemStatus;
   let error: string | null = null;
   let endStateKnown = true;
+  // The updates can also go while a pre-upgrade script waits for its host.
+  let nothingLeft = false;
+  const refuseStart = () => {
+    const upgrades = getUpgradesOfPreScript(item);
+    nothingLeft = upgrades.length > 0 && upgrades.every((upgrade) => explainNothingLeft(upgrade) !== null);
+    return nothingLeft ? GROUP_NOTHING_LEFT_REASON : null;
+  };
   try {
     const result = await updateService.runGroupUpgradeScript(item.systemId, {
+      refuseStart: phase === "group_pre_upgrade" ? refuseStart : undefined,
       phase,
       scriptId: item.scriptId ?? "",
       groupName,
@@ -1026,6 +1101,16 @@ async function runGroupScriptItem(item: BatchItemRow): Promise<void> {
     status = "failed";
     error = clipOutput(cleanSystemOutput(item.systemId, caught instanceof Error ? caught.message : String(caught)), 2000);
     endStateKnown = false;
+  }
+
+  if (nothingLeft) {
+    // Without the script, these must not run either if updates are found again.
+    for (const upgrade of getUpgradesOfPreScript(item)) {
+      endQueuedItems([upgrade], "failed", explainNothingLeft(upgrade) ?? GROUP_NOTHING_LEFT_REASON);
+    }
+    db.update(upgradeBatchItems).set({ hookProgress: null }).where(eq(upgradeBatchItems.id, item.id)).run();
+    cancelQueuedItems([item], GROUP_NOTHING_LEFT_REASON);
+    return;
   }
 
   const passed = status === "success" || status === "warning";

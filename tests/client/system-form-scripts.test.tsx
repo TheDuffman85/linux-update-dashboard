@@ -231,6 +231,66 @@ describe("system package manager and script dialogs", () => {
     expect(offline).not.toContain("docker group");
   });
 
+  test("tells a manager that is off for all systems from one that was not detected", () => {
+    const definition = { parserConfig: null, configEntries: [], builtin: true };
+    mockUseScripts.mockReturnValue({ data: {
+      packageManagers: [
+        { ...definition, id: 1, name: "docker", label: "Docker", enabled: false },
+        { ...definition, id: 2, name: "snap", label: "Snap", enabled: true },
+      ],
+      scripts: [],
+      placeholders: [],
+    } });
+    const dialogs = (disabledPkgManagers: string[], scriptOverrides: Record<string, string>) => {
+      const system = managers({ disabledPkgManagers, scriptOverrides });
+      return [
+        renderToStaticMarkup(<SystemPackageManagersForm system={system} onSubmit={vi.fn()} onCancel={vi.fn()} />),
+        renderToStaticMarkup(<SystemScriptsForm system={system} onSubmit={vi.fn()} onCancel={vi.fn()} />),
+      ];
+    };
+
+    const [form, scriptsForm] = dialogs([], { "docker/check_updates": "custom:1" });
+    expect(form).toContain("Disabled for all systems on the Scripts page: Docker");
+    for (const html of [form, scriptsForm]) {
+      expect(html).toMatch(/>Disabled for all systems</);
+      expect(html).not.toContain("Not detected");
+    }
+
+    for (const html of dialogs([], { "snap/check_updates": "custom:1" })) {
+      expect(html).toContain("Not detected");
+      expect(html).not.toMatch(/>Disabled for all systems</);
+    }
+  });
+
+  test("locks the settings of a manager that is off for all systems, but it can be removed", () => {
+    const form = (enabled: boolean) => {
+      mockUseScripts.mockReturnValue({ data: {
+        packageManagers: [{ id: 1, name: "docker", label: "Docker", parserConfig: null, configEntries: [], builtin: true, enabled }],
+        scripts: [],
+        placeholders: [],
+      } });
+      return renderToStaticMarkup(
+        <SystemPackageManagersForm
+          system={managers({ detectedPkgManagers: ["apt"], scriptOverrides: { "docker/check_updates": "custom:1" } })}
+          onSubmit={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+    };
+    const locked = (html: string) => html.match(/<fieldset disabled="".*?<\/fieldset>/gs) ?? [];
+
+    expect(locked(form(true))).toEqual([]);
+    const html = form(false);
+    // The checkbox and the settings of Docker, but not those of APT.
+    expect(locked(html)).toHaveLength(2);
+    expect(locked(html).join()).toContain("Watchtower");
+    expect(locked(html).join()).not.toContain("kept-back");
+    expect(html).toContain('aria-label="Remove Docker"');
+    expect(locked(html).join()).not.toContain("Remove Docker");
+    // The status says that it was not found, the label is the same for all.
+    expect(html.match(/>Enabled</g)).toHaveLength(2);
+  });
+
   test("offers to detect the package managers again", () => {
     const html = renderToStaticMarkup(
       <SystemPackageManagersForm system={managers()} onSubmit={vi.fn()} onCancel={vi.fn()} />,

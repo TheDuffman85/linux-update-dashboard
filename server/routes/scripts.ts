@@ -1,5 +1,8 @@
 import { Hono } from "hono";
+import * as notificationRuntime from "../services/notification-runtime";
+import { clearPackageInfoCache } from "../services/package-info-service";
 import * as scriptService from "../services/script-service";
+import { setPackageManagerEnabled } from "../services/system-service";
 import { asObject } from "../utils/request-input";
 
 const scripts = new Hono();
@@ -97,6 +100,20 @@ scripts.put("/package-managers/:name", async (c) => {
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : "Failed to update package manager" }, 400);
   }
+});
+
+// Turns a package manager, built-in or custom, on or off for all systems.
+scripts.put("/package-managers/:name/enabled", async (c) => {
+  const body = asObject(await c.req.json().catch(() => null));
+  if (typeof body?.enabled !== "boolean") return c.json({ error: "enabled must be a boolean" }, 400);
+  const name = c.req.param("name").trim().toLowerCase();
+  if (!scriptService.listPackageManagerDefinitions().some((manager) => manager.name === name)) {
+    return c.json({ error: "Package manager not found" }, 404);
+  }
+  const manager = setPackageManagerEnabled(name, body.enabled);
+  clearPackageInfoCache();
+  await notificationRuntime.syncSystemState();
+  return c.json({ manager });
 });
 
 scripts.delete("/package-managers/:name", async (c) => {

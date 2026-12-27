@@ -1,6 +1,7 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { packageManagerIssues, systems } from "../db/schema";
+import { isPkgManagerTurnedOff } from "./active-pkg-managers";
 import { getDnfLikeRepoKeyPromptMessage, hasDnfLikeRepoKeyPrompt } from "../ssh/parsers/dnf";
 import { sudo } from "../ssh/parsers/types";
 
@@ -254,6 +255,11 @@ export function getPackageManagerIssue(
     .get() ?? null;
 }
 
+/**
+ * The issues of a system that are neither solved nor dismissed. Those of a package manager
+ * that is turned off are left out: a check that was running then can still report one, and
+ * no later check would find out that it is gone.
+ */
 export function listVisiblePackageManagerIssues(systemId: number): PackageManagerIssueRow[] {
   clearExpiredDismissals(systemId);
   return getDb()
@@ -266,7 +272,8 @@ export function listVisiblePackageManagerIssues(systemId: number): PackageManage
         sql`${packageManagerIssues.dismissedAt} IS NULL`,
       ),
     )
-    .all();
+    .all()
+    .filter((issue) => !isPkgManagerTurnedOff(systemId, issue.pkgManager));
 }
 
 export function getVisiblePackageManagerIssueCounts(systemIds: number[]): Map<number, number> {

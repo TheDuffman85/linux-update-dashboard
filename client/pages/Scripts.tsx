@@ -3,6 +3,7 @@ import Sortable from "sortablejs";
 import { Layout } from "../components/Layout";
 import { Badge } from "../components/Badge";
 import { Modal } from "../components/Modal";
+import { Switch } from "../components/Switch";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ViewToggle } from "../components/ViewToggle";
 import { useStoredFlag } from "../hooks/useStoredFlag";
@@ -19,6 +20,7 @@ import {
   formatScriptCommand,
   useImportPackageManagerBundle,
   useScripts,
+  useSetPackageManagerEnabled,
   useSwitchSystemsToDefault,
   useUpdatePackageManager,
   useUpdateScript,
@@ -432,6 +434,7 @@ type PackageManagerDraft = {
 type ManagedPackageManager = PackageManagerDraft & {
   builtin: boolean;
   registered: boolean;
+  enabled: boolean;
   scriptCount: number;
   customScriptCount: number;
   operations: ScriptOperation[];
@@ -2084,6 +2087,8 @@ function PackageManagersPanel({
   onEditManager,
   onExportManager,
   onDeleteManager,
+  onToggleManager,
+  toggling,
 }: {
   managers: ManagedPackageManager[];
   open: boolean;
@@ -2091,6 +2096,8 @@ function PackageManagersPanel({
   onEditManager: (manager: ManagedPackageManager) => void;
   onExportManager: (manager: ManagedPackageManager) => void;
   onDeleteManager: (manager: ManagedPackageManager) => void;
+  onToggleManager: (manager: ManagedPackageManager) => void;
+  toggling: boolean;
 }) {
   const { t } = useI18n();
   const customCount = managers.filter((manager) => !manager.builtin).length;
@@ -2130,7 +2137,8 @@ function PackageManagersPanel({
       {open && (
         <div className="border-t border-border px-4 pb-4 pt-3">
           <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-            {t("pages.scripts.packageManagersDescription")}
+            {t("pages.scripts.packageManagersDescription")}{" "}
+            {t("pages.scripts.packageManagersDisableHint")}
           </p>
           <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3">
             {managers.map((manager) => (
@@ -2154,6 +2162,11 @@ function PackageManagersPanel({
                           {t("pages.scripts.scriptOnly")}
                         </Badge>
                       )}
+                      {!manager.enabled && (
+                        <Badge variant="warning" small>
+                          {t("common.disabled")}
+                        </Badge>
+                      )}
                       <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-slate-900 dark:text-slate-300">
                         {manager.name}
                       </code>
@@ -2167,7 +2180,14 @@ function PackageManagersPanel({
                     </div>
                   </div>
                   {manager.registered && (
-                    <div className="flex shrink-0 gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Switch
+                        checked={manager.enabled}
+                        onChange={() => onToggleManager(manager)}
+                        label={t("pages.scripts.useManagerOnAllSystems", { name: manager.label })}
+                        title={t("pages.scripts.useManagerOnAllSystems", { name: manager.label })}
+                        disabled={toggling}
+                      />
                       <button
                         type="button"
                         onClick={() => onEditManager(manager)}
@@ -2245,6 +2265,7 @@ export default function Scripts() {
   const updatePackageManager = useUpdatePackageManager();
   const deletePackageManager = useDeletePackageManager();
   const importPackageManagerBundle = useImportPackageManagerBundle();
+  const setPackageManagerEnabled = useSetPackageManagerEnabled();
   const switchSystemsToDefault = useSwitchSystemsToDefault();
   const { addToast } = useToast();
   const { t } = useI18n();
@@ -2270,6 +2291,7 @@ export default function Scripts() {
   const [deleteTarget, setDeleteTarget] = useState<ScriptDefinition | null>(null);
   const [deleteManagerTarget, setDeleteManagerTarget] = useState<ManagedPackageManager | null>(null);
   const [deleteManagerScripts, setDeleteManagerScripts] = useState(false);
+  const [disableManagerTarget, setDisableManagerTarget] = useState<ManagedPackageManager | null>(null);
   const [usageTarget, setUsageTarget] = useState<ScriptDefinition | null>(null);
   const [packageManagerDraft, setPackageManagerDraft] = useState(emptyPackageManager());
   const [packageManagerImportBundle, setPackageManagerImportBundle] = useState<CustomPackageManagerBundle | null>(null);
@@ -2312,6 +2334,7 @@ export default function Scripts() {
         configEntries: [],
         builtin: BUILTIN_PACKAGE_MANAGERS.includes(manager),
         registered: BUILTIN_PACKAGE_MANAGERS.includes(manager),
+        enabled: true,
         scriptCount: 0,
         customScriptCount: 0,
         operations: [],
@@ -2336,6 +2359,7 @@ export default function Scripts() {
         configEntries: manager.configEntries ?? [],
         builtin: manager.builtin,
         registered: true,
+        enabled: manager.enabled !== false,
       });
     }
     for (const script of data?.scripts ?? []) {
@@ -2601,6 +2625,19 @@ export default function Scripts() {
     }
   };
 
+  const saveManagerEnabled = (manager: ManagedPackageManager, enabled: boolean) => {
+    setPackageManagerEnabled.mutate({ name: manager.name, enabled }, {
+      onSuccess: () => {
+        setDisableManagerTarget(null);
+        addToast(
+          t(enabled ? "pages.scripts.managerEnabled" : "pages.scripts.managerDisabled", { name: manager.label }),
+          "success",
+        );
+      },
+      onError: (err) => addToast(err.message, "danger"),
+    });
+  };
+
   const createScriptForManager = (manager: ManagedPackageManager) => {
     setEditing({
       ...emptyScript(t),
@@ -2671,6 +2708,12 @@ export default function Scripts() {
               setDeleteManagerScripts(false);
               setDeleteManagerTarget(manager);
             }}
+            onToggleManager={(manager) => {
+              // Turning it off discards what was found with it, so that is confirmed first.
+              if (manager.enabled) setDisableManagerTarget(manager);
+              else saveManagerEnabled(manager, true);
+            }}
+            toggling={setPackageManagerEnabled.isPending}
           />
 
           <div className="grid grid-cols-2 gap-2 @lg:grid-cols-3 @3xl:grid-cols-[repeat(3,min(18%,13rem))_minmax(0,1fr)]">
@@ -2919,6 +2962,20 @@ export default function Scripts() {
         }
         confirmLabel={t("pages.scripts.delete")}
         danger
+      />
+
+      <ConfirmDialog
+        open={disableManagerTarget !== null}
+        onClose={() => {
+          if (!setPackageManagerEnabled.isPending) setDisableManagerTarget(null);
+        }}
+        onConfirm={() => {
+          if (disableManagerTarget) saveManagerEnabled(disableManagerTarget, false);
+        }}
+        title={t("pages.scripts.disableManagerTitle", { name: disableManagerTarget?.label ?? "" })}
+        message={t("pages.scripts.disableManagerMessage")}
+        confirmLabel={t("pages.scripts.disableManager")}
+        loading={setPackageManagerEnabled.isPending}
       />
 
       <ConfirmDialog

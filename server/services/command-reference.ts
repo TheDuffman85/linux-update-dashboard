@@ -7,6 +7,8 @@ import type { PackageManagerConfigValue } from "../package-manager-configs";
 import {
   getBuiltinScripts,
   listPackageManagerDefinitions,
+  listPackageManagersToDetect,
+  getYumAliasProbe,
   renderCommandTemplate,
   listSystemCustomActions,
   resolveCustomActionSteps,
@@ -313,8 +315,9 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
   const exact: PotentialCommandEntry[] = [];
   const systemId = system.id ?? 0;
 
+  const managersToDetect = listPackageManagersToDetect();
   if (systemId > 0) {
-    for (const { name: manager } of listPackageManagerDefinitions()) {
+    for (const manager of managersToDetect) {
       const detectionStep = resolveRuntimeSteps({
         systemId,
         operation: "detect",
@@ -333,7 +336,7 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
   } else {
     for (const script of getBuiltinScripts().filter((entry) => entry.operation === "detect" && entry.pkgManager)) {
       const step = getBuiltinSteps("detect", script.pkgManager)[0];
-      if (!step || !script.pkgManager) continue;
+      if (!step || !script.pkgManager || !managersToDetect.includes(script.pkgManager)) continue;
       exact.push({
         id: `detection:${script.pkgManager}`,
         category: "detection",
@@ -343,6 +346,18 @@ export function buildCommandReference(system: CommandReferenceSystem): CommandRe
         command: step.command,
       });
     }
+  }
+
+  const yumAliasProbe = getYumAliasProbe();
+  if (yumAliasProbe) {
+    exact.push({
+      id: "detection:yum-alias",
+      category: "detection",
+      label: yumAliasProbe.label,
+      purpose: "Checks whether YUM is DNF under its old name, as DNF is turned off for all systems",
+      pkgManager: "yum",
+      command: yumAliasProbe.command,
+    });
   }
 
   // The scan and restarts are opt-in, so their commands are listed only once enabled.

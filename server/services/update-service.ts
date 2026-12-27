@@ -19,6 +19,9 @@ import type { CheckCommandResult } from "../ssh/parsers/types";
 import { isValidPackageName, sudo, validatePackageName } from "../ssh/parsers/types";
 import { MAX_SERVICES_PER_RESTART, isValidServiceName } from "../../shared/service-restart";
 import { getDnfLikeEulaPromptMessage, hasDnfLikeEulaPrompt } from "../ssh/parsers/dnf";
+import {
+  isPkgManagerTurnedOff, watchPkgManagerTurnOffs, type PkgManagerTurnOffWatch, type TurnOffCounts,
+} from "./active-pkg-managers";
 import * as cacheService from "./cache-service";
 import * as hiddenUpdateService from "./hidden-update-service";
 import { reconcileKnownPins } from "./known-pin-service";
@@ -119,6 +122,8 @@ export interface UpgradeProgress {
   finishedRuns?: FinishedRuns;
   /** The managers after the current one. A check after a reconnection can change what the update cache lists. */
   remainingManagers?: string[];
+  /** Tells whether a manager was turned off since the upgrade started. */
+  turnOffCounts?: TurnOffCounts;
 }
 
 /**
@@ -146,6 +151,8 @@ interface UpgradeAllExecutionOptions {
   excludedPackages?: ExcludedPackage[];
   /** Upgrades only the packages of these managers. An empty list upgrades nothing. */
   onlyPkgManagers?: string[];
+  /** The managers an upgrade was queued for. Once it runs, it upgrades no others. */
+  queuedPkgManagers?: string[];
   queuedHistoryId?: number;
   resume?: QueuedUpgradeResumeState;
   onStepStarted?: (input: {
@@ -186,7 +193,12 @@ interface UpgradeHookProgressBase {
 }
 
 export type UpgradeHookProgress =
-  | (UpgradeHookProgressBase & { phase: "pre_upgrade"; wasPostPending: boolean })
+  | (UpgradeHookProgressBase & {
+      phase: "pre_upgrade";
+      wasPostPending: boolean;
+      /** As in UpgradeProgress. */
+      turnOffCounts?: TurnOffCounts;
+    })
   | (UpgradeHookProgressBase & {
       phase: "post_upgrade";
       upgradeResult: OperationResult;
@@ -827,10 +839,16 @@ function getSystemPackageManagerConfigs(system: {
 
 export type UpgradeAllOperation = "upgrade_all" | "full_upgrade_all";
 
+/**
+ * The managers with known updates, or else the first active one. An upgrade that was queued
+ * keeps to `queuedPkgManagers` and has none if their updates are gone: another manager must
+ * not run in place of one that was turned off meanwhile.
+ */
 function getUpgradeAllPkgManagers(
   systemId: number,
-  system: { pkgManager?: string | null },
+  system: Parameters<typeof systemService.getActivePkgManagers>[0],
   onlyPkgManagers?: string[],
+  queuedPkgManagers?: string[],
 ): string[] {
   const db = getDb();
   const cachedManagers = db
@@ -840,11 +858,11 @@ function getUpgradeAllPkgManagers(
     .all()
     .map((r) => r.pkgManager);
 
-  const managers = cachedManagers.length > 0
-    ? cachedManagers
-    : system.pkgManager
-      ? [system.pkgManager]
-      : [];
+  const managers = queuedPkgManagers
+    ? cachedManagers.filter((manager) => queuedPkgManagers.includes(manager))
+    : cachedManagers.length > 0
+      ? cachedManagers
+      : systemService.getActivePkgManagers(system).slice(0, 1);
   return onlyPkgManagers ? managers.filter((manager) => onlyPkgManagers.includes(manager)) : managers;
 }
 
@@ -1569,6 +1587,7 @@ async function checkUpdatesUnlocked(
   let conn;
   let route = systemService.connectionRouteKey(system);
   let activeManagers: string[] = [];
+  let turnOffs = watchPkgManagerTurnOffs(systemId);
   // Those of them that this check covers.
   let pkgManagers: string[] = [];
   // Those of them that have no update check to run.
@@ -1648,6 +1667,7 @@ async function checkUpdatesUnlocked(
     if (prepared) activeManagers = systemService.getActivePkgManagers(prepared);
     const { onlyPkgManagers } = options ?? {};
     pkgManagers = onlyPkgManagers ? activeManagers.filter((name) => onlyPkgManagers.includes(name)) : activeManagers;
+    turnOffs = watchPkgManagerTurnOffs(systemId);
 
     preparationProblem = allSteps.some((step) => step.status === "failed" || step.status === "warning");
 
@@ -1668,10 +1688,21 @@ async function checkUpdatesUnlocked(
 
     const sudoPassword = systemService.getSudoPassword(system as Record<string, unknown>);
 
+    // Asked before and after each command: a manager that is turned off runs no further
+    // ones, and what its commands reported so far is not used.
+    const stopIfTurnedOff = (pmName: string): boolean => {
+      if (!turnOffs.wasTurnedOff(pmName)) return false;
+      const message = `The check of ${pmName} stopped, as it was turned off`;
+      checkOutput += `${message}.\n`;
+      pub({ type: "warning", message });
+      return true;
+    };
+
     // Run check for each package manager
 
-    for (const pmName of pkgManagers) {
+    managers: for (const pmName of pkgManagers) {
       throwIfActiveOperationCancelled(systemId);
+      if (stopIfTurnedOff(pmName)) continue;
       const managerConfig = getManagerConfig(pkgManagerConfigs, pmName);
       const inventoryOnly = isContainerEngine(pmName) && !watchtowerEnabled(managerConfig)
         && requiresWatchtower(resolveScript(systemId, "check_updates", pmName));
@@ -1698,6 +1729,11 @@ async function checkUpdatesUnlocked(
         const detectedIssues = new Map<string, packageIssueService.PackageManagerIssueInput>();
 
         for (let i = 0; i < commands.length; i++) {
+          if (stopIfTurnedOff(pmName)) {
+            // The entry lists only the commands that ran.
+            allCommands.length -= commands.length - i;
+            continue managers;
+          }
           const secretInput = inputs[i];
           const usesWatchtower = secretInput !== null && steps[i].usesWatchtower;
           const label = steps[i]?.label ?? `Step ${i + 1}`;
@@ -1742,6 +1778,20 @@ async function checkUpdatesUnlocked(
               })
             );
             throw createCancelledError();
+          }
+          if (stopIfTurnedOff(pmName)) {
+            allCommands.length -= commands.length - i - 1;
+            allSteps.push(createActivityStep({
+              label,
+              pkgManager: pmName,
+              command: commands[i],
+              output: combinedOutput,
+              error: turnedOffDuringStep(pmName),
+              status: "warning",
+              startedAt: stepStartedAt,
+              completedAt: stepCompletedAt,
+            }));
+            continue managers;
           }
           const customScript = parser ? null : resolveScript(systemId, "check_updates", pmName);
           const parserReportedError =
@@ -1878,6 +1928,7 @@ async function checkUpdatesUnlocked(
         const activityStepIndexes: number[] = [];
         for (const [stepIndex, step] of installedPackageSteps.entries()) {
           throwIfActiveOperationCancelled(systemId);
+          if (stopIfTurnedOff(pmName)) continue managers;
           const command = withSecretEnvNote(step.command, secretInput);
           const label = step.label || `Listing installed ${pmName} packages`;
           const stepStartedAt = getCurrentTimestamp();
@@ -1906,6 +1957,19 @@ async function checkUpdatesUnlocked(
               completedAt: stepCompletedAt,
             }));
             throw createCancelledError();
+          }
+          if (stopIfTurnedOff(pmName)) {
+            allSteps.push(createActivityStep({
+              label,
+              pkgManager: pmName,
+              command,
+              output: null,
+              error: turnedOffDuringStep(pmName),
+              status: "warning",
+              startedAt: stepStartedAt,
+              completedAt: stepCompletedAt,
+            }));
+            continue managers;
           }
           const defaultErrorMessage = result.exitCode === 0
             ? null
@@ -2033,7 +2097,8 @@ async function checkUpdatesUnlocked(
   // Turning a package manager off discarded its results, so those of this check must not
   // bring them back. Nothing below waits, so this stays true until the results are stored.
   activeManagers = systemService.getActivePkgManagers(checkedSystem);
-  const isActive = (name: string) => activeManagers.includes(name);
+  // That also goes for one that is on again by now.
+  const isActive = (name: string) => activeManagers.includes(name) && !turnOffs.wasTurnedOff(name);
   allUpdates = allUpdates.filter((update) => isActive(update.pkgManager));
   checkErrors = checkErrors.filter((entry) => isActive(entry.pkgManager));
   successfulPkgManagers = successfulPkgManagers.filter(isActive);
@@ -2049,7 +2114,7 @@ async function checkUpdatesUnlocked(
     );
   }
   // The claims also apply between what was checked now and what is known from before.
-  const uncheckedManagers = activeManagers.filter((name) => !pkgManagers.includes(name));
+  const uncheckedManagers = activeManagers.filter((name) => !pkgManagers.includes(name) || !isActive(name));
   const earlierUpdates = cacheService.getCachedUpdates(systemId)
     .filter((update) => uncheckedManagers.includes(update.pkgManager));
   const unclaimed = new Set(
@@ -2170,6 +2235,10 @@ export async function solvePackageManagerIssue(
       if (!issue || issue.active !== 1) {
         return { success: false, output: "Package manager issue not found" };
       }
+      const turnOffs = watchPkgManagerTurnOffs(systemId);
+      if (turnOffs.wasTurnedOff(issue.pkgManager)) {
+        return { success: false, output: `Not repaired, as ${issue.pkgManager} is turned off` };
+      }
       const steps = resolveRuntimeSteps({
         systemId,
         operation: "repair_issue",
@@ -2200,6 +2269,18 @@ export async function solvePackageManagerIssue(
 
         const secretInput = resolveSecretInput(system, issue.pkgManager);
         for (const [stepIndex, step] of steps.entries()) {
+          if (turnOffs.wasTurnedOff(issue.pkgManager)) {
+            const message = `Repair stopped, as ${issue.pkgManager} was turned off`;
+            logHistory(systemId, "package_manager_repair", issue.pkgManager, "failed", {
+              command: allCommands.join(" && ") || undefined,
+              steps: activitySteps,
+              output: clipForHistory(systemId, repairOutput, STEP_OUTPUT_LIMIT),
+              error: message,
+            });
+            outputStream.publish(systemId, { type: "warning", message });
+            outputStream.publish(systemId, { type: "done", success: false, completedAt: getCurrentTimestamp() });
+            return { success: false, output: message };
+          }
           const cmd = withSecretEnvNote(step.command, secretInput);
           allCommands.push(cmd);
           const label = step.label || "Repairing package manager";
@@ -2390,6 +2471,8 @@ interface UpgradeHookSession {
   postSteps: RuntimeScriptStep[];
   setupError: string | null;
   wasPostPending: boolean;
+  /** Stored with the progress of the pre-upgrade script. */
+  turnOffCounts?: TurnOffCounts;
   /** Post only undoes what pre did, so it waits until pre has passed. */
   preStagePassed: boolean;
   /** Set once post has been dealt with, so every exit path can finalize safely. */
@@ -2695,6 +2778,7 @@ async function runPreUpgradeHook(
       stepIndex,
       persistentInfo,
       wasPostPending: session.wasPostPending,
+      turnOffCounts: session.turnOffCounts,
       // Stored to resume after a restart: masked like any stored output.
       ...(warnings.length ? { warnings: warnings.map(systemOutputCleaner(systemId)) } : {}),
     });
@@ -2951,6 +3035,8 @@ export async function runGroupUpgradeScript(
     upgradeResult?: string;
     resume?: GroupUpgradeScriptProgress;
     onProgress?: (progress: GroupUpgradeScriptProgress) => void;
+    /** Asked until the script has started on the host, which may have to wait; a message skips it. */
+    refuseStart?: () => string | null;
   },
 ): Promise<GroupUpgradeScriptResult> {
   const label = GROUP_UPGRADE_SCRIPT_LABELS[options.phase];
@@ -2968,10 +3054,13 @@ export async function runGroupUpgradeScript(
     if (!options.resume && systemService.isSystemReadOnly(system as { readOnly?: number | null })) {
       return notStarted(`${label} did not run on ${system.name}: ${systemService.READ_ONLY_SYSTEM_MESSAGE}`);
     }
+    let started = !!options.resume && (options.resume.stepIndex > 0 || !!options.resume.persistentInfo);
+    const refusal = started ? null : options.refuseStart?.();
+    if (refusal) return notStarted(refusal);
     const refuseStepStart = () =>
       systemService.isSystemReadOnly(systemId)
         ? `${label} stopped on ${system.name}: ${systemService.READ_ONLY_SYSTEM_MESSAGE}`
-        : null;
+        : started ? null : options.refuseStart?.() ?? null;
     let steps = options.resume?.steps;
     if (!steps) {
       try {
@@ -2995,6 +3084,7 @@ export async function runGroupUpgradeScript(
     outputStream.resetStream(systemId);
     try {
       const reportProgress = (stepIndex: number, persistentInfo: PersistentCommandInfo | null, warnings: string[] = []) => {
+        if (persistentInfo) started = true;
         options.onProgress?.({
           steps: runSteps,
           stepIndex,
@@ -3300,10 +3390,19 @@ function describeNotStarted(names?: string[]): string {
   return `Not upgraded, as the SSH connection was lost and the upgrade before may still be running${names ? `: ${names.join(", ")}` : ""}`;
 }
 
+function describeTurnedOff(pkgManager: string, names?: string[]): string {
+  return `Not upgraded, as ${pkgManager} was turned off${names?.length ? `: ${names.join(", ")}` : ""}`;
+}
+
+function turnedOffDuringStep(pkgManager: string): string {
+  return `${pkgManager} was turned off while this ran, so its result is not used`;
+}
+
 /**
  * Runs the commands of one manager's upgrade and records them in its activity entry, with
  * a step for each. One that fails does not keep the others from running, and neither does
- * a lost connection once the command it interrupted has ended.
+ * a lost connection once the command it interrupted has ended. Turning the manager off does:
+ * a command that is running ends, but no other is started.
  */
 async function runManagerUpgrade(args: {
   systemId: number;
@@ -3316,6 +3415,7 @@ async function runManagerUpgrade(args: {
   secretInput: SecretInput | null;
   getConnection: () => Promise<import("ssh2").Client>;
   closeConnection: () => void;
+  turnOffs: PkgManagerTurnOffWatch;
   /** The first command is already running on the host. */
   resume?: QueuedUpgradeResumeState;
   /** Not called for a resumed command: what is stored about it still holds, and finds it after another restart. */
@@ -3346,6 +3446,22 @@ async function runManagerUpgrade(args: {
     if (index > 0) throwIfActiveOperationCancelled(systemId);
     const conn = resume ? undefined : await args.getConnection();
     if (index > 0) throwIfActiveOperationCancelled(systemId);
+    if (!resume && args.turnOffs.wasTurnedOff(pkgManager)) {
+      const message = describeTurnedOff(pkgManager, runs.slice(index).flatMap((entry) => entry.packageName ?? []));
+      // Selected packages were asked for by name, so leaving some out is a failure.
+      if (packageInfo) failed = true;
+      else entryWarning = true;
+      errors.push(message);
+      outputs.push(`[${pkgManager}] ${message}`);
+      outputStream.publish(systemId, { type: "warning", message: `[${pkgManager}] ${message}` });
+      finishEntry(historyId, failed ? "failed" : "warning", {
+        ...packageInfo,
+        steps,
+        output: clipForHistory(systemId, stdouts.filter(Boolean).join("\n"), STEP_OUTPUT_LIMIT),
+        error: clipErrorForHistory(systemId, errors.join("\n")),
+      });
+      break;
+    }
     const { command } = run;
     const startedAt = getCurrentTimestamp();
     const preUpgradeUpdateCount = resume?.preUpgradeUpdateCount ?? getCachedUpdateCount(systemId) - upgradedSinceCheck;
@@ -3492,6 +3608,66 @@ async function runManagerUpgrade(args: {
   return { success: !failed, warning: entryWarning, rechecked, stateUnknown, output: outputs.join("\n\n") };
 }
 
+/** The managers that an upgrade of everything runs, or why there is nothing for it to upgrade. */
+function selectUpgradeAllManagers(
+  systemId: number,
+  system: NonNullable<ReturnType<typeof systemService.getSystem>>,
+  operation: UpgradeAllOperation,
+  pkgManagerConfigs: PackageManagerConfigs | null,
+  options?: UpgradeAllExecutionOptions,
+): { pkgManagers: string[]; remaining: Map<string, VisibleCachedUpdate[]>; nothingToUpgrade: string | null } {
+  const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
+  // A resumed upgrade follows the interrupted manager first, whatever the cache lists now.
+  const resumedManager = options?.resume?.pkgManager;
+  const cachedManagers = getUpgradeAllPkgManagers(
+    systemId, system, options?.onlyPkgManagers, options?.queuedPkgManagers,
+  );
+  const managers = resumedManager
+    ? [
+        resumedManager,
+        ...(options?.resume?.progress?.remainingManagers
+          ?? cachedManagers.slice(cachedManagers.indexOf(resumedManager) + 1)),
+      ]
+    : cachedManagers;
+  const candidates = managers.filter(manager =>
+    manager === resumedManager || remaining.get(manager)?.length !== 0
+  );
+  const pkgManagers = candidates.filter(manager =>
+    !isContainerEngine(manager) || manager === resumedManager ||
+    (systemService.getActivePkgManagers(system).includes(manager) && resolveUpgradeAllRuns(
+      systemId, operation, manager, getManagerConfig(pkgManagerConfigs, manager),
+    ).length > 0)
+  );
+  if (pkgManagers.length) return { pkgManagers, remaining, nothingToUpgrade: null };
+
+  const turnedOff = options?.queuedPkgManagers?.filter((name) => isPkgManagerTurnedOff(systemId, name)) ?? [];
+  const limitedTo = options?.onlyPkgManagers ?? options?.queuedPkgManagers;
+  const nothingToUpgrade = candidates.length
+    ? `Watchtower is disabled for ${candidates.join(", ")}. Check for updates again.`
+    : remaining.size
+      ? "Every available update was left out of this upgrade"
+      : turnedOff.length
+        ? describeTurnedOff(turnedOff.join(", "))
+        : limitedTo?.length
+          ? `No ${limitedTo.join(", ")} updates are left to upgrade`
+          : "No package manager detected";
+  return { pkgManagers, remaining, nothingToUpgrade };
+}
+
+/** Why a queued upgrade that has not started would upgrade nothing now, or null if it would. */
+export function explainNothingToUpgrade(
+  systemId: number,
+  operation: UpgradeAllOperation,
+  options: UpgradeAllSelection & Pick<UpgradeAllExecutionOptions, "queuedPkgManagers">,
+): string | null {
+  const readOnly = readOnlyResult(systemId);
+  if (readOnly) return readOnly.output;
+  const system = systemService.getSystem(systemId);
+  if (!system) return "System not found";
+  const configs = withDefaultUpgradeModeOverride(getSystemPackageManagerConfigs(system), options.defaultUpgradeModeOverride);
+  return selectUpgradeAllManagers(systemId, system, operation, configs, options).nothingToUpgrade;
+}
+
 async function runUpgradeAll(
   systemId: number,
   operation: UpgradeAllOperation,
@@ -3532,37 +3708,20 @@ async function runUpgradeAll(
     );
 
     const db = getDb();
-    const remaining = getRemainingPackages(systemId, operation, pkgManagerConfigs, options?.excludedPackages);
-    // A resumed upgrade follows the interrupted manager first, whatever the cache lists now.
     const resumedManager = options?.resume?.pkgManager;
-    const cachedManagers = getUpgradeAllPkgManagers(systemId, system, options?.onlyPkgManagers);
-    const managers = resumedManager
-      ? [
-          resumedManager,
-          ...(options?.resume?.progress?.remainingManagers
-            ?? cachedManagers.slice(cachedManagers.indexOf(resumedManager) + 1)),
-        ]
-      : cachedManagers;
-    const candidates = managers.filter(manager =>
-      manager === resumedManager || remaining.get(manager)?.length !== 0
+    const interruptedPreHook = options?.resumeHook?.phase === "pre_upgrade" ? options.resumeHook : undefined;
+    const turnOffs = watchPkgManagerTurnOffs(
+      systemId, options?.resume?.progress?.turnOffCounts ?? interruptedPreHook?.turnOffCounts,
     );
-    const pkgManagers = candidates.filter(manager =>
-      !isContainerEngine(manager) || manager === resumedManager ||
-      (systemService.getActivePkgManagers(system).includes(manager) && resolveUpgradeAllRuns(
-        systemId, operation, manager, getManagerConfig(pkgManagerConfigs, manager),
-      ).length > 0)
+    const { pkgManagers, remaining, nothingToUpgrade } = selectUpgradeAllManagers(
+      systemId, system, operation, pkgManagerConfigs, options,
     );
-
-    if (!pkgManagers.length) {
-      const message = candidates.length
-        ? `Watchtower is disabled for ${candidates.join(", ")}. Check for updates again.`
-        : remaining.size
-          ? "Every available update was left out of this upgrade"
-          : options?.onlyPkgManagers
-            ? `No ${options.onlyPkgManagers.join(", ")} updates are left to upgrade`
-            : "No package manager detected";
-      if (options?.queuedHistoryId) finishEntry(options.queuedHistoryId, "failed", { error: message });
-      return { success: false, output: message };
+    // What a pre-upgrade script changed before a restart still has to be undone.
+    const preHookStarted = !!interruptedPreHook && (interruptedPreHook.stepIndex > 0 || !!interruptedPreHook.persistentInfo);
+    if (nothingToUpgrade && !preHookStarted) {
+      if (interruptedPreHook && !interruptedPreHook.wasPostPending) systemService.setPostUpgradePending(systemId, false);
+      if (options?.queuedHistoryId) finishEntry(options.queuedHistoryId, "failed", { error: nothingToUpgrade });
+      return { success: false, output: nothingToUpgrade };
     }
 
     const allCommands: string[] = [];
@@ -3583,6 +3742,7 @@ async function runUpgradeAll(
       conn = undefined;
     };
     const hooks = createUpgradeHookSession(systemId, operation, options);
+    hooks.turnOffCounts = turnOffs.counts;
     try {
       throwIfActiveOperationCancelled(systemId);
       const preHookStop = await runPreUpgradeHook(hooks, !!options?.resume);
@@ -3596,6 +3756,12 @@ async function runUpgradeAll(
         return await finalizeUpgrade(hooks, preHookStop);
       }
       throwIfActiveOperationCancelled(systemId);
+      if (nothingToUpgrade) {
+        if (options?.queuedHistoryId) finishEntry(options.queuedHistoryId, "failed", { error: nothingToUpgrade });
+        unfinishedHistoryId = undefined;
+        outputStream.publish(systemId, { type: "warning", message: nothingToUpgrade });
+        return await finalizeUpgrade(hooks, { success: false, output: nothingToUpgrade });
+      }
       if (!options?.resume) {
         publishSshConnectionStep(
           (msg) => outputStream.publish(systemId, msg),
@@ -3607,9 +3773,26 @@ async function runUpgradeAll(
         throwIfActiveOperationCancelled(systemId);
       }
 
+      const skipManager = (pmName: string, skipped: { status: "failed" | "warning"; message: string }) => {
+        if (skipped.status === "failed") overallSuccess = false;
+        else managerWarning = true;
+        allOutputs.push(`[${pmName}] ${skipped.message}`);
+        outputStream.publish(systemId, { type: "warning", message: `[${pmName}] ${skipped.message}` });
+        // Recorded right away, as a later manager can fail or be cancelled.
+        const historyId = recordSkippedManager(systemId, operation, pmName, skipped, queuedHistoryId);
+        skippedEntries.push({ historyId, error: skipped.message });
+        if (queuedHistoryId) unfinishedHistoryId = undefined;
+        queuedHistoryId = undefined;
+      };
+
       for (const pmName of pkgManagers) {
         throwIfActiveOperationCancelled(systemId);
         const isResumeStep = resumedManager === pmName;
+        // One that already runs on the host is still followed to its end.
+        if (!isResumeStep && turnOffs.wasTurnedOff(pmName)) {
+          skipManager(pmName, { status: "warning", message: describeTurnedOff(pmName) });
+          continue;
+        }
         if (!isResumeStep && !conn) {
           conn = await sshManager.connect(system as Record<string, unknown>, {
             systemId,
@@ -3655,17 +3838,7 @@ async function runUpgradeAll(
         const cmd = describeUpgradeRuns(runs);
         if (!cmd) {
           const skipped = explainMissingUpgradeCommand(systemId, pmName, updates && uniquePackageNames(updates));
-          if (skipped) {
-            if (skipped.status === "failed") overallSuccess = false;
-            else managerWarning = true;
-            allOutputs.push(`[${pmName}] ${skipped.message}`);
-            outputStream.publish(systemId, { type: "warning", message: `[${pmName}] ${skipped.message}` });
-            // Recorded right away, as a later manager can fail or be cancelled.
-            const historyId = recordSkippedManager(systemId, operation, pmName, skipped, queuedHistoryId);
-            skippedEntries.push({ historyId, error: skipped.message });
-            if (queuedHistoryId) unfinishedHistoryId = undefined;
-            queuedHistoryId = undefined;
-          }
+          if (skipped) skipManager(pmName, skipped);
           continue;
         }
         allCommands.push(cmd);
@@ -3693,6 +3866,7 @@ async function runUpgradeAll(
           secretInput,
           getConnection: async () => conn ??= await sshManager.connect(system as Record<string, unknown>, { systemId }),
           closeConnection,
+          turnOffs,
           resume: isResumeStep ? options!.resume : undefined,
           onRunStarted: (index, preUpgradeUpdateCount, finishedRuns) => options?.onStepStarted?.({
             historyId: histId,
@@ -3706,6 +3880,7 @@ async function runUpgradeAll(
               ...(runs[index].packageName ? { packages: runs.slice(index).map((run) => run.packageName!) } : {}),
               ...(index > 0 ? { finishedRuns } : {}),
               remainingManagers: pkgManagers.slice(pkgManagers.indexOf(pmName) + 1),
+              turnOffCounts: turnOffs.counts,
             },
           }),
           onPersistentInfo: (run, info) => options?.onPersistentInfo?.({
@@ -3893,6 +4068,7 @@ export async function applyAutoremove(
       if (!system) return { success: false, output: "System not found" };
 
       const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
+      const turnOffs = watchPkgManagerTurnOffs(systemId);
       const supportedManagers = getAutoremoveManagers(systemId, onlyPkgManagers);
       if (!supportedManagers.length) {
         return {
@@ -3925,6 +4101,14 @@ export async function applyAutoremove(
 
         for (const pmName of supportedManagers) {
           throwIfActiveOperationCancelled(systemId);
+          if (turnOffs.wasTurnedOff(pmName)) {
+            const message = `Not run, as ${pmName} was turned off`;
+            ruleWarning = true;
+            allOutputs.push(`[${pmName}] ${message}`);
+            outputStream.publish(systemId, { type: "warning", message: `[${pmName}] ${message}` });
+            logHistory(systemId, "autoremove", pmName, "warning", { error: message });
+            continue;
+          }
           const steps = resolveRuntimeSteps({
             systemId,
             operation: "autoremove",
@@ -4102,6 +4286,7 @@ export async function applyUpgradePackages(
     if (readOnly) return readOnly;
     const pkgManagerConfigs = getSystemPackageManagerConfigs(system);
 
+    const turnOffs = watchPkgManagerTurnOffs(systemId);
     let selected: SelectedPackageUpgradeResolution;
     try {
       selected = resolveSelectedPackageUpgrades(systemId, packageNames, options?.onlyPkgManager);
@@ -4159,6 +4344,19 @@ export async function applyUpgradePackages(
 
         for (const [pmName, packagesForManager] of groupedUpdates) {
           throwIfActiveOperationCancelled(systemId);
+          if (turnOffs.wasTurnedOff(pmName)) {
+            const message = describeTurnedOff(pmName, packagesForManager);
+            overallSuccess = false;
+            allOutputs.push(`[${pmName}] ${message}`);
+            outputStream.publish(systemId, { type: "warning", message: `[${pmName}] ${message}` });
+            logHistory(systemId, "upgrade_package", pmName, "failed", {
+              packageCount: packagesForManager.length,
+              packages: JSON.stringify(packagesForManager),
+              error: message,
+              startedAt: getCurrentTimestamp(),
+            });
+            continue;
+          }
           const resolvedRuns = resolveUpgradeByNameRuns(
             systemId,
             pmName,
@@ -4185,6 +4383,7 @@ export async function applyUpgradePackages(
             runs,
             historyId: histId,
             packageInfo: { packageCount: selected.packageNames.length, packages: selectedPackagesJson },
+            turnOffs,
             hooks,
             sudoPassword,
             secretInput,

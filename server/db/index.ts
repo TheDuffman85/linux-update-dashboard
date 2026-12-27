@@ -672,6 +672,7 @@ export function initDatabase(
     label TEXT NOT NULL,
     parser_config TEXT,
     config_entries TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
@@ -767,6 +768,7 @@ export function initDatabase(
   `);
 
   addColumnIfMissing("custom_package_managers", "config_entries", "TEXT");
+  addColumnIfMissing("custom_package_managers", "enabled", "INTEGER NOT NULL DEFAULT 1");
   addColumnIfMissing("custom_scripts", "is_default", "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing("custom_scripts", "output_rules", "TEXT");
   // One default per operation scope. Custom actions are left out: for them the default
@@ -1103,6 +1105,8 @@ export function initDatabase(
   addColumnIfMissing("upgrade_batch_items", "only_pkg_manager", "TEXT");
   // Update schedules can limit it to several.
   addColumnIfMissing("upgrade_batch_items", "only_pkg_managers", "TEXT");
+  // It keeps to the package managers it was queued for.
+  addColumnIfMissing("upgrade_batch_items", "queued_pkg_managers", "TEXT");
   // An upgrade that a restart interrupted keeps the failures and warnings from before it.
   addColumnIfMissing("upgrade_batch_items", "upgrade_progress", "TEXT");
   addColumnIfMissing("upgrade_batch_items", "remote_route", "TEXT");
@@ -1129,6 +1133,8 @@ export function initDatabase(
   addColumnIfMissing("systems", "pkg_managers_detection_stale", "INTEGER NOT NULL DEFAULT 0");
 
   addColumnIfMissing("systems", "pkg_managers_detection_version", "TEXT");
+  // Tells a running operation that a package manager was turned off, even if it is on again.
+  addColumnIfMissing("systems", "pkg_manager_turn_offs", "TEXT");
   // Set when the SSH target changed after the managers were found. A detection already
   // pending when this column arrives may be due to such a change.
   if (addColumnIfMissing("systems", "pkg_managers_from_old_target", "INTEGER NOT NULL DEFAULT 0")) {

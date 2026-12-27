@@ -434,6 +434,8 @@ The connection test and first update check detect package managers over SSH. Ope
 
 Per-system options include APT `upgrade` or `full-upgrade`, DNF `upgrade` or `distro-sync`, metadata refresh settings, and optional handling of DNF/YUM GPG key and EULA prompts.
 
+To stop using a manager everywhere, for example Docker, turn it off under **Package managers** on the **Scripts** page. No system then detects, checks, or upgrades it, and updates found with it are discarded. Its scripts and the systems' settings are kept. An upgrade or check that is already running finishes its current command and skips the rest of that manager, even if you turn it on again meanwhile. Queued upgrades only upgrade the managers they were queued for, so one with no updates left fails without changing the system. After you turn it on again, each system looks for it at its next update check.
+
 A missing configured manager stays visible as **Not detected**. Removing it here deletes its settings, secret assignments, and script choices. Removing it under **Scripts** resets only its script choices.
 
 Held or pinned updates are marked as kept back. Auto-hide excludes them from pending counts until the hold is lifted. They cannot be upgraded individually. If a lookup fails, check the warning in the activity log. Previously detected pins remain in effect until a successful check.

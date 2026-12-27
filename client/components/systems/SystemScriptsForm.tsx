@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PackageManagerStatusBadge } from "./PackageManagerStatusBadge";
 import {
   buildOperationKey,
   isCustomActionEnabled,
@@ -263,9 +264,12 @@ export function SystemScriptsForm({
       {visibleScriptPackageManagers.map((manager) => (
         <div key={`scripts-${manager}`} className="rounded-lg border border-border p-3 space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
               {label(manager)}
-              {!detected.has(manager) && <span className="ml-2 text-xs font-normal">{t("components.systemPackageManagers.notDetected")}</span>}
+              <PackageManagerStatusBadge
+                detected={detected.has(manager)}
+                offForAllSystems={scriptsData?.packageManagers.find((entry) => entry.name === manager)?.enabled === false}
+              />
             </div>
             {!detected.has(manager) && Object.keys(scriptOverrides).some((key) => key.split("/")[0] === manager) && (
               <button
