@@ -8,6 +8,7 @@ import { renderCommandTemplate } from "../../server/services/script-service";
 import { getWatchtowerImage } from "../../server/watchtower-image";
 import { normalizePackageManagerConfigs, validatePackageManagerConfigsInput } from "../../server/package-manager-configs";
 import { normalizePackageManagerConfigs as normalizeClient } from "../../client/lib/package-manager-configs";
+import { parseWatchtowerArgs } from "../../shared/containers";
 
 const enabled = { watchtowerEnabled: true };
 
@@ -34,6 +35,36 @@ describe("Watchtower image", () => {
     for (const version of ["1.0; id", "$(id)", "-x", "a/b", "1 2", "1\n2"]) {
       expect(() => image(undefined, version), version).toThrow(/LUDASH_WATCHTOWER_TAG/);
     }
+  });
+});
+
+describe("additional Watchtower options", () => {
+  test("are split like a command line, and joined with their value", () => {
+    expect(parseWatchtowerArgs("")).toEqual([]);
+    expect(parseWatchtowerArgs("  --cleanup   --stop-timeout 1m\n--scope=prod ")).toEqual(["--cleanup", "--stop-timeout=1m", "--scope=prod"]);
+    expect(parseWatchtowerArgs(`--skip-image-names "a b,c" --scope='it"s' --scope "--x"`))
+      .toEqual(["--skip-image-names=a b,c", '--scope=it"s', "--scope=--x"]);
+    // Shell syntax is only text.
+    expect(parseWatchtowerArgs("--scope $(id);`id`|x")).toEqual(["--scope=$(id);`id`|x"]);
+    // Not a container name: Watchtower rejects the value of a switch.
+    expect(parseWatchtowerArgs("--cleanup web")).toEqual(["--cleanup=web"]);
+    expect(parseWatchtowerArgs("--log-level debug --notify=x")).toEqual(["--log-level=debug", "--notify=x"]);
+  });
+
+  test.each([
+    ["web", "unexpected value"], ["--cleanup web db", "unexpected value"], ["--scope=a b", "unexpected value"],
+    ["-c", "long form"], ["-cR", "long form"], ["--", "long form"], ["--Cleanup", "long form"],
+    ['--scope "a', "unclosed quote"], ["--scope it's", "unclosed quote"],
+    ["--scope {{package}}", "placeholders"],
+    ["--run-once=false", "--run-once"], ['--"monitor-only"=false', "--monitor-only"], ["--porcelain v1", "--porcelain"],
+    ["--include-stopped", "--include-stopped"], ["--cooldown-delay 1h", "--cooldown-delay"],
+    ["--label-take-precedence", "--label-take-precedence"], ["--schedule '@daily'", "--schedule"], ["--interval 5", "--interval"],
+    ["--host tcp://x", "--host"], ["--http-api-token x", "--http-api-token"], ["--trace", "--trace"],
+    ["--log-level TRACE", "--log-level trace"], ["--notification-url x://y", "--notification-url"],
+    ["--notifications slack", "--notifications"], ["--notifications-level info", "--notifications-level"],
+    ["--git-password x", "--git-password"], ["--help", "--help"],
+  ])("rejects %s", (value, message) => {
+    expect(() => parseWatchtowerArgs(value)).toThrow(message);
   });
 });
 
@@ -85,6 +116,41 @@ describe.each(["docker", "podman"])("%s", engine => {
       expect(command.match(/ --include-stopped\b/g)).toHaveLength(command.match(/ --run-once\b/g)!.length);
       expect(command).not.toContain("--revive-stopped");
     }
+  });
+
+  test("passes additional options to every run, without the shell reading them", () => {
+    const watchtowerArgs = `--cleanup --scope "it's $(id)" --disable-containers=db`;
+    const config = { [engine]: { ...enabled, watchtowerArgs } };
+    expect(validatePackageManagerConfigsInput(config)).toBeNull();
+    expect(normalizePackageManagerConfigs(config)).toEqual(config);
+    expect(normalizeClient(config)).toEqual(config);
+    for (const invalid of [1, null, "--run-once=false", "web"]) {
+      expect(validatePackageManagerConfigsInput({ [engine]: { watchtowerArgs: invalid } }), String(invalid))
+        .toContain(`pkgManagerConfigs.${engine}.watchtowerArgs `);
+    }
+
+    const stub = `${engine}() { [ "$1" = run ] || return 0; for arg; do printf '<%s>' "$arg"; done >&2; echo >&2; printf '%s\\n' '${watchtowerReport([{ name: "web", state: "Fresh", update_available: false }])}'; }`;
+    const settings = { ...enabled, watchtowerArgs, watchtowerIncludeStopped: true, watchtowerMinImageAgeHours: 72 };
+    for (const [command, runs] of [
+      [parser.getCheckCommands(settings)[0], [/<--monitor-only>$/]],
+      [parser.getUpgradeAllCommand(settings), [/<--monitor-only>$/, /<--cooldown-delay><72h>$/]],
+      [parser.getUpgradePackagesCommand(["web"], settings), [/<--monitor-only><web>$/, /<--cooldown-delay><72h><web>$/]],
+    ] as const) {
+      const result = spawnSync("sh", ["-c", `${stub}\n${command.replace(/^test -S .*$/m, "")}`], { encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(0);
+      const calls = result.stderr.trim().split("\n");
+      expect(calls).toHaveLength(runs.length);
+      calls.forEach((call, i) => {
+        expect(call).toContain("<--porcelain><json><--include-stopped><--cleanup><--scope=it's $(id)><--disable-containers=db><--");
+        expect(call).toMatch(runs[i]);
+      });
+    }
+    // Written past the checks, for example by another version.
+    const rejected = spawnSync("sh", ["-c", `${stub}\n${parser.getUpgradeAllCommand({ ...enabled, watchtowerArgs: "--trace" })}`], { encoding: "utf8" });
+    expect(rejected).toMatchObject({ status: 1, stdout: "", stderr: "watchtowerArgs cannot contain --trace\n" });
+
+    expect(renderCommandTemplate("x {{config.watchtowerArgs}}", { pkgManager: engine, config: { watchtowerArgs: "--scope 'a b' --cleanup" } }))
+      .toBe("x '--scope=a b' '--cleanup'");
   });
 
   test("accepts a minimum image age in whole hours, with 0 meaning none", () => {

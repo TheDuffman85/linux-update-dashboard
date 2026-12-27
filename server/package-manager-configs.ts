@@ -1,4 +1,4 @@
-import { containerConfig, isContainerEngine, isImageAgeHours, isRegistryRef, MAX_IMAGE_AGE_HOURS, type ContainerConfig } from "../shared/containers";
+import { containerConfig, isContainerEngine, isImageAgeHours, isRegistryRef, MAX_IMAGE_AGE_HOURS, WATCHTOWER_ARGS_KEY, watchtowerArgsError, type ContainerConfig } from "../shared/containers";
 
 export type AptDefaultUpgradeMode = "upgrade" | "full-upgrade";
 export type DnfDefaultUpgradeMode = "upgrade" | "distro-sync";
@@ -154,14 +154,21 @@ const BUILTIN_CONFIG_KEYS: Record<string, string[]> = {
   pacman: ["refreshDatabasesOnCheck", "autoHideKeptBackUpdates"],
   pkg: ["autoHideKeptBackUpdates", "allowPfSenseFirmwareUpgrade", "pfSenseUpgradeAction"],
   apk: ["refreshIndexesOnCheck", "autoHideKeptBackUpdates"],
-  docker: ["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
-  podman: ["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
+  docker: ["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours", "watchtowerArgs", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
+  podman: ["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours", "watchtowerArgs", "watchtowerCheck", "watchtowerAll", "watchtowerSelected"],
   flatpak: ["refreshAppstreamOnCheck", "autoHideKeptBackUpdates"],
   snap: ["autoHideKeptBackUpdates"],
   "deb-get": ["githubToken", "autoHideKeptBackUpdates"],
 };
 
-/** Config entries that ship with built-in package managers. */
+const WATCHTOWER_ARGS_ENTRY: CustomPackageManagerConfigEntry = {
+  key: WATCHTOWER_ARGS_KEY,
+  description: "Additional Watchtower options for checks and upgrades, such as --cleanup --stop-timeout 1m.",
+  defaultValue: "",
+  builtin: true,
+};
+
+/** Config entries that ship with built-in package managers. Only the default of a non-secret one can be changed. */
 export const BUILTIN_CONFIG_ENTRIES: Record<string, CustomPackageManagerConfigEntry[]> = {
   "deb-get": [{
     key: "githubToken",
@@ -172,10 +179,18 @@ export const BUILTIN_CONFIG_ENTRIES: Record<string, CustomPackageManagerConfigEn
     sudoEnvKeep: true,
     builtin: true,
   }],
+  docker: [WATCHTOWER_ARGS_ENTRY],
+  podman: [WATCHTOWER_ARGS_ENTRY],
 };
 
-export function getBuiltinConfigEntries(manager: string): CustomPackageManagerConfigEntry[] {
-  return (BUILTIN_CONFIG_ENTRIES[manager] ?? []).map((entry) => ({ ...entry }));
+/** `stored` holds the changed defaults, along with the entries users added. */
+export function getBuiltinConfigEntries(manager: string, stored?: unknown): CustomPackageManagerConfigEntry[] {
+  return (BUILTIN_CONFIG_ENTRIES[manager] ?? []).map((entry) => {
+    const change = !entry.secret && Array.isArray(stored)
+      ? stored.find((candidate) => isRecord(candidate) && candidate.key === entry.key)
+      : undefined;
+    return { ...entry, ...(typeof change?.defaultValue === "string" ? { defaultValue: change.defaultValue } : {}) };
+  });
 }
 
 export interface CustomPackageManagerConfigDefinition {
@@ -526,8 +541,13 @@ export function validatePackageManagerConfigsInput(
       if ("watchtowerMinImageAgeHours" in rawConfig && !isImageAgeHours(rawConfig.watchtowerMinImageAgeHours)) {
         return `pkgManagerConfigs.${manager}.watchtowerMinImageAgeHours must be a whole number from 0 to ${MAX_IMAGE_AGE_HOURS}`;
       }
+      if (WATCHTOWER_ARGS_KEY in rawConfig) {
+        const args = rawConfig[WATCHTOWER_ARGS_KEY];
+        const error = typeof args === "string" ? watchtowerArgsError(args) : `${WATCHTOWER_ARGS_KEY} must be a string`;
+        if (error) return `pkgManagerConfigs.${manager}.${error}`;
+      }
       for (const key of keys) {
-        if (["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours"].includes(key)) continue;
+        if (["watchtowerEnabled", "watchtowerIncludeStopped", "watchtowerMinImageAgeHours", WATCHTOWER_ARGS_KEY].includes(key)) continue;
         if (!customConfigKeys.has(key) || typeof rawConfig[key] !== "string") {
           return `pkgManagerConfigs.${manager}.${key} is not supported`;
         }

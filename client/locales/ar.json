@@ -234,6 +234,8 @@
   "components.systemForm.watchtowerIncludeStoppedDescription": "فحص الحاويات غير العاملة وتحديثها أيضًا. يُعاد إنشاؤها بالصورة الجديدة دون تشغيلها.",
   "components.systemForm.watchtowerMinImageAge": "الحد الأدنى لعمر الصورة (بالساعات)",
   "components.systemForm.watchtowerMinImageAgeDescription": "تنتظر التحديثات حتى تبلغ الصورة الجديدة هذا العمر، محسوبًا من تاريخ بنائها. يؤخر هذا أيضًا إصلاحات الأمان. اتركه فارغًا لعدم تعيين حد أدنى.",
+  "components.systemForm.watchtowerArgs": "خيارات Watchtower إضافية",
+  "components.systemForm.watchtowerArgsDescription": "تُضاف إلى كل عملية فحص وترقية، مثل ‎--cleanup --stop-timeout 1m‎. استخدم الصيغة الطويلة للخيارات. تظهر هذه الخيارات في سجل النشاط، لذا لا تُدخل كلمات مرور أو رموزًا مميزة.",
   "components.systemForm.registryCredentials": "بيانات اعتماد السجلات",
   "components.systemForm.registryHint": "استخدم اسم مستخدم وكلمة مرور لكل سجلّ. إذا كان السجلّ يقبل رمز وصول مع أي اسم مستخدم، فيكفي سرّ يحتوي على الرمز. يتلقى Watchtower بيانات الاعتماد على هذا النظام عند البحث عن التحديثات وتثبيتها. استخدم docker.io لخدمة Docker Hub.",
   "components.systemForm.registryNeedsUsername": "يتطلب Docker Hub اسم مستخدم. اختر بيانات اعتماد من نوع «مستخدم / كلمة مرور» مع استخدام الرمز ككلمة مرور.",

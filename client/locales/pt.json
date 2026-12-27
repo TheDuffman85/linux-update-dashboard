@@ -234,6 +234,8 @@
   "components.systemForm.watchtowerIncludeStoppedDescription": "Verifica e atualiza também os contêineres que não estão em execução. Eles são recriados com a nova imagem, mas não são iniciados.",
   "components.systemForm.watchtowerMinImageAge": "Idade mínima da imagem (horas)",
   "components.systemForm.watchtowerMinImageAgeDescription": "As atualizações aguardam até que a nova imagem tenha esta idade, contada a partir da data de build. Isso também atrasa correções de segurança. Deixe vazio para não exigir um mínimo.",
+  "components.systemForm.watchtowerArgs": "Opções adicionais do Watchtower",
+  "components.systemForm.watchtowerArgsDescription": "Adicionadas a cada verificação e atualização, por exemplo --cleanup --stop-timeout 1m. Use a forma longa das opções. Elas aparecem na atividade, portanto não insira senhas nem tokens.",
   "components.systemForm.registryCredentials": "Credenciais de registros",
   "components.systemForm.registryHint": "Use um nome de usuário e uma senha por registro. Se o registro aceitar um token de acesso com qualquer nome de usuário, basta um Segredo com o token. O Watchtower recebe essas credenciais neste sistema ao verificar e instalar atualizações. Para o Docker Hub, use docker.io.",
   "components.systemForm.registryNeedsUsername": "O Docker Hub exige um nome de usuário. Selecione uma credencial Usuário / senha com o token como senha.",

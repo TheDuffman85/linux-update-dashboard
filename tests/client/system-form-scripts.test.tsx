@@ -222,6 +222,29 @@ describe("system form", () => {
     expect(checked(form({ watchtowerEnabled: true, watchtowerIncludeStopped: true }))).toBe(checked(enabled) + 1);
   });
 
+  test("shows the additional Watchtower options only with Watchtower, with the default they follow", () => {
+    mockUseScripts.mockReturnValue({
+      data: {
+        packageManagers: [{
+          id: -1, name: "docker", label: "Docker", parserConfig: null, builtin: true,
+          configEntries: [{ key: "watchtowerArgs", defaultValue: "--cleanup", builtin: true }],
+        }],
+        scripts: [],
+        placeholders: [],
+      },
+    });
+    const form = (config: Record<string, unknown>) =>
+      packageManagersTab(managers({ detectedPkgManagers: ["docker"], pkgManagerConfigs: { docker: config } }));
+    expect(form({})).not.toContain("Additional Watchtower options");
+    const following = form({ watchtowerEnabled: true });
+    expect(following.match(/value="--cleanup"/g)).toHaveLength(1);
+    expect(following).not.toContain("Reset to default");
+    const own = form({ watchtowerEnabled: true, watchtowerArgs: "--scope prod" });
+    expect(own).toContain('value="--scope prod"');
+    expect(own).toContain("Set for this system. Default: --cleanup");
+    expect(own).toContain("Reset to default");
+  });
+
   test("edits registry assignments separately from custom secrets", () => {
     const refs = { token: 1, "registry:docker.io": 2 };
     const rows = registryLogins("docker", refs);

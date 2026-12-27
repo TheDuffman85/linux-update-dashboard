@@ -92,6 +92,13 @@ describe.skipIf(process.env.LUDASH_RUN_DOCKER_INTEGRATION !== "1")("container en
           pkgManagerConfigs: { [engine]: { watchtowerEnabled: true, watchtowerIncludeStopped: true } },
         });
         expect((await checkUpdates(id)).map(update => update.packageName)).toEqual(["archived"]);
+        const watchtower = { watchtowerEnabled: true, watchtowerIncludeStopped: true };
+        updateSystemPackageManagers(id, {
+          pkgManagerConfigs: { [engine]: { ...watchtower, watchtowerArgs: "--disable-containers 'cache,archived'" } },
+        });
+        expect(await checkUpdates(id)).toEqual([]);
+        updateSystemPackageManagers(id, { pkgManagerConfigs: { [engine]: watchtower } });
+        expect((await checkUpdates(id)).map(update => update.packageName)).toEqual(["archived"]);
         const stopped = await applyUpgradePackages(id, ["archived"]);
         expect(stopped.success, stopped.output).toBe(true);
         expect(await checkUpdates(id)).toEqual([]);

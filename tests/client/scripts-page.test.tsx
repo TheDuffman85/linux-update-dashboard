@@ -68,6 +68,7 @@ vi.mock("../../client/components/ConfirmDialog", () => ({
 
 import Scripts, { PackageManagerEditor, ScriptEditor } from "../../client/pages/Scripts";
 import { ScriptCommands } from "../../client/components/scripts/ScriptRow";
+import type { CustomPackageManagerConfigEntry } from "../../client/lib/package-manager-configs";
 import type { CustomPackageManagerBundle, ScriptDefinition } from "../../client/lib/scripts";
 
 function renderEditor(script: ScriptDefinition): string {
@@ -89,6 +90,7 @@ function renderPackageManagerEditor(options: {
   importBundle?: CustomPackageManagerBundle | null;
   importKeyConflict?: "builtin" | "custom" | null;
   saveLabel?: string;
+  configEntries?: CustomPackageManagerConfigEntry[];
 } = {}): string {
   return renderToStaticMarkup(
     <PackageManagerEditor
@@ -96,7 +98,7 @@ function renderPackageManagerEditor(options: {
         name: "npm-project",
         label: "npm project",
         parserConfig: null,
-        configEntries: [],
+        configEntries: options.configEntries ?? [],
         builtin: false,
       }}
       setDraft={vi.fn()}
@@ -238,6 +240,20 @@ describe("Scripts page", () => {
     expect(replaceHtml).not.toContain("This manager key already exists.");
     expect(replaceHtml).toContain(">Replace</button>");
     expect(replaceHtml).not.toMatch(/disabled=""[^>]*>Replace<\/button>/);
+  });
+
+  test("only lets the default of a built-in config entry be edited", () => {
+    const own = renderPackageManagerEditor({ configEntries: [{ key: "channel", defaultValue: "stable" }] });
+    expect(own).toContain("Remove config entry");
+    expect(own).toContain('type="checkbox"');
+    const builtin = renderPackageManagerEditor({
+      configEntries: [{ key: "watchtowerArgs", defaultValue: "--cleanup", builtin: true }],
+    });
+    expect(builtin).toMatch(/<input[^>]*disabled=""[^>]*value="watchtowerArgs"/);
+    expect(builtin).toMatch(/<input[^>]*disabled=""[^>]*value="Added to every check and upgrade/);
+    expect(builtin).toMatch(/<input(?![^>]*disabled="")[^>]*value="--cleanup"/);
+    expect(builtin).not.toContain("Remove config entry");
+    expect(builtin).not.toContain('type="checkbox"');
   });
 
   test("omits package-manager examples link when repository URL is unavailable", () => {

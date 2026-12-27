@@ -32,7 +32,14 @@ import {
   parseBuiltinInstalledPackages,
   type InstalledPackage,
 } from "../ssh/installed-packages";
-import { isContainerEngine, type ContainerDetectionWarning } from "../../shared/containers";
+import {
+  containerConfig,
+  isContainerEngine,
+  parseWatchtowerArgs,
+  WATCHTOWER_ARGS_KEY,
+  watchtowerArgsError,
+  type ContainerDetectionWarning,
+} from "../../shared/containers";
 import { watchtowerCommand, watchtowerEnabled } from "../ssh/parsers/containers";
 import { getParser, type ParsedUpdate } from "../ssh/parsers";
 import { APT_DPKG_AUDIT_SCRIPT, APT_UPDATE_COMMAND } from "../ssh/parsers/apt";
@@ -949,7 +956,7 @@ export function renderCommandTemplate(
     const engine = context.pkgManager;
     command = command.replace(/\{\{config\.watchtower(Check|All|Selected)\}\}/g, (placeholder: string, operation: string, offset: number, source: string) => {
       const action = operation === "Check" ? "check" : operation === "All" ? "all" : "selected";
-      const helper = watchtowerCommand(engine, action, context.config, packages);
+      const helper = watchtowerCommand(engine, action, config, packages);
       if (!helper) return "";
       // A failure must end the step when the placeholder is a command of its own,
       // or the next command would hide it. Inside an expression, such as
@@ -962,6 +969,8 @@ export function renderCommandTemplate(
       // The braces keep `$({{...}})` from becoming an arithmetic expansion.
       return `{ (\n${helper}\n)${ownCommand ? " || exit $?" : ""}; }`;
     });
+    command = command.replaceAll(`{{config.${WATCHTOWER_ARGS_KEY}}}`, () =>
+      parseWatchtowerArgs(containerConfig(config).watchtowerArgs ?? "").map(shellQuote).join(" "));
   }
   let rendered = command
     .replaceAll("{{manager}}", context.pkgManager ?? "")
@@ -1690,6 +1699,8 @@ function serializeCustomScript(row: typeof customScripts.$inferSelect): ScriptDe
 
 function serializeCustomPackageManager(row: typeof customPackageManagers.$inferSelect): CustomPackageManagerDefinition {
   const builtin = BUILTIN_MANAGER_ORDER.includes(row.name);
+  const storedEntries = parseJson<unknown>(row.configEntries, []);
+  const builtinEntries = builtin ? getBuiltinConfigEntries(row.name, storedEntries) : [];
   return {
     id: row.id,
     builtin,
@@ -1697,8 +1708,9 @@ function serializeCustomPackageManager(row: typeof customPackageManagers.$inferS
     label: builtin ? MANAGER_LABELS[row.name] ?? row.name : row.label,
     parserConfig: builtin ? null : parseJson<CustomParserConfig | null>(row.parserConfig, null),
     configEntries: [
-      ...(builtin ? getBuiltinConfigEntries(row.name) : []),
-      ...normalizeCustomPackageManagerConfigEntriesForManager(row.name, parseJson<unknown>(row.configEntries, [])),
+      ...builtinEntries,
+      ...normalizeCustomPackageManagerConfigEntriesForManager(row.name, storedEntries)
+        .filter((entry) => !builtinEntries.some(({ key }) => key === entry.key)),
     ],
     enabled: row.enabled,
     createdAt: row.createdAt,
@@ -2466,12 +2478,19 @@ export function updateCustomPackageManager(name: string, input: {
     const parserConfigError = validateParserConfig(input.parserConfig);
     if (parserConfigError) throw new Error(parserConfigError);
   }
-  const builtinEntryKeys = new Set(getBuiltinConfigEntries(normalizedName).map((entry) => entry.key));
-  const rawConfigEntries = input.configEntries === undefined
-    ? parseJson<unknown>(existing?.configEntries, [])
-    : input.configEntries;
+  const shippedEntries = getBuiltinConfigEntries(normalizedName);
+  const builtinEntryKeys = new Set(shippedEntries.map((entry) => entry.key));
+  const storedConfigEntries = parseJson<unknown>(existing?.configEntries, []);
+  const rawConfigEntries = input.configEntries === undefined ? storedConfigEntries : input.configEntries;
   // Built-in entries are part of the definition, not user data; drop them when
-  // a client sends the full entry list back.
+  // a client sends the full entry list back. Only changed defaults are stored.
+  // An entry the client leaves out keeps the default it has.
+  const changedDefaults = getBuiltinConfigEntries(
+    normalizedName,
+    [...(Array.isArray(rawConfigEntries) ? rawConfigEntries : []), ...(Array.isArray(storedConfigEntries) ? storedConfigEntries : [])],
+  )
+    .map(({ key, defaultValue }) => ({ key, defaultValue: defaultValue.trim() }))
+    .filter(({ key, defaultValue }) => defaultValue !== shippedEntries.find((entry) => entry.key === key)?.defaultValue);
   const userConfigEntries = Array.isArray(rawConfigEntries)
     ? rawConfigEntries.filter((entry) =>
         !(isRecord(entry) && (entry.builtin === true || builtinEntryKeys.has(String(entry.key)))))
@@ -2482,7 +2501,13 @@ export function updateCustomPackageManager(name: string, input: {
     normalizedName,
   );
   if (configEntryError) throw new Error(configEntryError);
-  const configEntries = normalizeCustomPackageManagerConfigEntriesForManager(normalizedName, userConfigEntries);
+  const changedArgs = changedDefaults.find((entry) => isContainerEngine(normalizedName) && entry.key === WATCHTOWER_ARGS_KEY);
+  const argsError = changedArgs && watchtowerArgsError(changedArgs.defaultValue);
+  if (argsError) throw new Error(argsError);
+  const configEntries = [
+    ...changedDefaults,
+    ...normalizeCustomPackageManagerConfigEntriesForManager(normalizedName, userConfigEntries),
+  ];
 
   const now = new Date().toISOString().replace("T", " ").slice(0, 19);
   const values = {

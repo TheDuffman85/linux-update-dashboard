@@ -28,6 +28,7 @@ import {
   createScript,
   getBuiltinScripts,
   listPackageManagerDefinitions,
+  renderCommandTemplate,
   updateCustomPackageManager,
 } from "../../server/services/script-service";
 import { applyPackageOwnershipClaims } from "../../server/services/package-ownership";
@@ -233,6 +234,38 @@ describe("deb-get with a database", () => {
     expect(listPackageManagerDefinitions().find((entry) => entry.name === "deb-get")?.configEntries.map((entry) => entry.key))
       .toEqual(["githubToken", "channel"]);
     expect(() => createCustomPackageManager({ name: "deb-get", label: "deb-get" })).toThrow("built-in");
+  });
+
+  test.each(["docker", "podman"])("lets the default Watchtower options of %s be changed for all systems", (engine) => {
+    const entries = () => listPackageManagerDefinitions().find((entry) => entry.name === engine)!.configEntries;
+    const stored = () => JSON.parse(
+      getDb().select().from(customPackageManagers).where(eq(customPackageManagers.name, engine)).get()?.configEntries ?? "null",
+    );
+    const upgrade = (config: object) =>
+      renderCommandTemplate("{{config.watchtowerAll}}", { pkgManager: engine, config: { watchtowerEnabled: true, ...config } });
+    expect(entries()).toEqual([expect.objectContaining({ key: "watchtowerArgs", defaultValue: "", builtin: true })]);
+
+    const channel = { key: "channel", defaultValue: "stable" };
+    updateCustomPackageManager(engine, {
+      configEntries: [{ key: "watchtowerArgs", description: "Mine", defaultValue: " --cleanup " }, channel],
+    });
+    expect(stored()).toEqual([{ key: "watchtowerArgs", defaultValue: "--cleanup" }, channel]);
+    expect(entries()).toEqual([
+      expect.objectContaining({ key: "watchtowerArgs", defaultValue: "--cleanup", builtin: true, description: expect.stringContaining("Watchtower") }),
+      channel,
+    ]);
+    expect(upgrade({})).toContain("--porcelain json '--cleanup'");
+    expect(upgrade({ watchtowerArgs: "--scope prod" })).toContain("--porcelain json '--scope=prod'");
+    expect(upgrade({ watchtowerArgs: "--scope prod" })).not.toContain("--cleanup");
+    expect(upgrade({ watchtowerArgs: "" })).not.toContain("--cleanup");
+
+    expect(() => updateCustomPackageManager(engine, { configEntries: [{ key: "watchtowerArgs", defaultValue: "--trace" }] }))
+      .toThrow("watchtowerArgs cannot contain --trace");
+    // Left out, it stays as it is.
+    updateCustomPackageManager(engine, { configEntries: [] });
+    expect(stored()).toEqual([{ key: "watchtowerArgs", defaultValue: "--cleanup" }]);
+    updateCustomPackageManager(engine, { configEntries: [{ key: "watchtowerArgs", defaultValue: "" }] });
+    expect(stored()).toBeNull();
   });
 
   test("removes deb-get apps from APT updates and inventory", () => {

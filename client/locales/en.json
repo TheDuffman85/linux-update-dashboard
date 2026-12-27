@@ -234,6 +234,8 @@
   "components.systemForm.watchtowerIncludeStoppedDescription": "Also check and upgrade containers that are not running. They are recreated with the new image but not started.",
   "components.systemForm.watchtowerMinImageAge": "Minimum image age (hours)",
   "components.systemForm.watchtowerMinImageAgeDescription": "Updates wait until the new image is this old, counted from its build date. This also delays security fixes. Leave empty for no minimum.",
+  "components.systemForm.watchtowerArgs": "Additional Watchtower options",
+  "components.systemForm.watchtowerArgsDescription": "Added to every check and upgrade, for example --cleanup --stop-timeout 1m. Use the long form of options. They are shown in the activity, so don’t enter passwords or tokens.",
   "components.systemForm.registryCredentials": "Registry credentials",
   "components.systemForm.registryHint": "Use a username and password for each registry. If the registry accepts an access token with any username, a Secret with the token is enough. Watchtower receives these credentials on this system during checks and upgrades. Use docker.io for Docker Hub.",
   "components.systemForm.registryNeedsUsername": "Docker Hub needs a username. Select a User / Password credential with the token as the password.",

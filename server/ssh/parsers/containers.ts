@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { containerConfig, type ContainerEngine } from "../../../shared/containers";
+import { containerConfig, parseWatchtowerArgs, watchtowerArgsError, type ContainerEngine } from "../../../shared/containers";
 import type { PackageManagerConfigValue } from "../../package-manager-configs";
+import { shellQuote } from "../../utils/shell";
 import { getWatchtowerImage } from "../../watchtower-image";
 import { extractImages, imageDigest, inspectImagesCommand, shortId, type ContainerImages } from "../container-images";
 import type { PackageParser, ParsedUpdate } from "./types";
@@ -106,6 +107,11 @@ export function watchtowerCommand(
   if (selected && (!packages.length || packages.some(name => !containerName.test(name)))) {
     throw new Error("Expected one or more valid container names");
   }
+  const { watchtowerArgs = "", watchtowerIncludeStopped, watchtowerMinImageAgeHours: minAge } = containerConfig(config);
+  // Checked when saved. If a later version allows fewer options, the run fails with the reason.
+  const argsError = watchtowerArgsError(watchtowerArgs);
+  if (argsError) return `echo ${shellQuote(argsError)} >&2; exit 1`;
+  const args = parseWatchtowerArgs(watchtowerArgs).map(arg => ` ${shellQuote(arg)}`).join("");
   const patterns = packages.map(name => name.replaceAll(".", "[.]"));
   const lines: string[] = [];
   lines.push(engine === "docker"
@@ -128,10 +134,9 @@ export function watchtowerCommand(
   // Unlike -v, --mount fails if the engine cannot see the file, for example because
   // it has a private /tmp. -v would mount an empty directory and ignore the logins.
   const names = selected ? patterns.map(name => ` '${name}'`).join("") : "";
-  const { watchtowerIncludeStopped, watchtowerMinImageAgeHours: minAge } = containerConfig(config);
   // Watchtower recreates a stopped container without starting it, as --revive-stopped is not set.
   const stopped = watchtowerIncludeStopped ? " --include-stopped" : "";
-  const run = (flags: string, name = helper) => `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${stopped}${flags}${names}`;
+  const run = (flags: string, name = helper) => `${engine} run --rm --name ${name} --label com.centurylinklabs.watchtower.enable=false -v "$socket:/var/run/docker.sock" \${registry_file:+--mount "type=bind,source=$registry_file,target=/config.json,readonly"} ${getWatchtowerImage()} --run-once --porcelain json${stopped}${args}${flags}${names}`;
   if (check) {
     return [
       ...lines,

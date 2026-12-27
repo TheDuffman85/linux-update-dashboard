@@ -234,6 +234,8 @@
   "components.systemForm.watchtowerIncludeStoppedDescription": "同时检查和升级未运行的容器。它们会使用新镜像重新创建，但不会启动。",
   "components.systemForm.watchtowerMinImageAge": "镜像最短存在时间（小时）",
   "components.systemForm.watchtowerMinImageAgeDescription": "更新会等到新镜像自构建时间起达到此小时数后才提供。这也会延迟安全修复。留空表示不限制。",
+  "components.systemForm.watchtowerArgs": "其他 Watchtower 选项",
+  "components.systemForm.watchtowerArgsDescription": "添加到每次检查和升级，例如 --cleanup --stop-timeout 1m。请使用选项的长格式。这些选项会显示在活动记录中，因此请勿输入密码或令牌。",
   "components.systemForm.registryCredentials": "镜像仓库凭据",
   "components.systemForm.registryHint": "为每个仓库选择用户名和密码。如果仓库接受访问令牌搭配任意用户名，则只需一个包含令牌的密钥。Watchtower 在此系统上检查和安装更新时会收到这些凭据。Docker Hub 请使用 docker.io。",
   "components.systemForm.registryNeedsUsername": "Docker Hub 需要用户名。请选择“用户 / 密码”类型的凭据，并将令牌作为密码。",

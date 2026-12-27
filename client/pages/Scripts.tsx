@@ -55,6 +55,7 @@ import {
   toOutputRuleDrafts,
   type EditorStep,
 } from "../lib/output-rules";
+import { WATCHTOWER_ARGS_KEY } from "../../shared/containers";
 import { getOutputRuleScope } from "../../shared/output-rules";
 import { findPrivilegeEscalation } from "../../shared/privilege-escalation";
 import { BUILTIN_PACKAGE_MANAGER_LABELS, BUILTIN_PACKAGE_MANAGERS } from "../../shared/package-managers";
@@ -743,6 +744,12 @@ function translateStepBadge(label: string, t: Translate): string {
   return key ? t(key) : label;
 }
 
+function configEntryDescription(entry: CustomPackageManagerConfigEntry, t: Translate): string | undefined {
+  return entry.builtin && entry.key === WATCHTOWER_ARGS_KEY
+    ? t("components.systemForm.watchtowerArgsDescription")
+    : entry.description?.trim();
+}
+
 function translatePlaceholderDescription(placeholder: PlaceholderHelpEntry, t: Translate): string {
   const key = PLACEHOLDER_DESCRIPTION_KEYS[placeholder.name];
   return key ? t(key) : placeholder.description;
@@ -1132,7 +1139,7 @@ export function ScriptEditor({
       : {
           id: `config.${entry.key}`,
           token: `{{config.${entry.key}}}`,
-          description: entry.description?.trim()
+          description: configEntryDescription(entry, t)
             || (entry.defaultValue
               ? t("pages.scripts.defaultValueInline", { value: entry.defaultValue })
               : t("pages.scripts.customConfigValue")),
@@ -1981,8 +1988,9 @@ export function PackageManagerEditor({
                   <input
                     value={entry.key}
                     onChange={(e) => updateConfigEntry(index, { key: e.target.value })}
-                    className={inputClass}
+                    className={`${inputClass} disabled:opacity-60`}
                     placeholder="channel"
+                    disabled={entry.builtin}
                   />
                 </div>
                 {entry.secret ? (
@@ -2002,64 +2010,69 @@ export function PackageManagerEditor({
                       value={entry.defaultValue}
                       onChange={(e) => updateConfigEntry(index, { defaultValue: e.target.value })}
                       className={inputClass}
-                      placeholder="stable"
+                      placeholder={entry.builtin ? undefined : "stable"}
                     />
                   </div>
                 )}
                 <div>
                   <label className={labelClass}>{t("pages.scripts.description")}</label>
                   <input
-                    value={entry.description ?? ""}
+                    value={(entry.builtin ? configEntryDescription(entry, t) : entry.description) ?? ""}
                     onChange={(e) => updateConfigEntry(index, { description: e.target.value })}
-                    className={inputClass}
+                    className={`${inputClass} disabled:opacity-60`}
+                    disabled={entry.builtin}
                     placeholder={t("pages.scripts.optional")}
                   />
                 </div>
-                <div className="flex items-end">
-                  <button
-                    type="button"
-                    onClick={() => removeConfigEntry(index)}
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20"
-                    title={t("pages.scripts.removeConfigEntry")}
-                    aria-label={t("pages.scripts.removeConfigEntry")}
-                  >
-                    -
-                  </button>
-                </div>
-                <div className="flex flex-col gap-2 text-sm md:col-span-4 sm:flex-row sm:flex-wrap sm:gap-x-6">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={entry.secret === true}
-                      onChange={(e) => updateConfigEntry(index, e.target.checked
-                        ? {
-                            secret: true,
-                            defaultValue: "",
-                            envVar: entry.envVar || suggestSecretEnvVar(entry.key),
-                            sudoEnvKeep: entry.sudoEnvKeep ?? false,
-                          }
-                        : { secret: undefined, envVar: undefined, sudoEnvKeep: undefined })}
-                      className="rounded"
-                    />
-                    <span>{t("pages.scripts.secretEntry")}</span>
-                  </label>
-                  {entry.secret && (
+                {!entry.builtin && (
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => removeConfigEntry(index)}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20"
+                      title={t("pages.scripts.removeConfigEntry")}
+                      aria-label={t("pages.scripts.removeConfigEntry")}
+                    >
+                      -
+                    </button>
+                  </div>
+                )}
+                {!entry.builtin && (
+                  <div className="flex flex-col gap-2 text-sm md:col-span-4 sm:flex-row sm:flex-wrap sm:gap-x-6">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={entry.sudoEnvKeep === true}
-                        onChange={(e) => updateConfigEntry(index, { sudoEnvKeep: e.target.checked })}
+                        checked={entry.secret === true}
+                        onChange={(e) => updateConfigEntry(index, e.target.checked
+                          ? {
+                              secret: true,
+                              defaultValue: "",
+                              envVar: entry.envVar || suggestSecretEnvVar(entry.key),
+                              sudoEnvKeep: entry.sudoEnvKeep ?? false,
+                            }
+                          : { secret: undefined, envVar: undefined, sudoEnvKeep: undefined })}
                         className="rounded"
                       />
-                      <span>{t("pages.scripts.secretSudoEnvKeep")}</span>
+                      <span>{t("pages.scripts.secretEntry")}</span>
                     </label>
-                  )}
-                  {entry.secret && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 sm:basis-full">
-                      {t("pages.scripts.secretEntryHint")}
-                    </p>
-                  )}
-                </div>
+                    {entry.secret && (
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={entry.sudoEnvKeep === true}
+                          onChange={(e) => updateConfigEntry(index, { sudoEnvKeep: e.target.checked })}
+                          className="rounded"
+                        />
+                        <span>{t("pages.scripts.secretSudoEnvKeep")}</span>
+                      </label>
+                    )}
+                    {entry.secret && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 sm:basis-full">
+                        {t("pages.scripts.secretEntryHint")}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -2578,9 +2591,9 @@ export default function Scripts() {
       name: existing.name,
       label: existing.label,
       parserConfig: existing.parserConfig ? { ...existing.parserConfig } : null,
-      // Entries shipped with a built-in manager are fixed; only user entries are editable.
+      // Of the entries shipped with a built-in manager, only the default of a non-secret one is editable.
       configEntries: (existing.configEntries ?? [])
-        .filter((entry) => !entry.builtin)
+        .filter((entry) => !entry.builtin || !entry.secret)
         .map((entry) => ({ ...entry })),
       builtin: existing.builtin,
     });

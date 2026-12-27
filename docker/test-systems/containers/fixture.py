@@ -123,6 +123,9 @@ def main(engine, args):
         if targets[:1] == ["--include-stopped"]:
             names = CONTAINERS
             targets = targets[1:]
+        if targets and targets[0].startswith("--disable-containers="):
+            excluded = targets.pop(0).split("=", 1)[1].split(",")
+            names = [name for name in names if name not in excluded]
         monitor = targets[:1] == ["--monitor-only"]
         # Watchtower indents its report, and the upgrade command relies on that.
         print(json.dumps(report(not monitor, targets[1:] if monitor else targets, names), indent=2))

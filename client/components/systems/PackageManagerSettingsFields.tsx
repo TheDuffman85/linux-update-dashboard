@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CredentialForm } from "../credentials/CredentialForm";
 import { Modal } from "../Modal";
 import { RegistryCredentials, registryCredentialKinds } from "./RegistryCredentials";
@@ -9,12 +10,13 @@ import {
   getOwnConfigValue,
   SUPPORTED_PACKAGE_MANAGER_CONFIGS,
   type CustomPackageManagerConfig,
+  type CustomPackageManagerConfigEntry,
   type PackageManagerConfigs,
 } from "../../lib/package-manager-configs";
 import type { CustomPackageManagerDefinition } from "../../lib/scripts";
 import { useSettingsResponse } from "../../lib/settings";
 import { useI18n } from "../../lib/i18n";
-import { isContainerEngine, MAX_IMAGE_AGE_HOURS } from "../../../shared/containers";
+import { isContainerEngine, MAX_IMAGE_AGE_HOURS, WATCHTOWER_ARGS_KEY } from "../../../shared/containers";
 import { usesPinnedUpdates } from "../../../shared/pinned-updates";
 
 /** Whether there is anything to set for a manager besides turning it on or off. */
@@ -27,6 +29,64 @@ const inputClass =
   "w-full px-3 py-2 rounded-lg border border-border bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm";
 const labelClass =
   "block text-xs font-medium uppercase tracking-wide text-slate-500 mb-1";
+
+/** A config entry a system can set a value of its own for. */
+function ConfigEntryInput({
+  manager,
+  draft,
+  entry,
+  label,
+  name,
+  description,
+  placeholder,
+}: {
+  manager: string;
+  draft: PackageManagerDraft;
+  entry: CustomPackageManagerConfigEntry;
+  label: ReactNode;
+  name: string;
+  description?: string;
+  placeholder?: string;
+}) {
+  const { t } = useI18n();
+  const value = draft.configs[manager];
+  const config = value && typeof value === "object" && !Array.isArray(value) ? value as CustomPackageManagerConfig : {};
+  const own = getOwnConfigValue(config, manager, entry.key);
+  const overridesDefault = own !== undefined && own !== entry.defaultValue;
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3">
+        {label}
+        {overridesDefault && (
+          <button
+            type="button"
+            onClick={() => draft.resetCustomConfigValue(manager, entry.key)}
+            className="mb-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
+          >
+            {t("components.systemPackageManagers.resetToDefault")}
+          </button>
+        )}
+      </div>
+      <input
+        value={own ?? entry.defaultValue}
+        onChange={(e) => draft.setCustomConfigValue(manager, entry.key, e.target.value)}
+        className={inputClass}
+        aria-label={name}
+        placeholder={placeholder}
+      />
+      {description && (
+        <p className="mt-1 text-xs text-slate-400">
+          {description}
+        </p>
+      )}
+      <p className="mt-1 text-xs text-slate-400">
+        {overridesDefault
+          ? t("components.systemPackageManagers.ownValue", { value: entry.defaultValue || "—" })
+          : t("components.systemPackageManagers.followsDefault")}
+      </p>
+    </div>
+  );
+}
 
 /** The settings of one package manager on a system, without its on/off control. */
 export function PackageManagerSettingsFields({
@@ -43,7 +103,9 @@ export function PackageManagerSettingsFields({
   const { data: allCredentials } = useCredentials();
   const secretCredentials = allCredentials?.filter((credential) => credential.kind === "secret") || [];
   const { configs: pkgManagerConfigs, setManagerConfig } = draft;
-  const customConfigEntries = definition?.configEntries ?? [];
+  const allConfigEntries = definition?.configEntries ?? [];
+  const watchtowerArgs = isContainerEngine(manager) && allConfigEntries.find((entry) => entry.key === WATCHTOWER_ARGS_KEY);
+  const customConfigEntries = allConfigEntries.filter((entry) => entry !== watchtowerArgs);
   const usesWatchtower = isContainerEngine(manager) && pkgManagerConfigs[manager]?.watchtowerEnabled === true;
   const registries = isContainerEngine(manager) ? draft.registriesOf(manager) : [];
 
@@ -84,27 +146,6 @@ export function PackageManagerSettingsFields({
             )}
           </div>
           {usesWatchtower && (
-            <label className="ms-6 flex items-start gap-3 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={pkgManagerConfigs[manager]?.watchtowerIncludeStopped === true}
-                onChange={event => setManagerConfig(manager, {
-                  ...pkgManagerConfigs[manager],
-                  watchtowerIncludeStopped: event.target.checked,
-                })}
-                className="rounded mt-0.5"
-              />
-              <span className="min-w-0">
-                <span className="block text-slate-700 dark:text-slate-200">
-                  {t("components.systemForm.watchtowerIncludeStopped")}
-                </span>
-                <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  {t("components.systemForm.watchtowerIncludeStoppedDescription")}
-                </span>
-              </span>
-            </label>
-          )}
-          {usesWatchtower && (
             <label className="ms-6 block">
               <span className="block text-sm text-slate-700 dark:text-slate-200">
                 {t("components.systemForm.watchtowerMinImageAge")}
@@ -126,6 +167,44 @@ export function PackageManagerSettingsFields({
                 {t("components.systemForm.watchtowerMinImageAgeDescription")}
               </span>
             </label>
+          )}
+          {usesWatchtower && (
+            <label className="ms-6 flex items-start gap-3 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pkgManagerConfigs[manager]?.watchtowerIncludeStopped === true}
+                onChange={event => setManagerConfig(manager, {
+                  ...pkgManagerConfigs[manager],
+                  watchtowerIncludeStopped: event.target.checked,
+                })}
+                className="rounded mt-0.5"
+              />
+              <span className="min-w-0">
+                <span className="block text-slate-700 dark:text-slate-200">
+                  {t("components.systemForm.watchtowerIncludeStopped")}
+                </span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t("components.systemForm.watchtowerIncludeStoppedDescription")}
+                </span>
+              </span>
+            </label>
+          )}
+          {usesWatchtower && watchtowerArgs && (
+            <div className="ms-6">
+              <ConfigEntryInput
+                manager={manager}
+                draft={draft}
+                entry={watchtowerArgs}
+                label={(
+                  <span className="block text-sm text-slate-700 dark:text-slate-200">
+                    {t("components.systemForm.watchtowerArgs")}
+                  </span>
+                )}
+                name={t("components.systemForm.watchtowerArgs")}
+                description={t("components.systemForm.watchtowerArgsDescription")}
+                placeholder="--cleanup --stop-timeout 1m"
+              />
+            </div>
           )}
           {(usesWatchtower || registries.length > 0) && (
             <RegistryCredentials
@@ -410,9 +489,6 @@ export function PackageManagerSettingsFields({
       {customConfigEntries.length > 0 && (
         <div className="space-y-3">
           {customConfigEntries.map((entry) => {
-            const config = pkgManagerConfigs[manager] && typeof pkgManagerConfigs[manager] === "object" && !Array.isArray(pkgManagerConfigs[manager])
-              ? pkgManagerConfigs[manager] as CustomPackageManagerConfig
-              : {};
             if (entry.secret) {
               const refKey = getLegacyCustomConfigKey(manager, entry.key);
               const selectedSecretId = draft.secretRefs[manager]?.[refKey] ?? 0;
@@ -462,39 +538,16 @@ export function PackageManagerSettingsFields({
                 </div>
               );
             }
-            const own = getOwnConfigValue(config, manager, entry.key);
-            const overridesDefault = own !== undefined && own !== entry.defaultValue;
             return (
-              <div key={entry.key}>
-                <div className="flex items-baseline justify-between gap-3">
-                  <label className={labelClass}>{entry.key}</label>
-                  {overridesDefault && (
-                    <button
-                      type="button"
-                      onClick={() => draft.resetCustomConfigValue(manager, entry.key)}
-                      className="mb-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
-                    >
-                      {t("components.systemPackageManagers.resetToDefault")}
-                    </button>
-                  )}
-                </div>
-                <input
-                  value={own ?? entry.defaultValue}
-                  onChange={(e) => draft.setCustomConfigValue(manager, entry.key, e.target.value)}
-                  className={inputClass}
-                  aria-label={entry.key}
-                />
-                {entry.description && (
-                  <p className="mt-1 text-xs text-slate-400">
-                    {entry.description}
-                  </p>
-                )}
-                <p className="mt-1 text-xs text-slate-400">
-                  {overridesDefault
-                    ? t("components.systemPackageManagers.ownValue", { value: entry.defaultValue || "—" })
-                    : t("components.systemPackageManagers.followsDefault")}
-                </p>
-              </div>
+              <ConfigEntryInput
+                key={entry.key}
+                manager={manager}
+                draft={draft}
+                entry={entry}
+                label={<label className={labelClass}>{entry.key}</label>}
+                name={entry.key}
+                description={entry.description}
+              />
             );
           })}
         </div>
