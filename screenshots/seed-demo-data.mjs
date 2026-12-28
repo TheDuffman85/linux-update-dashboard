@@ -119,7 +119,7 @@ const insertSystem = db.prepare(`
     uptime, uptime_seconds, arch, cpu_cores, memory, disk, boot_id,
     exclude_from_upgrade_all, dashboard_group_id, dashboard_order, hidden,
     needs_reboot, system_info_updated_at, is_reachable, last_seen_at,
-    created_at, updated_at
+    pkg_manager_checks, created_at, updated_at
   ) VALUES (
     @id, @sortOrder, @name, @hostname, 22, @credentialId, @authType, @username,
     @hostKeyVerificationEnabled, @trustedHostKey, @trustedHostKeyAlgorithm,
@@ -129,7 +129,7 @@ const insertSystem = db.prepare(`
     @uptime, @uptimeSeconds, @arch, @cpuCores, @memory, @disk, @bootId,
     @excludeFromUpgradeAll, @dashboardGroupId, @dashboardOrder, @hidden,
     @needsReboot, @systemInfoUpdatedAt, @isReachable, @lastSeenAt,
-    @createdAt, @updatedAt
+    @pkgManagerChecks, @createdAt, @updatedAt
   )
 `);
 
@@ -296,7 +296,14 @@ const baseSystem = {
     isReachable: 1,
     lastSeenAt: recent,
   },
-].forEach((system) => insertSystem.run({ ...baseSystem, ...system }));
+].forEach((system) => insertSystem.run({
+  ...baseSystem,
+  // Without these, the dashboard shows no check times and counts the systems as unchecked.
+  pkgManagerChecks: JSON.stringify(Object.fromEntries(
+    JSON.parse(system.detectedPkgManagers).map((name) => [name, { checkedAt: system.lastSeenAt }]),
+  )),
+  ...system,
+}));
 
 db.prepare(`
   INSERT INTO custom_links (id, sort_order, name, url, description, is_default)
@@ -473,7 +480,7 @@ insertSchedule.run({
 });
 
 db.prepare("INSERT INTO mqtt_brokers (id, url, username, encrypted_password, client_id) VALUES (?, ?, ?, ?, ?)")
-  .run(1, "mqtt://homeassistant.local:1883", "ludash", encryptSecret("demo-password"), "ludash");
+  .run(1, "mqtt://mqtt.example.lan:1883", "ludash", encryptSecret("demo-password"), "ludash");
 db.prepare(`
   INSERT INTO home_assistant_devices (
     id, broker_id, name, discovery_prefix, base_topic, system_ids, commands_enabled, payload_install
