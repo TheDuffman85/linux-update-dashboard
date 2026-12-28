@@ -40,7 +40,7 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 </p>
 <p>
   <a href="screenshots/2.png"><img src="screenshots/2.png" alt="System Detail" width="48%"></a>
-  <a href="screenshots/4.png"><img src="screenshots/4.png" alt="Edit System" width="48%"></a>
+  <a href="screenshots/4.png"><img src="screenshots/4.png" alt="Edit System form with tabs for the connection, package managers, scripts, custom links, and options" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/13.png"><img src="screenshots/13.png" alt="Sudoers Setup showing a template with unresolved command paths" width="48%"></a>
@@ -342,7 +342,7 @@ ssh://{{username}}@{{hostname}}:{{port}}
 Values are URL-encoded, so a system's name cannot add to or change the URL around it. An IPv6 hostname in the host part of the URL is put in brackets, as in `https://[fd00::1]/`. The URL must start with a scheme such as `https://` or `ssh://`; `javascript:`, `data:`, `vbscript:`, `file:`, and `blob:` links are refused.
 
 - To offer a link **on every system**, star it on the **Custom links** page. This includes systems you add later.
-- To choose links **for one system**, edit the system and tick them in the **Custom links** tab. You can also do this while adding a system. Starred links always apply to every system.
+- To choose links **for one system**, edit the system and switch them on in the **Custom links** tab. You can also do this while adding a system. Starred links always apply to every system.
 
 Open a system's links with the links button next to **Edit** on the system page or next to the activity shortcut on the dashboard. The button appears only when the system has links. Each link opens in a new tab.
 
