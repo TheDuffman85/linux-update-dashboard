@@ -1,6 +1,7 @@
 import { makeNotificationPayload } from "../helpers/notification-payload";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { __testing as requestSecurityTesting, rememberTrustedPublicOrigin } from "../../server/request-security";
+import * as i18n from "../../server/services/i18n";
 import { buildNtfyActionHeader, ntfyProvider, sanitizeNtfyActionLabel } from "../../server/services/notifications/ntfy";
 
 describe("ntfy provider validation", () => {
@@ -72,11 +73,18 @@ describe("ntfy provider validation", () => {
   });
 });
 
+/** Reads a header the way ntfy does. */
+function decodeHeader(value: string | null): string {
+  expect(value).toMatch(/^[\x20-\x7e]*$/);
+  return value!.replace(/=\?UTF-8\?B\?([^?]*)\?=/g, (_match, encoded) => Buffer.from(encoded, "base64").toString("utf8"));
+}
+
 describe("ntfy provider sending", () => {
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
     requestSecurityTesting.resetKnownPublicOrigin();
   });
 
@@ -131,7 +139,7 @@ describe("ntfy provider sending", () => {
     expect(headers.get("Tags")).toBe("package");
   });
 
-  test("sanitizes non-ascii title text for HTTP headers", async () => {
+  test("removes status emojis from the title", async () => {
     let requestHeaders: Headers | undefined;
     globalThis.fetch = (async (_input, init) => {
       requestHeaders = init?.headers as Headers;
@@ -155,9 +163,38 @@ describe("ntfy provider sending", () => {
     expect(new Headers(requestHeaders).get("Title")).toBe("2 updates available (1 kept back)");
   });
 
-  test("sanitizes translated action labels for the ntfy Actions header", () => {
+  test.each([
+    ["⚠️ 9 Updates verfügbar (2 sicherheitsrelevant, 1 zurückgehalten)", "9 Updates verfügbar (2 sicherheitsrelevant, 1 zurückgehalten)"],
+    ["Доступно 9 обновлений", "Доступно 9 обновлений"],
+    ["9 个可用更新", "9 个可用更新"],
+    ["Größe\r\nPriority: urgent", "Größe Priority: urgent"],
+  ])("keeps the characters of the title %j", async (title, expected) => {
+    let requestHeaders: Headers | undefined;
+    globalThis.fetch = (async (_input, init) => {
+      requestHeaders = init?.headers as Headers;
+      return new Response("", { status: 200 });
+    }) as typeof fetch;
+
+    const result = await ntfyProvider.send(
+      makeNotificationPayload({ title, body: "hello", priority: "default" }),
+      { ntfyUrl: "https://ntfy.sh", ntfyTopic: "updates", ntfyPriorityOverride: "auto" }
+    );
+
+    expect(result.success).toBe(true);
+    expect(decodeHeader(new Headers(requestHeaders).get("Title"))).toBe(expected);
+  });
+
+  test("keeps the characters of translated action labels", () => {
+    vi.spyOn(i18n, "getServerTranslator").mockReturnValue((() => "LUD öffnen, jetzt") as any);
+    const header = buildNtfyActionHeader(makeNotificationPayload({ title: "Updates", body: "hello" }));
+    expect(decodeHeader(header)).toMatch(/^view, LUD öffnen jetzt, https?:\/\/\S+$/);
+    // Servers before ntfy 2.6.2 do not decode this header, but must still find its parts.
+    expect(header).toMatch(/^view, =\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=, https?:\/\/\S+$/);
+  });
+
+  test("sanitizes action labels for the ntfy Actions header", () => {
     expect(sanitizeNtfyActionLabel("Linux Update Dashboard öffnen, jetzt")).toBe(
-      "Linux Update Dashboard offnen jetzt"
+      "Linux Update Dashboard öffnen jetzt"
     );
 
     const header = buildNtfyActionHeader({
