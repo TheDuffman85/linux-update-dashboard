@@ -87,3 +87,12 @@ describe("validateNotificationFormAction", () => {
     ).toBeNull();
   });
 });
+
+test("WxPusher accepts one SPT or an existing masked value", () => {
+  const check = (wxpusherSpt: string) => validateNotificationFormAction("wxpusher", { wxpusherSpt });
+  expect(check("SPT_fixture")).toBeNull();
+  expect(check("(stored)")).toBeNull();
+  expect(check(" ")).toBeTruthy();
+  expect(check("SPT_a;SPT_b")).toBeTruthy();
+  expect(check("AT_fixture")).toBeTruthy();
+});

@@ -74,6 +74,14 @@ export function validateNotificationFormAction(
     return null;
   }
 
+  if (type === "wxpusher") {
+    const spt = typeof config.wxpusherSpt === "string" ? config.wxpusherSpt.trim() : "";
+    if (spt !== "(stored)" && !/^SPT_[A-Za-z0-9_-]+$/.test(spt)) {
+      return "Enter one WxPusher SPT starting with SPT_";
+    }
+    return null;
+  }
+
   if (type === "ntfy") {
     const ntfyUrl = typeof config.ntfyUrl === "string" ? config.ntfyUrl : "";
     const ntfyUrlRequiredError = validateRequiredText(ntfyUrl, "ntfy URL");

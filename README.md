@@ -23,7 +23,7 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 - Check for updates across APT, DNF, YUM, Pacman, APK, pkg, Flatpak, Snap, deb-get, Docker, Podman, and [custom package managers](#supported-package-managers). See security updates, installed packages, reboot requirements, and [distribution support](#distribution-lifecycle-warnings).
 - Group systems, filter by status, and [roll out upgrades in priority order](#dashboard-groups-and-upgrade-priorities). Choose individual packages or monitor [read-only systems](#read-only-systems).
 - Review [repository changes](#repository-sources), [restart affected services](#service-restarts), and follow live command output and activity history.
-- [Schedule maintenance](#scheduling-and-upgrade-priorities), run [custom scripts](#script-customization-and-sudoers), and send [notifications](#notifications) via email, Gotify, MQTT, ntfy, Telegram, or webhooks.
+- [Schedule maintenance](#scheduling-and-upgrade-priorities), run [custom scripts](#script-customization-and-sudoers), and send [notifications](#notifications) via email, Gotify, MQTT, ntfy, Telegram, WxPusher, or webhooks.
 - Reuse encrypted SSH credentials, verify host keys, and connect through ProxyJump. Manage [access](#authentication-and-api) with local accounts, TOTP, passkeys, OpenID Connect, and API tokens.
 - Choose from ten languages, customize the branding, colors, and font, and add [links to your other tools](#custom-links).
 
@@ -563,7 +563,7 @@ Create a five-field cron schedule under **Schedules**. Times use the process tim
 
 There are two places to set up other services:
 
-- **Notifications** decides which messages are sent, when, and to whom. Email, Gotify, ntfy, and webhooks only receive messages, so everything about them is there.
+- **Notifications** decides which messages are sent, when, and to whom. Email, Gotify, ntfy, WxPusher, and webhooks only receive messages, so everything about them is there.
 - **Settings > Integrations** has the connections that can also control the dashboard: the Telegram bot and MQTT. There is one of each. Notifications to them only choose a chat or a topic. The switch of each one turns all of it off and on again: while it is off, its notifications are not sent and it takes no commands, but everything stays set up. Updates that are still available are reported after you turn it on again; other events from that time are not.
 
 Notification channels are configured from the **Notifications** page. Each channel can choose event types (`updates`, `unreachable`, `appUpdates`, and `rebootRequired`), system scope, immediate or scheduled delivery, and provider-specific settings. `rebootRequired` fires when a refresh first detects a pending reboot and includes the triggering packages when the host provides `/run/reboot-required.pkgs`; it can also be included in scheduled digests. New channels default to `updates` and `appUpdates`. Secrets such as SMTP passwords, app tokens, webhook credentials, and sensitive headers are encrypted at rest.
@@ -576,6 +576,7 @@ Notification channels are configured from the **Notifications** page. Each chann
 | `ntfy` | lightweight push topics | Topic delivery with optional bearer token. |
 | `Telegram` | chat alerts and optional [commands](#commands) | One bot for all notifications, set up under **Settings > Integrations**. Private chats only. |
 | `Webhook` | custom integrations, chat ops, n8n, Node-RED, Discord | POST/PUT/PATCH, templates, query params, headers, auth, retries, timeout, and Discord preset. |
+| `WxPusher` | personal push alerts | Generate a Simple Push Token (SPT) in WxPusher and enter it in **Notifications**. Each channel stores one encrypted token. Messages contain only the dashboard name and event categories. Check the dashboard for system and package details. |
 
 For email channels, set **Email subject prefix** to a label such as `[LINUX-UPDATE]` to prepend it to every subject, including test emails and scheduled digests. Leave it blank to keep the original subjects.
 

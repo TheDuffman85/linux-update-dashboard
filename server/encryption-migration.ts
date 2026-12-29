@@ -133,6 +133,9 @@ function rewriteNotificationConfig(
     case "webhook":
       changed = rewriteWebhookSecrets(config, rewrite);
       break;
+    case "wxpusher":
+      changed = rewriteFlatFields(config, ["wxpusherSpt"], rewrite);
+      break;
     default:
       break;
   }
