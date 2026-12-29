@@ -34,28 +34,36 @@ function resolvePriority(
   return payloadPriority || "default";
 }
 
-function sanitizeHeaderValue(value: string): string {
+function sanitizeHeaderText(value: string): string {
   return value
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
     .replaceAll("⏸️ ", "")
     .replaceAll("⚠️ ", "")
-    .replace(/[^\t\x20-\x7e]/g, "")
-    .replace(/\s+/g, " ")
+    .replace(/[\s\x00-\x1f\x7f-\x9f]+/g, " ")
     .trim();
 }
 
-export function sanitizeNtfyActionLabel(value: string): string {
-  return sanitizeHeaderValue(value)
-    .replace(/[,;]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    || "Open";
+/**
+ * HTTP headers only carry ASCII reliably, so ntfy decodes other text from
+ * RFC 2047 (any header since ntfy 2.6.2, the title since 2.4.0).
+ */
+function encodeHeaderValue(value: string): string {
+  return /^[\x20-\x7e]*$/.test(value)
+    ? value
+    : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
+/** Commas and semicolons separate the parts of an action, so a label cannot contain them. */
+export function sanitizeNtfyActionLabel(value: string): string {
+  return sanitizeHeaderText(value.replace(/[,;]/g, " ")) || "Open";
+}
+
+/**
+ * Only the label is encoded. A server too old to decode it then shows the
+ * encoded label, but could not parse an encoded action and would reject the message.
+ */
 export function buildNtfyActionHeader(payload: NotificationPayload): string {
   const label = sanitizeNtfyActionLabel(resolveNotificationLinkLabel(payload));
-  return `view, ${label}, ${resolveNotificationLinkUrl(payload)}`;
+  return `view, ${encodeHeaderValue(label)}, ${resolveNotificationLinkUrl(payload)}`;
 }
 
 export const ntfyProvider = createFlatProvider({
@@ -100,7 +108,7 @@ export const ntfyProvider = createFlatProvider({
     const url = `${baseUrl}/${encodeURIComponent(config.ntfyTopic)}`;
 
     const headers: Record<string, string> = {
-      "Title": sanitizeHeaderValue(payload.title),
+      "Title": encodeHeaderValue(sanitizeHeaderText(payload.title)),
       "Priority": resolvePriority(payload.priority, config.ntfyPriorityOverride),
       "Click": resolveNotificationLinkUrl(payload),
       "Actions": buildNtfyActionHeader(payload),

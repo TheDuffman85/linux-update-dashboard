@@ -24,6 +24,7 @@ import {
 import type { ApprovedHostKeyInput } from "../services/system-connection-validation";
 import type { SecretInput } from "./secret-input";
 import { encodeForPrintf, shellQuote } from "../utils/shell";
+import { Utf8StreamDecoder } from "../utils/utf8-stream";
 
 const { Client: SshClient, utils } = ssh2;
 
@@ -392,6 +393,19 @@ export class ConnectionSettingsChangedError extends Error {
   }
 }
 
+/** The end of a persistent command's output that is not shown until the command's result was read. */
+interface HeldBackOutput {
+  /** What may be the start of a secret. Counted as read, so it is carried over on a reconnect. */
+  pending: string;
+  /**
+   * Stands for the bytes of a cut-off character. They do not count as read, so
+   * a reconnect reads the character again from its first byte.
+   */
+  cutOff: string;
+}
+
+const NOTHING_HELD_BACK: HeldBackOutput = { pending: "", cutOff: "" };
+
 export class SSHConnectionManager {
   private maxConcurrent: number;
   private currentConnections = 0;
@@ -406,7 +420,7 @@ export class SSHConnectionManager {
    * start of a secret that the redactor still held when monitoring was lost;
    * the resumed monitor continues from it, so neither half is shown unmasked.
    */
-  private persistentOutput = new WeakMap<PersistentCommandInfo, { bytes: number; text: string; pending?: string }>();
+  private persistentOutput = new WeakMap<PersistentCommandInfo, { bytes: number; text: string } & HeldBackOutput>();
 
   constructor(
     maxConcurrent: number,
@@ -965,6 +979,8 @@ export class SSHConnectionManager {
     const wrappedCommand = wrapRemoteCommand(command);
     const stdoutRedactor = secretInput?.createRedactor() ?? null;
     const stderrRedactor = secretInput?.createRedactor() ?? null;
+    const stdoutDecoder = new Utf8StreamDecoder();
+    const stderrDecoder = new Utf8StreamDecoder();
 
     return new Promise<CommandResult>((resolve) => {
       let settled = false;
@@ -983,9 +999,15 @@ export class SSHConnectionManager {
         conn.removeListener("end", onConnectionEnd);
       };
 
-      const flushRedactors = () => {
-        const restOut = stdoutRedactor?.flush() ?? "";
-        const restErr = stderrRedactor?.flush() ?? "";
+      const flushOutput = () => {
+        const rawOut = stdoutDecoder.flush();
+        const rawErr = stderrDecoder.flush();
+        if (keepRawOutput) {
+          rawStdout += rawOut;
+          rawStderr += rawErr;
+        }
+        const restOut = stdoutRedactor ? stdoutRedactor.push(rawOut) + stdoutRedactor.flush() : rawOut;
+        const restErr = stderrRedactor ? stderrRedactor.push(rawErr) + stderrRedactor.flush() : rawErr;
         stdout += restOut;
         stderr += restErr;
         return { restOut, restErr };
@@ -999,7 +1021,7 @@ export class SSHConnectionManager {
       };
 
       const onConnectionError = (err: SSHConnectionError) => {
-        flushRedactors();
+        flushOutput();
         settle({
           stdout,
           stderr: appendConnectionError(stderr, getSSHErrorMessage(err)),
@@ -1008,7 +1030,7 @@ export class SSHConnectionManager {
       };
 
       const onConnectionClose = () => {
-        flushRedactors();
+        flushOutput();
         settle({
           stdout,
           stderr: appendConnectionError(stderr, "SSH connection closed"),
@@ -1017,7 +1039,7 @@ export class SSHConnectionManager {
       };
 
       const onConnectionEnd = () => {
-        flushRedactors();
+        flushOutput();
         settle({
           stdout,
           stderr: appendConnectionError(stderr, "SSH connection ended"),
@@ -1033,7 +1055,7 @@ export class SSHConnectionManager {
             stream?.end();
           } catch {}
         }
-        flushRedactors();
+        flushOutput();
         settle({
           stdout,
           stderr: appendConnectionError(stderr, "Operation cancelled"),
@@ -1075,14 +1097,14 @@ export class SSHConnectionManager {
           return;
         }
         stream.on("data", (data: Buffer) => {
-          const raw = data.toString();
+          const raw = stdoutDecoder.push(data);
           if (keepRawOutput) rawStdout += raw;
           const text = stdoutRedactor ? stdoutRedactor.push(raw) : raw;
           stdout += text;
           if (text) onData?.(text, "stdout");
         });
         stream.stderr.on("data", (data: Buffer) => {
-          const raw = data.toString();
+          const raw = stderrDecoder.push(data);
           if (keepRawOutput) rawStderr += raw;
           const text = stderrRedactor ? stderrRedactor.push(raw) : raw;
           stderr += text;
@@ -1090,7 +1112,7 @@ export class SSHConnectionManager {
         });
         stream.on("close", (code: number | null) => {
           if (!settled) {
-            const { restOut, restErr } = flushRedactors();
+            const { restOut, restErr } = flushOutput();
             if (restOut) onData?.(restOut, "stdout");
             if (restErr) onData?.(restErr, "stderr");
           }
@@ -1218,6 +1240,7 @@ export class SSHConnectionManager {
       bytes: tailResult.bytesRead,
       text: tailResult.stdout,
       pending: tailResult.pending,
+      cutOff: tailResult.cutOff,
     });
 
     if (tailResult.cancelled) {
@@ -1255,23 +1278,25 @@ export class SSHConnectionManager {
     ).catch(() => {});
 
     return {
-      stdout: tailResult.stdout + this.releasePending(tailResult.pending, onData),
+      stdout: tailResult.stdout + this.releaseHeldBack(tailResult, secretInput, onData),
       stderr: "",
       exitCode,
     };
   }
 
   /**
-   * Shows what the redactor held back, once the command has ended and its
-   * result was read: it is the end of the output, not the start of a secret
+   * Shows what was held back, once the command has ended and its result was
+   * read: it is the end of the output, not the start of a secret or character
    * that a later read could complete.
    */
-  private releasePending(
-    pending: string,
+  private releaseHeldBack(
+    { pending, cutOff }: HeldBackOutput,
+    secretInput: SecretInput | null,
     onData: ((chunk: string, stream: "stdout" | "stderr") => void) | undefined,
   ): string {
-    if (pending) onData?.(pending, "stdout");
-    return pending;
+    const rest = secretInput ? secretInput.redact(pending + cutOff) : pending + cutOff;
+    if (rest) onData?.(rest, "stdout");
+    return rest;
   }
 
   /**
@@ -1385,18 +1410,20 @@ export class SSHConnectionManager {
     outputOffset = 0,
     secretInput: SecretInput | null = null,
     /** What the monitor before this one held back, when its command's result was not read. */
-    carriedPending = "",
-  ): Promise<{ stdout: string; bytesRead: number; monitoringLost: boolean; cancelled: boolean; pending: string }> {
+    carried: HeldBackOutput = NOTHING_HELD_BACK,
+  ): Promise<{ stdout: string; bytesRead: number; monitoringLost: boolean; cancelled: boolean } & HeldBackOutput> {
     const redactor = secretInput?.createRedactor() ?? null;
     const stderrRedactor = secretInput?.createRedactor() ?? null;
+    const stdoutDecoder = new Utf8StreamDecoder();
+    const stderrDecoder = new Utf8StreamDecoder();
     return new Promise((resolve) => {
       let resolved = false;
       let stream: ClientChannel | null = null;
       let stdout = "";
-      let bytesRead = 0;
+      let bytesReceived = 0;
       // The start of a secret, so the redactor normally holds all of it back.
-      if (carriedPending) {
-        const lead = redactor ? redactor.push(carriedPending) : carriedPending;
+      if (carried.pending) {
+        const lead = redactor ? redactor.push(carried.pending) : carried.pending;
         if (lead) {
           stdout += lead;
           onData?.(lead, "stdout");
@@ -1410,12 +1437,16 @@ export class SSHConnectionManager {
         // and the monitor that continues needs this to mask it whole.
         const pending = redactor?.flush() ?? "";
         const resultStdout = discardOutput ? "" : stdout;
+        const bytesRead = bytesReceived - stdoutDecoder.heldBytes;
+        // Without new output, such as when the log is gone, the end is still
+        // the one the monitor before this one saw.
+        const cutOff = bytesReceived > 0 ? stdoutDecoder.flush() : carried.cutOff;
         resolved = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
         conn.removeListener("error", onConnError);
         conn.removeListener("close", onConnClose);
-        resolve({ stdout: resultStdout, bytesRead, monitoringLost: lost, cancelled, pending });
+        resolve({ stdout: resultStdout, bytesRead, monitoringLost: lost, cancelled, pending, cutOff });
       };
 
       const timer = setTimeout(() => {
@@ -1459,15 +1490,15 @@ export class SSHConnectionManager {
         }
         stream.on("data", (data: Buffer) => {
           if (resolved) return;
-          bytesRead += data.length;
-          const raw = data.toString();
+          bytesReceived += data.length;
+          const raw = stdoutDecoder.push(data);
           const text = redactor ? redactor.push(raw) : raw;
           stdout += text;
           if (text) onData?.(text, "stdout");
         });
         stream.stderr.on("data", (data: Buffer) => {
           if (resolved) return;
-          const raw = data.toString();
+          const raw = stderrDecoder.push(data);
           const text = stderrRedactor ? stderrRedactor.push(raw) : raw;
           if (text) onData?.(text, "stderr");
         });
@@ -1507,7 +1538,7 @@ export class SSHConnectionManager {
     const cmdTimeout = timeout || this.defaultCmdTimeout;
     const secretInput = activeSecretInput(options?.secretInput);
     const redact = (text: string) => secretInput ? secretInput.redact(text) : text;
-    const previousOutput = this.persistentOutput.get(info) ?? { bytes: 0, text: "" };
+    const previousOutput = this.persistentOutput.get(info) ?? { bytes: 0, text: "", ...NOTHING_HELD_BACK };
     // These checks report a dropped connection as an exit code, and an empty
     // answer must not be mistaken for a process that has already ended.
     const monitoringLost = (stderr = "SSH connection lost again during monitoring."): PersistentCommandResult => ({
@@ -1564,7 +1595,7 @@ export class SSHConnectionManager {
         this.persistentOutput.delete(info);
         this.runCommand(conn, `rm -f "${info.exitFile}"`, 10).catch(() => {});
         return {
-          stdout: previousOutput.text + this.releasePending(previousOutput.pending ?? "", onData),
+          stdout: previousOutput.text + this.releaseHeldBack(previousOutput, secretInput, onData),
           stderr: "",
           exitCode,
         };
@@ -1582,7 +1613,7 @@ export class SSHConnectionManager {
       }
       // The held-back start of a secret is read again with the rest of it.
       const remaining = redact(
-        (previousOutput.pending ?? "") + Buffer.from(logResult.stdout).subarray(previousOutput.bytes).toString(),
+        previousOutput.pending + Buffer.from(logResult.stdout).subarray(previousOutput.bytes).toString(),
       );
       if (remaining) onData?.(remaining, "stdout");
       this.persistentOutput.delete(info);
@@ -1612,13 +1643,14 @@ export class SSHConnectionManager {
         options?.signal,
         previousOutput.bytes,
         secretInput,
-        previousOutput.pending,
+        previousOutput,
       );
       const combinedOutput = previousOutput.text + tailResult.stdout;
       this.persistentOutput.set(info, {
         bytes: previousOutput.bytes + tailResult.bytesRead,
         text: combinedOutput,
         pending: tailResult.pending,
+        cutOff: tailResult.cutOff,
       });
 
       if (tailResult.cancelled) {
@@ -1653,7 +1685,7 @@ export class SSHConnectionManager {
       ).catch(() => {});
 
       return {
-        stdout: combinedOutput + this.releasePending(tailResult.pending, onData),
+        stdout: combinedOutput + this.releaseHeldBack(tailResult, secretInput, onData),
         stderr: "",
         exitCode,
       };
