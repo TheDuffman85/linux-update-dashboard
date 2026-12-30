@@ -30,21 +30,24 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
 ## Screenshots
 
 <p>
-  <a href="screenshots/1.png"><img src="screenshots/1.png" alt="Dashboard in List view with system status and pending updates" width="48%"></a>
   <a href="screenshots/14.png"><img src="screenshots/14.png" alt="Dashboard in Grid view with group badges and upgrade buttons" width="48%"></a>
-</p>
-
-<p>
-  <a href="screenshots/3.png"><img src="screenshots/3.png" alt="Dashboard Edit mode with system actions, priorities, and a hidden system" width="48%"></a>
-  <a href="screenshots/12.png"><img src="screenshots/12.png" alt="Upgrade Systems" width="48%"></a>
+  <a href="screenshots/12.png"><img src="screenshots/12.png" alt="Upgrade Systems dialog with each system expanded to show its package updates" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/2.png"><img src="screenshots/2.png" alt="System Detail" width="48%"></a>
-  <a href="screenshots/4.png"><img src="screenshots/4.png" alt="Edit System form with tabs for the connection, package managers, scripts, custom links, and options" width="48%"></a>
+  <a href="screenshots/11.png"><img src="screenshots/11.png" alt="Scripts list with the steps of a custom APT check expanded" width="48%"></a>
+</p>
+
+<details>
+<summary>Show more screenshots</summary>
+
+<p>
+  <a href="screenshots/1.png"><img src="screenshots/1.png" alt="Dashboard in List view with system status and pending updates" width="48%"></a>
+  <a href="screenshots/3.png"><img src="screenshots/3.png" alt="Dashboard Edit mode with system actions, priorities, and a hidden system" width="48%"></a>
 </p>
 <p>
+  <a href="screenshots/4.png"><img src="screenshots/4.png" alt="Edit System form with tabs for the connection, package managers, scripts, custom links, and options" width="48%"></a>
   <a href="screenshots/13.png"><img src="screenshots/13.png" alt="Sudoers Setup showing a template with unresolved command paths" width="48%"></a>
-  <a href="screenshots/11.png"><img src="screenshots/11.png" alt="Scripts list with the steps of a custom APT check expanded" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/5.png"><img src="screenshots/5.png" alt="Credentials" width="48%"></a>
@@ -62,6 +65,8 @@ A self-hosted web app for managing Linux and FreeBSD package updates across mult
   <a href="screenshots/10.png"><img src="screenshots/10.png" alt="Schedules" width="48%"></a>
   <a href="screenshots/16.png"><img src="screenshots/16.png" alt="Custom link editor with a hostname placeholder and Grafana URL preview" width="48%"></a>
 </p>
+
+</details>
 
 ## Quick Start
 
