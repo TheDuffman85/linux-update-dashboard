@@ -304,6 +304,7 @@ async function main() {
       await screenshot(cdp, "14.png");
 
       await clickFirst(cdp, "button[title='Upgrade']");
+      await clickByText(cdp, "Expand all");
       await screenshot(cdp, "12.png");
 
       await navigate(cdp, "/systems/1");
