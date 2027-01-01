@@ -190,7 +190,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 2.1.13
-        version: 2.1.13(hono@5.0.5)
+        version: 2.1.13(hono@5.0.7)
       '@simplewebauthn/server':
         specifier: ^14.2.1
         version: 14.2.1
@@ -216,8 +216,8 @@ importers:
         specifier: ^11.13.0
         version: 11.13.0
       hono:
-        specifier: ^5.0.5
-        version: 5.0.5
+        specifier: ^5.0.7
+        version: 5.0.7
       i18next:
         specifier: ^27.2.16
         version: 27.2.16(typescript@7.1.2)
@@ -1506,8 +1506,8 @@ packages:
     resolution: {integrity: sha512-eyn4tCkC3kKevzvqd8cCxa2q32BRvWj9unB3+4X+2O1JYYuet+bOcKi5eSmnj/T4efffovvinVoYZa0qO/PgQw==}
     engines: {node: '>=20.0.0'}
 
-  hono@5.0.5:
-    resolution: {integrity: sha512-mvf36xYOsOlniL5LK7y1wyFKoF3YjoMDn82/IXNgTsYy9XXkpgr3/sfasrgo+ezNMwFjdS9uTOIjiHvtSztumw==}
+  hono@5.0.7:
+    resolution: {integrity: sha512-YZ0M/t5liB3gN9ik2qzVucEixBVRT/Yv3RL4WrQH+LHD1Bkxk3GKaHJ+eAj+4LtLq+2rA1Ce2tsaO2pNW3e5nQ==}
     engines: {node: '>=22.12.0'}
 
   html-parse-stringify@4.0.1:
@@ -2250,9 +2250,9 @@ snapshots:
 
   '@hexagon/base64@1.1.28': {}
 
-  '@hono/node-server@2.1.13(hono@5.0.5)':
+  '@hono/node-server@2.1.13(hono@5.0.7)':
     dependencies:
-      hono: 5.0.5
+      hono: 5.0.7
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -2988,7 +2988,7 @@ snapshots:
 
   highlight.js@11.13.0: {}
 
-  hono@5.0.5: {}
+  hono@5.0.7: {}
 
   html-parse-stringify@4.0.1: {}
 
