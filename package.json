@@ -69,7 +69,7 @@
     "react-router": "^8.5.5",
     "tailwindcss": "^4.3.5",
     "tsup": "9.0.0",
-    "tsx": "4.23.16",
+    "tsx": "4.23.18",
     "typescript": "^7.1.2",
     "vite": "8.4.5",
     "vitest": "5.1.2"
