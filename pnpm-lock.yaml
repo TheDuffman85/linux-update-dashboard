@@ -243,8 +243,8 @@ importers:
         specifier: ^3.10.3
         version: 3.10.3
       prettier-plugin-sh:
-        specifier: ^0.20.2
-        version: 0.20.2(prettier@3.10.3)
+        specifier: ^0.21.0
+        version: 0.21.0(prettier@3.10.3)
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -1767,9 +1767,9 @@ packages:
     resolution: {integrity: sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==}
     engines: {node: ^10 || ^12 || >=14}
 
-  prettier-plugin-sh@0.20.2:
-    resolution: {integrity: sha512-4QVyY7Vav0f5i6AVa80SFwUJXaWsAv9t0yUZIivwI0ucxTei6Jwhso/khWqaKDj4QGdwjP2py1nxQrDUeZ0jyQ==}
-    engines: {node: '>=16.0.0'}
+  prettier-plugin-sh@0.21.0:
+    resolution: {integrity: sha512-2z4SZ3Per2sxKs3sdK35GVodQbb/RGOQHm7HfBUWCFJbdTIBmm2+ViYJ/qkjGS2v8Zpk3G/ErlPUqYsDHdkquA==}
+    engines: {node: '>=18.0.0'}
     peerDependencies:
       prettier: ^3.6.0
 
@@ -1887,9 +1887,9 @@ packages:
   set-blocking@2.0.0:
     resolution: {integrity: sha512-KiKBS8AnWGEyLzofFfmvKwpdPzqiy16LvQfK3yv/fVH7Bj13/wl3JSR1J+rfgRE9q7xUJK4qvgS8raSOeLUehw==}
 
-  sh-syntax@0.7.0:
-    resolution: {integrity: sha512-sgMyAxpHiGgAaNg+gD3ad41vha24CzIjjghD4mdiON1lUafZPLJNYknyjcXmU4geilPstd69zCKkpccY0YvajA==}
-    engines: {node: '>=16.0.0'}
+  sh-syntax@0.8.9:
+    resolution: {integrity: sha512-k1aYdWYwOpfCHY6j7DifAfe7X2k0jwHcm8Rp8oQVVdDoauctwmHzlNTDqkMhRex+Iuyg2F3A3smKI2khelIquw==}
+    engines: {node: '>=18.0.0'}
 
   smart-buffer@4.2.0:
     resolution: {integrity: sha512-94hK0Hh8rPqQl2xXc3HsaBoOXKV20MToPkcXvwbISWLEs+64sBq5kFgn2kJDHb1Pry9yrP0dxrCI9RRci7RXKg==}
@@ -3202,10 +3202,10 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.3.0
 
-  prettier-plugin-sh@0.20.2(prettier@3.10.3):
+  prettier-plugin-sh@0.21.0(prettier@3.10.3):
     dependencies:
       prettier: 3.10.3
-      sh-syntax: 0.7.0
+      sh-syntax: 0.8.9
 
   prettier@3.10.3: {}
 
@@ -3339,7 +3339,7 @@ snapshots:
 
   set-blocking@2.0.0: {}
 
-  sh-syntax@0.7.0: {}
+  sh-syntax@0.8.9: {}
 
   smart-buffer@4.2.0: {}
 

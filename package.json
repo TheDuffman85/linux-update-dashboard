@@ -39,7 +39,7 @@
     "openid-client": "^6.9.1",
     "otplib": "^13.6.0",
     "prettier": "^3.10.3",
-    "prettier-plugin-sh": "^0.20.2",
+    "prettier-plugin-sh": "^0.21.0",
     "qrcode": "^1.5.4",
     "react-i18next": "^18.0.4",
     "sortablejs": "^1.15.7",
