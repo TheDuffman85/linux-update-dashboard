@@ -41,7 +41,7 @@
     "prettier": "^3.10.3",
     "prettier-plugin-sh": "^0.20.2",
     "qrcode": "^1.5.4",
-    "react-i18next": "^18.0.4",
+    "react-i18next": "^18.0.5",
     "sortablejs": "^1.15.7",
     "ssh2": "^2.0.0",
     "ws": "^8.23.4"
