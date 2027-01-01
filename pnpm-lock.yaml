@@ -274,8 +274,8 @@ importers:
         specifier: ^5.3.1
         version: 5.3.1
       '@fontsource/ibm-plex-sans-devanagari':
-        specifier: ^5.3.1
-        version: 5.3.1
+        specifier: ^6.0.1
+        version: 6.0.1
       '@fontsource/ibm-plex-sans-jp':
         specifier: ^5.3.2
         version: 5.3.2
@@ -511,8 +511,8 @@ packages:
   '@fontsource/ibm-plex-sans-arabic@5.3.1':
     resolution: {integrity: sha512-MGCFBnmbHH3AAsJCVVQE6MteuXGHhTub4RiRkgWog/Gqso7U1tGVQfH7Y6QgxKaF5am/b3i4g1wMvA/OpKuafw==}
 
-  '@fontsource/ibm-plex-sans-devanagari@5.3.1':
-    resolution: {integrity: sha512-Dn/4xZ91tGA2z+yMOg3wwzlQ2IVALlvFYyOZH7d9/I2AIRmIas/oPU3BeGC/3zgbj1IHlwgPuZkOK9dSDBTeHw==}
+  '@fontsource/ibm-plex-sans-devanagari@6.0.1':
+    resolution: {integrity: sha512-Sir2Dd6EkdNWdIrS335ekAhg3ecGNU/qO4QLojHnLrX2MYMNaICYU6zorUt2lhqlgyIFGQIeiCOsEJ3vqx7uvw==}
 
   '@fontsource/ibm-plex-sans-jp@5.3.2':
     resolution: {integrity: sha512-ddUbEhQwY1Bnve3eOKWnHxYciVPytD2SWlO37PahSdm7kcgdA/PGnBeXOWyLRNpTEOHuBthDOfNAyO/nDqUEhw==}
@@ -2242,7 +2242,7 @@ snapshots:
 
   '@fontsource/ibm-plex-sans-arabic@5.3.1': {}
 
-  '@fontsource/ibm-plex-sans-devanagari@5.3.1': {}
+  '@fontsource/ibm-plex-sans-devanagari@6.0.1': {}
 
   '@fontsource/ibm-plex-sans-jp@5.3.2': {}
 
