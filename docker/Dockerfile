@@ -9,7 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS base
-RUN npm install --global pnpm@12.30.1
+RUN npm install --global pnpm@12.31.0
 
 # Production dependencies, installed per target platform because they include
 # native addons.
@@ -28,7 +28,7 @@ RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
-RUN npm install --global pnpm@12.30.1
+RUN npm install --global pnpm@12.31.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
