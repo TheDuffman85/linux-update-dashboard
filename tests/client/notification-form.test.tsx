@@ -53,3 +53,18 @@ describe("the schedules a notification channel can be assigned to", () => {
     expect(damaged).not.toContain("disabled=");
   });
 });
+
+test("WxPusher keeps a stored SPT out of the password field", () => {
+  const channel = {
+    id: 1, name: "Ops", type: "wxpusher", enabled: true, notifyOn: ["updates"], systemIds: null,
+    config: { wxpusherSpt: "(stored)" }, scheduleIds: [], schedules: [],
+  } as unknown as NotificationChannel;
+  const html = renderToStaticMarkup(
+    <MemoryRouter><NotificationForm initial={channel} onSubmit={vi.fn()} onCancel={vi.fn()} loading={false} /></MemoryRouter>,
+  );
+  expect(html).toContain('value="wxpusher"');
+  expect(html).toContain('id="wxpusherSpt"');
+  expect(html).toContain('type="password"');
+  expect(html).toContain('placeholder="(unchanged)"');
+  expect(html).not.toContain("(stored)");
+});

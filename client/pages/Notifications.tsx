@@ -72,6 +72,7 @@ const TYPE_LABELS: Record<string, string> = {
   ntfy: "pages.notifications.type.ntfy",
   telegram: "pages.notifications.type.telegram",
   webhook: "pages.notifications.type.webhook",
+  wxpusher: "pages.notifications.type.wxpusher",
 };
 
 const PUSH_PRIORITY_OPTIONS = [
@@ -700,6 +701,7 @@ export function NotificationForm({
 
   const [gotifyUrl, setGotifyUrl] = useState(readString(initial?.config || {}, "gotifyUrl"));
   const [gotifyToken, setGotifyToken] = useState("");
+  const [wxpusherSpt, setWxpusherSpt] = useState("");
   const [gotifyPriorityOverride, setGotifyPriorityOverride] = useState(
     normalizeGotifyPriorityOverride(readString(initial?.config || {}, "gotifyPriorityOverride"))
   );
@@ -823,6 +825,13 @@ export function NotificationForm({
         gotifyToken:
           gotifyToken || (readString(initial?.config || {}, "gotifyToken") === MASKED_VALUE ? MASKED_VALUE : ""),
         gotifyPriorityOverride,
+      };
+    }
+
+    if (type === "wxpusher") {
+      return {
+        wxpusherSpt:
+          wxpusherSpt.trim() || (readString(initial?.config || {}, "wxpusherSpt") === MASKED_VALUE ? MASKED_VALUE : ""),
       };
     }
 
@@ -965,6 +974,7 @@ export function NotificationForm({
             <option value="ntfy">{t(TYPE_LABELS.ntfy)}</option>
             <option value="telegram">{t(TYPE_LABELS.telegram)}</option>
             <option value="webhook">{t(TYPE_LABELS.webhook)}</option>
+            <option value="wxpusher">{t(TYPE_LABELS.wxpusher)}</option>
           </select>
         </div>
       </div>
@@ -1245,6 +1255,22 @@ export function NotificationForm({
                 placeholder={readString(initial?.config || {}, "gotifyToken") === MASKED_VALUE ? t("common.unchanged") : ""}
               />
             </div>
+          </div>
+        )}
+
+        {type === "wxpusher" && (
+          <div>
+            <label htmlFor="wxpusherSpt" className={labelClass}>{t("pages.notifications.wxpusherSpt")}</label>
+            <input
+              id="wxpusherSpt"
+              type="password"
+              autoComplete="off"
+              value={wxpusherSpt}
+              onChange={(e) => setWxpusherSpt(e.target.value)}
+              className={inputClass}
+              placeholder={readString(initial?.config || {}, "wxpusherSpt") === MASKED_VALUE ? t("common.unchanged") : "SPT_…"}
+            />
+            <p className={mutedTextClass}>{t("pages.notifications.wxpusherHelp")}</p>
           </div>
         )}
 

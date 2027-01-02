@@ -226,7 +226,7 @@ notificationsRouter.post("/", async (c) => {
   const rawProviderConfigError = validateProviderConfig(type, config);
   if (rawProviderConfigError) {
     const canReuseSourceConfig =
-      type === "telegram" &&
+      (type === "telegram" || type === "wxpusher") &&
       sourceNotificationId !== undefined &&
       containsStoredSentinel(config);
     if (!canReuseSourceConfig) {

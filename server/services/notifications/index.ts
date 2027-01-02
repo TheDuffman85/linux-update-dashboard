@@ -5,6 +5,7 @@ import { mqttProvider } from "./mqtt";
 import { ntfyProvider } from "./ntfy";
 import { telegramProvider } from "./telegram";
 import { webhookProvider } from "./webhook";
+import { wxpusherProvider } from "./wxpusher";
 
 export type {
   AppUpdateEvent,
@@ -26,6 +27,7 @@ const providers: Record<string, NotificationProvider> = {
   ntfy: ntfyProvider,
   telegram: telegramProvider,
   webhook: webhookProvider,
+  wxpusher: wxpusherProvider,
 };
 
 export function getProvider(name: string): NotificationProvider | undefined {
